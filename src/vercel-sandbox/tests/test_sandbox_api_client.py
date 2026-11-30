@@ -9,6 +9,7 @@ import anyio
 import httpx2 as httpx
 import pytest
 from httpx2._types import HeaderTypes, QueryParamTypes
+from pydantic import ValidationError
 from sandbox_fixtures import COMMAND_STREAM_HEADERS, command_stream_item
 
 from vercel._internal.core.http import (
@@ -626,3 +627,138 @@ async def test_stop_runtime_session_rejects_replacement_identity() -> None:
 
     with pytest.raises(SandboxResponseError, match="different session identity"):
         await client.stop_runtime_session(session_id="sbx_123")
+
+
+async def test_process_preservation_requests_and_response_fields() -> None:
+    create_transport = RecordingJsonTransport(
+        {
+            "sandbox": {
+                "name": "preview",
+                "currentSessionId": "sbx_123",
+                "status": "running",
+                "persistent": True,
+                "processes": "preserve",
+            },
+            "session": {
+                "id": "sbx_123",
+                "sourceSandboxName": "preview",
+                "projectId": "prj_123",
+                "status": "running",
+                "processesRestored": False,
+            },
+        }
+    )
+    created = await _sandbox_client(create_transport).create_sandbox(
+        name="preview",
+        persistent="processes",
+    )
+
+    assert created.persistent is True
+    assert created.processes == "preserve"
+    assert created.raw is not None
+    assert created.raw["processes"] == "preserve"
+    assert created.current_session is not None
+    assert created.current_session.processes_restored is False
+    assert create_transport.request is not None
+    create_body = create_transport.request[4]
+    assert isinstance(create_body, BytesBody)
+    assert json.loads(create_body.data)["persistent"] == "processes"
+
+    fork_transport = RecordingJsonTransport(
+        {
+            "sandbox": {
+                "name": "forked",
+                "currentSessionId": "sbx_fork",
+                "status": "running",
+                "persistent": True,
+                "processes": "preserve",
+            },
+            "session": {
+                "id": "sbx_fork",
+                "sourceSandboxName": "forked",
+                "projectId": "prj_123",
+                "status": "running",
+                "processesRestored": True,
+            },
+        }
+    )
+    forked = await _sandbox_client(fork_transport).fork_sandbox(
+        source_sandbox="preview",
+        name="forked",
+        persistent="processes",
+    )
+
+    assert forked.processes == "preserve"
+    assert forked.current_session is not None
+    assert forked.current_session.processes_restored is True
+    assert fork_transport.request is not None
+    fork_body = fork_transport.request[4]
+    assert isinstance(fork_body, JSONBody)
+    assert fork_body.data["persistent"] == "processes"
+
+    update_transport = RecordingJsonTransport(
+        {
+            "sandbox": {
+                "name": "preview",
+                "currentSessionId": "sbx_123",
+                "status": "running",
+                "persistent": True,
+            },
+        }
+    )
+    updated = await _sandbox_client(update_transport).update_sandbox(
+        name="preview",
+        persistent=True,
+    )
+
+    assert updated.persistent is True
+    assert updated.processes is None
+    assert update_transport.request is not None
+    update_body = update_transport.request[4]
+    assert isinstance(update_body, JSONBody)
+    assert update_body.data == {"persistent": True}
+
+    preserve_update_transport = RecordingJsonTransport(
+        {
+            "sandbox": {
+                "name": "preview",
+                "currentSessionId": "sbx_123",
+                "status": "running",
+                "persistent": True,
+                "processes": "preserve",
+            },
+        }
+    )
+    preserved = await _sandbox_client(preserve_update_transport).update_sandbox(
+        name="preview",
+        persistent="processes",
+    )
+
+    assert preserved.processes == "preserve"
+    assert preserve_update_transport.request is not None
+    preserve_body = preserve_update_transport.request[4]
+    assert isinstance(preserve_body, JSONBody)
+    assert preserve_body.data == {"persistent": "processes"}
+
+
+async def test_process_preservation_rejects_invalid_values() -> None:
+    client = _sandbox_client(
+        JsonTransport(
+            {
+                "sandbox": {
+                    "name": "preview",
+                    "currentSessionId": "sbx_123",
+                    "processes": "invalid",
+                }
+            }
+        )
+    )
+
+    with pytest.raises(ValidationError):
+        await client.create_sandbox(persistent="keep")  # type: ignore[arg-type]
+
+    with pytest.raises(ValidationError):
+        await client.update_sandbox(name="preview", persistent="keep")  # type: ignore[arg-type]
+
+    with pytest.raises(SandboxResponseError, match="expected shape"):
+        await client.get_sandbox(name="preview")

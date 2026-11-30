@@ -61,6 +61,7 @@ from vercel.sandbox._internal.models import (
     ProcessLog,
     RemotePath,
     SandboxManagedCredentials,
+    SandboxPersistence,
     SandboxQuery,
     SandboxResources,
     SandboxSource,
@@ -1902,7 +1903,7 @@ class Sandbox(SandboxHandleBase[SandboxRuntimeSession]):
         ports: list[int] | None = None,
         execution_time_limit: DurationInput = None,
         resources: SandboxResources | None = None,
-        persistent: bool | None = None,
+        persistent: SandboxPersistence | None = None,
         network_policy: NetworkPolicy | None = None,
         network_id: NetworkIdUpdate = _OMITTED,
         env: dict[str, str] | None = None,
@@ -1926,6 +1927,10 @@ class Sandbox(SandboxHandleBase[SandboxRuntimeSession]):
         raises without saving. These operations are not atomic.
 
         Args:
+            persistent: Persistence override. Pass ``"processes"`` to preserve
+                running processes across stops (beta; also enables filesystem
+                persistence). Passing explicit ``True`` or ``False`` disables
+                process preservation.
             mounts: Complete Drive mount replacement for the next session.
                 Pass ``None`` to leave mounts unchanged or ``{}`` to remove all
                 mounts.
@@ -2058,7 +2063,7 @@ class _CreateSandboxParams(SandboxValueModel):
     ports: list[int] | None = None
     execution_time_limit: timedelta | None = None
     resources: SandboxResources | None = None
-    persistent: bool | None = None
+    persistent: SandboxPersistence | None = None
     credentials: SandboxManagedCredentials | None = None
     network_policy: NetworkPolicy | None = None
     network_id: str | None = None
@@ -2172,7 +2177,7 @@ class _ForkSandboxParams(SandboxValueModel):
     execution_time_limit: timedelta | None = None
     resources: SandboxResources | None = None
     image: str | None = None
-    persistent: bool | None = None
+    persistent: SandboxPersistence | None = None
     network_policy: NetworkPolicy | None = None
     network_id: str | None = None
     env: Mapping[str, str] | None = None
@@ -2390,7 +2395,7 @@ def create_sandbox_operation(
     ports: list[int] | None = None,
     execution_time_limit: DurationInput = None,
     resources: SandboxResources | None = None,
-    persistent: bool | None = None,
+    persistent: SandboxPersistence | None = None,
     credentials: SandboxManagedCredentials | None = None,
     network_policy: NetworkPolicy | None = None,
     network_id: str | None = None,
@@ -2443,7 +2448,7 @@ def fork_sandbox_operation(
     execution_time_limit: DurationInput = None,
     resources: SandboxResources | None = None,
     image: str | None = None,
-    persistent: bool | None = None,
+    persistent: SandboxPersistence | None = None,
     network_policy: NetworkPolicy | None = None,
     network_id: str | None = None,
     env: Mapping[str, str] | None = None,
@@ -2518,7 +2523,7 @@ async def get_or_create_sandbox(
     ports: list[int] | None = None,
     execution_time_limit: DurationInput = None,
     resources: SandboxResources | None = None,
-    persistent: bool | None = None,
+    persistent: SandboxPersistence | None = None,
     credentials: SandboxManagedCredentials | None = None,
     network_policy: NetworkPolicy | None = None,
     network_id: str | None = None,

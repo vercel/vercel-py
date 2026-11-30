@@ -5304,3 +5304,220 @@ def test_sync_session_stop_reason_accepts_unknown_reasons(mock_env_clear: None) 
 def test_session_stop_reason_rejects_non_string_values() -> None:
     with pytest.raises(ValueError):
         SessionStopReason(1)  # type: ignore[arg-type]
+
+
+def _process_preservation_sandbox_response(
+    *,
+    name: str = "preview",
+    session_id: str = "sbx_123",
+    persistent: bool = True,
+    processes: str | None = "preserve",
+    processes_restored: bool | None = False,
+) -> dict[str, Any]:
+    response = _sandbox_response(name=name, session_id=session_id)
+    response["sandbox"]["persistent"] = persistent
+    if processes is not None:
+        response["sandbox"]["processes"] = processes
+    if processes_restored is not None:
+        response["session"]["processesRestored"] = processes_restored
+    return response
+
+
+@respx.mock
+async def test_process_preservation_is_sent_and_read_back(mock_env_clear: None) -> None:
+    create_route = respx.post("https://sandbox.test/v3/sandboxes").mock(
+        return_value=httpx.Response(200, json=_process_preservation_sandbox_response())
+    )
+    update_route = respx.patch("https://sandbox.test/v2/sandboxes/preview").mock(
+        side_effect=[
+            httpx.Response(
+                200,
+                json={
+                    "sandbox": {
+                        "name": "preview",
+                        "currentSessionId": "sbx_123",
+                        "persistent": True,
+                    }
+                },
+            ),
+            httpx.Response(
+                200,
+                json={
+                    "sandbox": {
+                        "name": "preview",
+                        "currentSessionId": "sbx_123",
+                        "persistent": True,
+                        "processes": "preserve",
+                    }
+                },
+            ),
+        ]
+    )
+    fork_route = respx.post("https://sandbox.test/v2/sandboxes/preview/fork").mock(
+        return_value=httpx.Response(
+            200,
+            json=_process_preservation_sandbox_response(
+                name="forked", session_id="sbx_fork", processes_restored=True
+            ),
+        )
+    )
+    respx.get("https://sandbox.test/v2/sandboxes/fresh").mock(
+        return_value=httpx.Response(404, json={"error": {"message": "not found"}})
+    )
+    respx.get("https://sandbox.test/v2/sandboxes/preview").mock(
+        return_value=httpx.Response(
+            200,
+            json=_process_preservation_sandbox_response(
+                name="preview", session_id="sbx_resumed", processes_restored=True
+            ),
+        )
+    )
+
+    async with session(service_options=_session_options()):
+        handle = await sandbox.create_sandbox(name="preview", persistent="processes")
+        assert handle.persistent is True
+        assert handle.processes == "preserve"
+        assert handle.current_session is not None
+        assert handle.current_session.processes_restored is False
+
+        await handle.update(persistent=True)
+        assert handle.persistent is True
+        assert handle.processes is None
+
+        await handle.update(persistent="processes")
+        assert handle.processes == "preserve"
+
+        forked = await sandbox.fork_sandbox(
+            source_sandbox="preview",
+            name="forked",
+            persistent="processes",
+        )
+        assert forked.processes == "preserve"
+        assert forked.current_session is not None
+        assert forked.current_session.processes_restored is True
+
+        created, was_created = await sandbox.get_or_create_sandbox(
+            name="fresh",
+            persistent="processes",
+        )
+        assert was_created is True
+        assert created.processes == "preserve"
+
+        resumed = await sandbox.resume_sandbox(name="preview")
+        assert resumed.processes == "preserve"
+        assert resumed.current_session is not None
+        assert resumed.current_session.processes_restored is True
+
+    client = sandbox.SandboxClient.create(options=_session_options()[0])
+    try:
+        client_box = await client.create_sandbox(name="preview", persistent="processes")
+        assert client_box.processes == "preserve"
+    finally:
+        await client.aclose()
+
+    assert [json.loads(call.request.content)["persistent"] for call in create_route.calls] == [
+        "processes",
+        "processes",
+        "processes",
+    ]
+    assert [json.loads(call.request.content) for call in update_route.calls] == [
+        {"persistent": True},
+        {"persistent": "processes"},
+    ]
+    assert json.loads(fork_route.calls.last.request.content)["persistent"] == "processes"
+
+
+@respx.mock
+def test_sync_process_preservation_is_sent_and_read_back(mock_env_clear: None) -> None:
+    create_route = respx.post("https://sandbox.test/v3/sandboxes").mock(
+        return_value=httpx.Response(200, json=_process_preservation_sandbox_response())
+    )
+    update_route = respx.patch("https://sandbox.test/v2/sandboxes/preview").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "sandbox": {
+                    "name": "preview",
+                    "currentSessionId": "sbx_123",
+                    "persistent": False,
+                }
+            },
+        )
+    )
+    fork_route = respx.post("https://sandbox.test/v2/sandboxes/preview/fork").mock(
+        return_value=httpx.Response(
+            200,
+            json=_process_preservation_sandbox_response(
+                name="forked", session_id="sbx_fork", processes_restored=True
+            ),
+        )
+    )
+    respx.get("https://sandbox.test/v2/sandboxes/fresh").mock(
+        return_value=httpx.Response(404, json={"error": {"message": "not found"}})
+    )
+
+    with session(service_options=_session_options()):
+        handle = sandbox_sync.create_sandbox(name="preview", persistent="processes")
+        assert handle.persistent is True
+        assert handle.processes == "preserve"
+        assert handle.current_session is not None
+        assert handle.current_session.processes_restored is False
+
+        handle.update(persistent=False)
+        assert handle.persistent is False
+        assert handle.processes is None
+
+        forked = sandbox_sync.fork_sandbox(
+            source_sandbox="preview",
+            name="forked",
+            persistent="processes",
+        )
+        assert forked.processes == "preserve"
+        assert forked.current_session is not None
+        assert forked.current_session.processes_restored is True
+
+        created, was_created = sandbox_sync.get_or_create_sandbox(
+            name="fresh",
+            persistent="processes",
+        )
+        assert was_created is True
+        assert created.processes == "preserve"
+
+    client = sandbox_sync.SyncSandboxClient.create(options=_session_options(sync=True)[0])
+    try:
+        client_box = client.create_sandbox(name="preview", persistent="processes")
+        assert client_box.processes == "preserve"
+    finally:
+        client.close()
+
+    assert [json.loads(call.request.content)["persistent"] for call in create_route.calls] == [
+        "processes",
+        "processes",
+        "processes",
+    ]
+    assert json.loads(update_route.calls.last.request.content) == {"persistent": False}
+    assert json.loads(fork_route.calls.last.request.content)["persistent"] == "processes"
+
+
+@respx.mock
+async def test_process_preservation_defaults_to_none_and_validates_inputs(
+    mock_env_clear: None,
+) -> None:
+    respx.get("https://sandbox.test/v2/sandboxes/preview").mock(
+        return_value=httpx.Response(200, json=_sandbox_response())
+    )
+
+    async with session(service_options=_session_options()):
+        handle = await sandbox.get_sandbox(name="preview")
+        assert handle.processes is None
+        assert handle.current_session is not None
+        assert handle.current_session.processes_restored is None
+
+        with pytest.raises(ValidationError):
+            sandbox.create_sandbox(persistent="keep")  # type: ignore[arg-type]
+
+        with pytest.raises(ValidationError):
+            sandbox.fork_sandbox(
+                source_sandbox="preview",
+                persistent="keep",  # type: ignore[arg-type]
+            )

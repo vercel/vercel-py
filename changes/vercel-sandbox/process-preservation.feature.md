@@ -1,0 +1,1 @@
+Support Sandbox process preservation: `create_sandbox`, `fork_sandbox`, `get_or_create_sandbox`, and `update` accept `persistent="processes"`, sandboxes expose `processes`, and runtime sessions expose `processes_restored`.

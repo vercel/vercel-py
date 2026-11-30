@@ -9,6 +9,7 @@ from vercel.sandbox._internal.models import (
     JSONObject,
     NetworkPolicyReadback,
     SandboxMount,
+    SandboxProcesses,
     SandboxStatus,
     SessionStopReason,
 )
@@ -59,6 +60,7 @@ class SandboxRuntimeSessionState(SandboxValueModel):
     started_at: int | None = None
     stopped_at: int | None = None
     stop_reason: SessionStopReason | None = None
+    processes_restored: bool | None = None
 
 
 class SnapshotRetentionState(SandboxValueModel):
@@ -75,6 +77,7 @@ class SandboxState(SandboxValueModel):
     image: str | None = None
     status: SandboxStatus | None = None
     persistent: bool | None = None
+    processes: SandboxProcesses | None = None
     current_snapshot_id: str | None = None
     project_id: str | None = None
     cwd: str | None = None
