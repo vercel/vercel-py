@@ -1,6 +1,5 @@
 """Shared account provisioning and permission-preserving user execution."""
 
-import base64
 import posixpath
 import re
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping, Sequence
@@ -657,10 +656,9 @@ class UserService(SandboxService):
     ) -> StreamingResponse:
         state = await self._wait_process(
             session_id=session_id,
-            command="base64",
-            args=["-w", "0", "--", "./" + path if not path.startswith("/") else path],
+            command="cat",
+            args=["--", "./" + path if not path.startswith("/") else path],
             cwd=cwd,
-            env={"LC_ALL": "C"},
         )
         logs = self.process_logs(session_id=session_id, process_id=state.id)
         if state.returncode != 0:
@@ -718,19 +716,11 @@ class UserService(SandboxService):
 class _UserReadResponse(StreamingResponse):
     def __init__(self, logs: AsyncIterator[ProcessLog]) -> None:
         self._logs = logs
-        self._pending = b""
 
     async def __anext__(self) -> bytes:
         async for event in self._logs:
-            if event.stream != "stdout":
-                continue
-            self._pending += event.data
-            count = len(self._pending) // 4 * 4
-            if count:
-                encoded, self._pending = self._pending[:count], self._pending[count:]
-                return base64.b64decode(encoded, validate=True)
-        if self._pending:
-            raise SandboxError("Incomplete base64 file output")
+            if event.stream == "stdout":
+                return event.data
         raise StopAsyncIteration
 
     async def aclose(self) -> None:
