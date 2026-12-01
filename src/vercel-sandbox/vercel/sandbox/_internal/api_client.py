@@ -1423,6 +1423,7 @@ class SandboxApiClient:
         region: ResolvedRegion | None = None,
         failover_regions: tuple[str, ...] | None = None,
         expiry_notification_lead_time: timedelta | None = None,
+        private_parameters: PrivateSandboxParameters = NO_PRIVATE_PARAMETERS,
     ) -> SandboxState:
         credentials = await self._credentials_factory()
         effective_project_id = project_id or credentials.project_id
@@ -1455,6 +1456,7 @@ class SandboxApiClient:
             body["keepLastSnapshots"] = (
                 None if snapshot_retention is None else snapshot_retention.to_api_dict()
             )
+        body.update(private_parameters)
         data = await self._request_json(
             "PATCH",
             format_url_path("v2/sandboxes/{name}", name=name),
