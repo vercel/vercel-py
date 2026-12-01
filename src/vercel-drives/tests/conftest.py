@@ -38,6 +38,23 @@ def drive_json(**overrides: Any) -> dict[str, Any]:
     return {"drive": {key: value for key, value in fields.items() if value is not None}}
 
 
+def snapshot_json(**overrides: Any) -> dict[str, Any]:
+    """A `{"snapshot": ...}` response body, as the Drives API returns it."""
+    fields = {
+        "id": "drive_snap_123",
+        "name": "backup",
+        "driveId": "drive_123",
+        "driveName": "cache",
+        "projectId": "prj_123",
+        "region": "iad1",
+        "maxSizeBytes": 1024**3,
+        "sizeBytes": 512,
+        "createdAt": 3,
+        **overrides,
+    }
+    return {"snapshot": {key: value for key, value in fields.items() if value is not None}}
+
+
 @pytest.fixture
 def mock_env_clear(monkeypatch: pytest.MonkeyPatch) -> Generator[None, None, None]:
     """Prevent tests from resolving credentials from the developer environment."""
@@ -81,6 +98,9 @@ class DriveApi:
         self.sync = sync
         self.module: ModuleType = drives_sync if sync else drives
         self.handle_type: type = drives_sync.SyncDrive if sync else drives.Drive
+        self.snapshot_handle_type: type = (
+            drives_sync.SyncDriveSnapshot if sync else drives.DriveSnapshot
+        )
 
     def options(self, *, region: RegionInput = None) -> Any:
         credentials = DriveCredentials(token="token", team_id="team_123", project_id="prj_123")
@@ -118,6 +138,16 @@ class DriveApi:
         if self.sync:
             return list(drives)
         return [item async for item in drives]
+
+    async def query_snapshots(self, source: Any = None, /, **kwargs: Any) -> list[Any]:
+        snapshots = (
+            self.module.query_drive_snapshots(**kwargs)
+            if source is None
+            else source.query_snapshots(**kwargs)
+        )
+        if self.sync:
+            return list(snapshots)
+        return [item async for item in snapshots]
 
 
 @pytest.fixture(params=["async", "sync"])

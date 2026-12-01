@@ -34,7 +34,7 @@ from pydantic import (
 from vercel import drives
 from vercel._internal.core.region import ResolvedRegion
 from vercel._internal.core.time import SECOND, coerce_duration, to_ms_int
-from vercel.drives import DriveMount, DriveMountMode, DriveReference
+from vercel.drives import DriveMount, DriveMountMode, DriveReference, DriveSnapshotHandle
 from vercel.sandbox._internal.value_model import SandboxValueModel
 
 JSONValue: TypeAlias = PydanticJsonValue
@@ -727,9 +727,10 @@ class SandboxMount(SandboxValueModel):
 
     drive: str
     mode: DriveMountMode
+    snapshot: str | None = None
 
 
-DriveMountInput: TypeAlias = DriveMount | DriveReference
+DriveMountInput: TypeAlias = DriveMount | DriveSnapshotHandle | DriveReference
 _RemotePathT = TypeVar("_RemotePathT", bound=RemotePath)
 DriveMountsInput: TypeAlias = Mapping[_RemotePathT, DriveMountInput]
 _RESERVED_DRIVE_MOUNT_PATHS = frozenset({"/run/cell", "/run/vercel/share"})
@@ -779,22 +780,41 @@ def _serialize_drive_mounts(
         raise ValueError("Drive mount paths cannot overlap")
 
     serialized: dict[str, JSONObject] = {}
-    drive_names: set[str] = set()
+    seen_mounts: set[tuple[str, str | None]] = set()
     drive_regions: set[str] = set()
     for path, (_, value) in zip(paths, mount_entries, strict=True):
-        mount = value if isinstance(value, DriveMount) else DriveMount(value)
-        drive = mount.drive
-        name = drive if isinstance(drive, str) else drive.name
-        if name in drive_names:
-            raise ValueError(f"Drive {name!r} can be mounted only once")
-        drive_names.add(name)
-        if not isinstance(drive, str):
-            if project_id.startswith("prj_") and drive.project_id != project_id:
+        if isinstance(value, DriveMount):
+            mount = value
+            drive = mount.drive
+            name = drive if isinstance(drive, str) else drive.name
+            source_project_id = None if isinstance(drive, str) else drive.project_id
+            source_region = None if isinstance(drive, str) else drive.region
+        elif isinstance(value, DriveSnapshotHandle):
+            mount = DriveMount(value.drive_name, mode="snapshot", snapshot=value.name)
+            name = value.drive_name
+            source_project_id = value.project_id
+            source_region = value.region
+        else:
+            mount = DriveMount(value)
+            drive = mount.drive
+            name = drive if isinstance(drive, str) else drive.name
+            source_project_id = None if isinstance(drive, str) else drive.project_id
+            source_region = None if isinstance(drive, str) else drive.region
+
+        mount_key = (name, mount.snapshot)
+        if mount_key in seen_mounts:
+            if mount.snapshot is None:
+                raise ValueError(f"Drive {name!r} can be mounted only once")
+            raise ValueError(f"Drive snapshot {name!r}/{mount.snapshot!r} can be mounted only once")
+        seen_mounts.add(mount_key)
+        if source_project_id is not None:
+            if project_id.startswith("prj_") and source_project_id != project_id:
                 raise ValueError(
-                    f"Drive {drive.name!r} belongs to project {drive.project_id!r}, "
+                    f"Drive {name!r} belongs to project {source_project_id!r}, "
                     f"not sandbox project {project_id!r}"
                 )
-            drive_regions.add(drive.region)
+        if source_region is not None:
+            drive_regions.add(source_region)
         serialized[str(path)] = mount.to_api_dict()
 
     if len(drive_regions) > 1:

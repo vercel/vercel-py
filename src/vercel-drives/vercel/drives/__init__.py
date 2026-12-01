@@ -16,10 +16,15 @@ from vercel._internal.core.region import CURRENT_REGION, CurrentRegion, RegionIn
 from vercel._internal.core.session import get_active_session
 from vercel.drives._internal.async_runtime import (
     Drive,
+    DriveSnapshot,
+    create_drive_snapshot as _create_drive_snapshot,
     delete_drive as _delete_drive,
+    delete_drive_snapshot as _delete_drive_snapshot,
     fork_drive as _fork_drive,
     get_drive as _get_drive,
+    get_drive_snapshot as _get_drive_snapshot,
     get_or_create_drive as _get_or_create_drive,
+    query_drive_snapshots as _query_drive_snapshots,
     query_drives as _query_drives,
 )
 from vercel.drives._internal.errors import (
@@ -38,6 +43,10 @@ from vercel.drives._internal.models import (
     DriveQueryByName,
     DriveQueryByUpdatedAt,
     DriveReference,
+    DriveSnapshotHandle,
+    DriveSnapshotQuery,
+    DriveSnapshotQueryByCreatedAt,
+    DriveSnapshotQueryByName,
 )
 from vercel.drives._internal.options import (
     DEFAULT_DRIVE_API_BASE_URL,
@@ -92,8 +101,8 @@ async def get_or_create_drive(
     )
 
 
-async def fork_drive(*, source: str, name: str) -> Drive:
-    """Fork a Drive by project-local name without fetching it first.
+async def fork_drive(*, source: str, name: str, snapshot: str | None = None) -> Drive:
+    """Fork a Drive or named Drive snapshot without fetching it first.
 
     The new Drive inherits the source's committed data, region, and maximum
     size.
@@ -101,12 +110,13 @@ async def fork_drive(*, source: str, name: str) -> Drive:
     Args:
         source: Project-local source Drive name.
         name: Project-local name for the new Drive.
+        snapshot: Optional named snapshot on the source Drive to fork from.
 
     Raises:
         DriveApiError: With status code 404 if the source does not exist, or
             409 if the name is taken or the source is uninitialized.
     """
-    return await _fork_drive(_service(), source=source, name=name)
+    return await _fork_drive(_service(), source=source, name=name, snapshot=snapshot)
 
 
 async def delete_drive(*, name: str) -> Drive:
@@ -149,6 +159,69 @@ def query_drives(
     )
 
 
+async def create_drive_snapshot(*, drive: str, name: str) -> DriveSnapshot:
+    """Create a named, long-lived read-only snapshot of a Drive.
+
+    Args:
+        drive: Project-local Drive name.
+        name: Snapshot name, unique within the Drive.
+    """
+    return await _create_drive_snapshot(_service(), drive=drive, name=name)
+
+
+async def get_drive_snapshot(*, drive: str, name: str) -> DriveSnapshot:
+    """Look up a named snapshot of a Drive without creating it.
+
+    Args:
+        drive: Project-local Drive name.
+        name: Snapshot name within the Drive.
+
+    Raises:
+        DriveApiError: With status code 404 if the Drive or snapshot does not exist.
+    """
+    return await _get_drive_snapshot(_service(), drive=drive, name=name)
+
+
+async def delete_drive_snapshot(*, drive: str, name: str) -> DriveSnapshot:
+    """Delete a named snapshot of a Drive.
+
+    Args:
+        drive: Project-local Drive name.
+        name: Snapshot name within the Drive.
+
+    Returns:
+        The DriveSnapshot returned by the deletion request.
+    """
+    return await _delete_drive_snapshot(_service(), drive=drive, name=name)
+
+
+def query_drive_snapshots(
+    *,
+    drive: str,
+    query: DriveSnapshotQuery | None = None,
+    page_size: int | None = None,
+    cursor: str | None = None,
+) -> AsyncIterator[DriveSnapshot]:
+    """Iterate over named snapshots of a Drive.
+
+    Args:
+        drive: Project-local Drive name.
+        query: Ordering for the snapshot listing.
+        page_size: Maximum number of snapshots fetched per API request.
+        cursor: Cursor at which to begin pagination.
+
+    Returns:
+        An async iterator that transparently follows pagination cursors.
+    """
+    return _query_drive_snapshots(
+        _service(),
+        drive=drive,
+        query=query,
+        page_size=page_size,
+        cursor=cursor,
+    )
+
+
 __all__ = [
     "CURRENT_REGION",
     "DEFAULT_DRIVE_API_BASE_URL",
@@ -170,12 +243,21 @@ __all__ = [
     "DriveReference",
     "DriveResponseError",
     "DriveServiceOptions",
+    "DriveSnapshot",
+    "DriveSnapshotHandle",
+    "DriveSnapshotQuery",
+    "DriveSnapshotQueryByCreatedAt",
+    "DriveSnapshotQueryByName",
     "RegionInput",
     "__version__",
+    "create_drive_snapshot",
     "delete_drive",
+    "delete_drive_snapshot",
     "fork_drive",
     "get_drive",
+    "get_drive_snapshot",
     "get_or_create_drive",
+    "query_drive_snapshots",
     "query_drives",
     "sync",
 ]

@@ -4,9 +4,41 @@ from collections.abc import AsyncIterator
 from typing import Self
 
 from vercel._internal.core.region import RegionInput, resolve_region
-from vercel.drives._internal.handle import DriveHandleBase
-from vercel.drives._internal.models import DriveQuery, QueryDrivesPage, QueryDrivesParams
+from vercel.drives._internal.handle import DriveHandleBase, DriveSnapshotHandleBase
+from vercel.drives._internal.models import (
+    DriveQuery,
+    DriveSnapshotQuery,
+    QueryDriveSnapshotsPage,
+    QueryDriveSnapshotsParams,
+    QueryDrivesPage,
+    QueryDrivesParams,
+)
 from vercel.drives._internal.service import DriveService
+
+
+class DriveSnapshot(DriveSnapshotHandleBase):
+    """Operate on a named, long-lived read-only snapshot of a Drive."""
+
+    __slots__ = ()
+
+    async def fork(self, *, name: str) -> "Drive":
+        """Create a read-write Drive forked from this snapshot.
+
+        Return a new Drive handle using the same service without changing this
+        snapshot.
+        """
+        return await fork_drive(
+            self._service, source=self.drive_name, name=name, snapshot=self.name
+        )
+
+    async def delete(self) -> Self:
+        """Delete this snapshot by drive and name, then refresh this handle."""
+        payload = await self._service.delete_drive_snapshot(
+            drive_name=self.drive_name,
+            snapshot_name=self.name,
+        )
+        self._apply_payload(payload)
+        return self
 
 
 class Drive(DriveHandleBase):
@@ -23,6 +55,30 @@ class Drive(DriveHandleBase):
         """
         return await fork_drive(self._service, source=self.name, name=name)
 
+    async def create_snapshot(self, *, name: str) -> DriveSnapshot:
+        """Create a named, long-lived read-only snapshot of this Drive."""
+        return await create_drive_snapshot(self._service, drive=self.name, name=name)
+
+    async def get_snapshot(self, *, name: str) -> DriveSnapshot:
+        """Look up a named snapshot of this Drive."""
+        return await get_drive_snapshot(self._service, drive=self.name, name=name)
+
+    def query_snapshots(
+        self,
+        *,
+        query: DriveSnapshotQuery | None = None,
+        page_size: int | None = None,
+        cursor: str | None = None,
+    ) -> AsyncIterator[DriveSnapshot]:
+        """Iterate over named snapshots of this Drive."""
+        return query_drive_snapshots(
+            self._service,
+            drive=self.name,
+            query=query,
+            page_size=page_size,
+            cursor=cursor,
+        )
+
     async def delete(self) -> Self:
         """Delete by project and name, then refresh this handle from the response.
 
@@ -34,9 +90,15 @@ class Drive(DriveHandleBase):
         return self
 
 
-async def fork_drive(service: DriveService, *, source: str, name: str) -> Drive:
+async def fork_drive(
+    service: DriveService,
+    *,
+    source: str,
+    name: str,
+    snapshot: str | None = None,
+) -> Drive:
     return Drive(
-        payload=await service.fork_drive(name=source, fork_name=name),
+        payload=await service.fork_drive(name=source, fork_name=name, snapshot_name=snapshot),
         service=service,
     )
 
@@ -109,12 +171,101 @@ def query_drives(
     return iterate()
 
 
+async def create_drive_snapshot(
+    service: DriveService,
+    *,
+    drive: str,
+    name: str,
+) -> DriveSnapshot:
+    return DriveSnapshot(
+        payload=await service.create_drive_snapshot(drive_name=drive, snapshot_name=name),
+        service=service,
+    )
+
+
+async def get_drive_snapshot(
+    service: DriveService,
+    *,
+    drive: str,
+    name: str,
+) -> DriveSnapshot:
+    return DriveSnapshot(
+        payload=await service.get_drive_snapshot(drive_name=drive, snapshot_name=name),
+        service=service,
+    )
+
+
+async def delete_drive_snapshot(
+    service: DriveService,
+    *,
+    drive: str,
+    name: str,
+) -> DriveSnapshot:
+    return DriveSnapshot(
+        payload=await service.delete_drive_snapshot(drive_name=drive, snapshot_name=name),
+        service=service,
+    )
+
+
+async def query_drive_snapshots_page(
+    service: DriveService,
+    *,
+    drive: str,
+    query: DriveSnapshotQuery | None = None,
+    page_size: int | None = None,
+    cursor: str | None = None,
+) -> QueryDriveSnapshotsPage[DriveSnapshot]:
+    page = await service.query_drive_snapshots_page(
+        drive_name=drive,
+        query=query,
+        page_size=page_size,
+        cursor=cursor,
+    )
+    return QueryDriveSnapshotsPage(
+        snapshots=[DriveSnapshot(payload=state, service=service) for state in page.snapshots],
+        next_cursor=page.next_cursor,
+    )
+
+
+def query_drive_snapshots(
+    service: DriveService,
+    *,
+    drive: str,
+    query: DriveSnapshotQuery | None = None,
+    page_size: int | None = None,
+    cursor: str | None = None,
+) -> AsyncIterator[DriveSnapshot]:
+    async def iterate() -> AsyncIterator[DriveSnapshot]:
+        params = QueryDriveSnapshotsParams(page_size=page_size, cursor=cursor)
+        while True:
+            page = await query_drive_snapshots_page(
+                service,
+                drive=drive,
+                query=query,
+                page_size=params.page_size,
+                cursor=params.cursor,
+            )
+            for snapshot in page.snapshots:
+                yield snapshot
+            if page.next_cursor is None or not page.snapshots:
+                return
+            params = params.with_cursor(page.next_cursor)
+
+    return iterate()
+
+
 __all__ = [
     "Drive",
+    "DriveSnapshot",
+    "create_drive_snapshot",
     "delete_drive",
+    "delete_drive_snapshot",
     "fork_drive",
     "get_drive",
+    "get_drive_snapshot",
     "get_or_create_drive",
+    "query_drive_snapshots",
+    "query_drive_snapshots_page",
     "query_drives",
     "query_drives_page",
 ]

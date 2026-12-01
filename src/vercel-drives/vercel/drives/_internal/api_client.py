@@ -39,6 +39,11 @@ from vercel.drives._internal.models import (
     DriveQueryByCreatedAt,
     DriveQueryByName,
     DriveQueryByUpdatedAt,
+    DriveSnapshotQuery,
+    DriveSnapshotQueryByCreatedAt,
+    DriveSnapshotQueryByName,
+    DriveSnapshotsPageState,
+    DriveSnapshotState,
     DrivesPageState,
     DriveState,
 )
@@ -96,6 +101,43 @@ class _GetOrCreateDriveRequest(_ProjectScopeRequest):
 
 class _ForkDriveRequest(_ApiRequestModel):
     name: str
+
+
+class _CreateDriveSnapshotRequest(_ProjectScopeRequest):
+    name: str
+
+
+class _QueryDriveSnapshotsRequest(_ProjectScopeRequest):
+    limit: int | None = None
+    cursor: str | None = None
+    sort_by: Literal["createdAt", "name"] | None = Field(default=None, serialization_alias="sortBy")
+    sort_order: Literal["asc", "desc"] | None = Field(default=None, serialization_alias="sortOrder")
+
+    @classmethod
+    def from_query(
+        cls,
+        query: DriveSnapshotQuery | None,
+        *,
+        project_id: str,
+        limit: int | None,
+        cursor: str | None,
+    ) -> "_QueryDriveSnapshotsRequest":
+        if query is None:
+            return cls(project_id=project_id, limit=limit, cursor=cursor)
+        sort_by: Literal["createdAt", "name"]
+        if isinstance(query, DriveSnapshotQueryByCreatedAt):
+            sort_by = "createdAt"
+        elif isinstance(query, DriveSnapshotQueryByName):
+            sort_by = "name"
+        else:
+            raise TypeError(f"Unsupported drive snapshot query type: {type(query)!r}")
+        return cls(
+            project_id=project_id,
+            limit=limit,
+            cursor=cursor,
+            sort_by=sort_by,
+            sort_order=query.sort_order,
+        )
 
 
 class _QueryDrivesRequest(_ProjectScopeRequest):
@@ -181,6 +223,40 @@ class _DrivesResponse(_ApiModel):
     pagination: _Pagination | None = None
 
 
+class _DriveSnapshotPayload(_ApiModel):
+    id: str
+    name: str
+    drive_id: str = Field(alias="driveId")
+    drive_name: str = Field(alias="driveName")
+    project_id: str = Field(alias="projectId")
+    region: str
+    max_size_bytes: int = Field(alias="maxSizeBytes")
+    size_bytes: int = Field(alias="sizeBytes")
+    created_at: int = Field(alias="createdAt")
+
+    def to_snapshot(self) -> DriveSnapshotState:
+        return DriveSnapshotState(
+            id=self.id,
+            name=self.name,
+            drive_id=self.drive_id,
+            drive_name=self.drive_name,
+            project_id=self.project_id,
+            region=self.region,
+            max_size_bytes=self.max_size_bytes,
+            size_bytes=self.size_bytes,
+            created_at=self.created_at,
+        )
+
+
+class _DriveSnapshotResponse(_ApiModel):
+    snapshot: _DriveSnapshotPayload
+
+
+class _DriveSnapshotsResponse(_ApiModel):
+    snapshots: list[_DriveSnapshotPayload]
+    pagination: _Pagination | None = None
+
+
 class DriveApiClient:
     """Wire-level access to the Vercel Drives API.
 
@@ -242,12 +318,27 @@ class DriveApiClient:
         )
         return self._parse_drive(response), response.status_code == 201
 
-    async def fork_drive(self, *, name: str, fork_name: str) -> DriveState:
-        """POST /v1/drives/:name/fork."""
+    async def fork_drive(
+        self,
+        *,
+        name: str,
+        fork_name: str,
+        snapshot_name: str | None = None,
+    ) -> DriveState:
+        """POST /v1/drives/:name/fork or /v1/drives/:name/snapshots/:snapshotName/fork."""
         credentials = await self._credentials_factory()
+        path = (
+            format_url_path("/v1/drives/{name}/fork", name=name)
+            if snapshot_name is None
+            else format_url_path(
+                "/v1/drives/{name}/snapshots/{snapshot_name}/fork",
+                name=name,
+                snapshot_name=snapshot_name,
+            )
+        )
         response = await self._request(
             "POST",
-            format_url_path("/v1/drives/{name}/fork", name=name),
+            path,
             credentials=credentials,
             params=_project_scope(credentials),
             body=JSONBody(_ForkDriveRequest(name=fork_name).to_api_dict()),
@@ -285,6 +376,91 @@ class DriveApiClient:
             drives=tuple(drive.to_drive() for drive in page.drives),
             next_cursor=None if page.pagination is None else page.pagination.next,
         )
+
+    async def create_drive_snapshot(
+        self,
+        *,
+        drive_name: str,
+        snapshot_name: str,
+    ) -> DriveSnapshotState:
+        """POST /v1/drives/:driveName/snapshots."""
+        credentials = await self._credentials_factory()
+        request = _CreateDriveSnapshotRequest(
+            project_id=credentials.project_id,
+            name=snapshot_name,
+        )
+        response = await self._request(
+            "POST",
+            format_url_path("/v1/drives/{drive_name}/snapshots", drive_name=drive_name),
+            credentials=credentials,
+            body=JSONBody(request.to_api_dict()),
+        )
+        return self._parse_drive_snapshot(response)
+
+    async def get_drive_snapshot(
+        self,
+        *,
+        drive_name: str,
+        snapshot_name: str,
+    ) -> DriveSnapshotState:
+        """GET /v1/drives/:driveName/snapshots/:snapshotName."""
+        credentials = await self._credentials_factory()
+        response = await self._request(
+            "GET",
+            format_url_path(
+                "/v1/drives/{drive_name}/snapshots/{snapshot_name}",
+                drive_name=drive_name,
+                snapshot_name=snapshot_name,
+            ),
+            credentials=credentials,
+            params=_project_scope(credentials),
+        )
+        return self._parse_drive_snapshot(response)
+
+    async def query_drive_snapshots(
+        self,
+        *,
+        drive_name: str,
+        query: DriveSnapshotQuery | None = None,
+        limit: int | None = None,
+        cursor: str | None = None,
+    ) -> DriveSnapshotsPageState:
+        """GET /v1/drives/:driveName/snapshots."""
+        credentials = await self._credentials_factory()
+        request = _QueryDriveSnapshotsRequest.from_query(
+            query, project_id=credentials.project_id, limit=limit, cursor=cursor
+        )
+        response = await self._request(
+            "GET",
+            format_url_path("/v1/drives/{drive_name}/snapshots", drive_name=drive_name),
+            credentials=credentials,
+            params=request.to_api_dict(),
+        )
+        page = self._parse(response, _DriveSnapshotsResponse)
+        return DriveSnapshotsPageState(
+            snapshots=tuple(snapshot.to_snapshot() for snapshot in page.snapshots),
+            next_cursor=None if page.pagination is None else page.pagination.next,
+        )
+
+    async def delete_drive_snapshot(
+        self,
+        *,
+        drive_name: str,
+        snapshot_name: str,
+    ) -> DriveSnapshotState:
+        """DELETE /v1/drives/:driveName/snapshots/:snapshotName."""
+        credentials = await self._credentials_factory()
+        response = await self._request(
+            "DELETE",
+            format_url_path(
+                "/v1/drives/{drive_name}/snapshots/{snapshot_name}",
+                drive_name=drive_name,
+                snapshot_name=snapshot_name,
+            ),
+            credentials=credentials,
+            params=_project_scope(credentials),
+        )
+        return self._parse_drive_snapshot(response)
 
     async def _request(
         self,
@@ -334,6 +510,9 @@ class DriveApiClient:
 
     def _parse_drive(self, response: Response) -> DriveState:
         return self._parse(response, _DriveResponse).drive.to_drive()
+
+    def _parse_drive_snapshot(self, response: Response) -> DriveSnapshotState:
+        return self._parse(response, _DriveSnapshotResponse).snapshot.to_snapshot()
 
 
 def _project_scope(credentials: DriveCredentials) -> dict[str, Any]:

@@ -9,9 +9,11 @@ from vercel.drives import (
     DriveMount,
     DriveQuery as _AnyDriveQuery,
     DriveReference,
+    DriveSnapshotHandle,
 )
 from vercel.drives._internal.sync_runtime import (
     SyncDrive,
+    SyncDriveSnapshot,
     delete_drive as _delete_drive,
     fork_drive as _fork_drive,
     get_drive as _get_drive,
@@ -660,7 +662,9 @@ __all__ = [
     "DriveHandle",
     "DriveMount",
     "DriveReference",
+    "DriveSnapshotHandle",
     "SandboxMount",
+    "SyncDriveSnapshot",
     "DriveQuery",
     "DriveQueryByCreatedAt",
     "DriveQueryByName",

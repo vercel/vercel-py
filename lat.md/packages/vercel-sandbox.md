@@ -172,7 +172,7 @@ Public API regressions verify native HTTP payload transport, ownership, binary r
 
 Sandboxes mount Drives at creation. The Drives themselves, their handles, and [[src/vercel-drives/vercel/drives/_internal/models.py#DriveMount]] belong to [[vercel-drives]].
 
-A mount is read-write by default, or a point-in-time read-only snapshot. Mount paths are canonicalized and validated in [[src/vercel-sandbox/vercel/sandbox/_internal/models.py#_serialize_drive_mounts]]: absolute, non-overlapping, no `..`, never `/`. Each drive must be in the sandbox's region, and mounted sandboxes cannot use failover regions. A read-write drive attached to another running sandbox is rejected by the API, and a drive must be unmounted before it can be deleted. A mount takes anything with the name, project, and region of [[src/vercel-drives/vercel/drives/_internal/models.py#DriveHandle]], or a Drive name.
+A mount is read-write by default, an ephemeral point-in-time read-only snapshot, or a named long-lived snapshot. Mount paths are canonicalized and validated in [[src/vercel-sandbox/vercel/sandbox/_internal/models.py#_serialize_drive_mounts]]: absolute, non-overlapping, no `..`, never `/`. Each drive or snapshot must be in the sandbox's region, and mounted sandboxes cannot use failover regions. A read-write drive attached to another running sandbox is rejected by the API, and a drive must be unmounted before it can be deleted. A mount takes anything with the name, project, and region of [[src/vercel-drives/vercel/drives/_internal/models.py#DriveHandle]], a [[src/vercel-drives/vercel/drives/_internal/models.py#DriveSnapshotHandle]], a [[src/vercel-drives/vercel/drives/_internal/models.py#DriveMount]], or a Drive name.
 
 ### Drive operations
 

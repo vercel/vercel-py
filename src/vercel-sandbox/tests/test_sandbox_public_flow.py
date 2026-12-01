@@ -5138,6 +5138,108 @@ async def test_async_get_or_create_projects_response_mount_modes_and_defensively
 
 
 @respx.mock
+async def test_drive_snapshot_mounts_serialize_and_validate_and_parse_response(
+    mock_env_clear: None,
+) -> None:
+    respx.get("https://sandbox.test/v1/drives/cache").mock(
+        return_value=httpx.Response(200, json=_drive_response(region="sfo1", project_id="prj_123"))
+    )
+    respx.post("https://sandbox.test/v1/drives/cache/snapshots").mock(
+        side_effect=[
+            httpx.Response(
+                201,
+                json={
+                    "snapshot": {
+                        "id": "drive_snap_1",
+                        "name": "v1",
+                        "driveId": "drive_123",
+                        "driveName": "cache",
+                        "projectId": "prj_123",
+                        "region": "sfo1",
+                        "maxSizeBytes": 1024**3,
+                        "sizeBytes": 512,
+                        "createdAt": 3,
+                    }
+                },
+            ),
+            httpx.Response(
+                201,
+                json={
+                    "snapshot": {
+                        "id": "drive_snap_2",
+                        "name": "v2",
+                        "driveId": "drive_123",
+                        "driveName": "cache",
+                        "projectId": "prj_other",
+                        "region": "iad1",
+                        "maxSizeBytes": 1024**3,
+                        "sizeBytes": 512,
+                        "createdAt": 4,
+                    }
+                },
+            ),
+        ]
+    )
+    create_route = respx.post("https://sandbox.test/v3/sandboxes").mock(
+        return_value=httpx.Response(
+            200,
+            json=_sandbox_response(
+                name="mounted-snap",
+                mounts={
+                    "/v1": {"drive": "cache", "mode": "snapshot", "snapshot": "v1"},
+                    "/v2": {"drive": "cache", "mode": "snapshot", "snapshot": "v2"},
+                },
+            ),
+        )
+    )
+
+    async with session(service_options=_session_options()):
+        drive = await sandbox.get_drive(name_or_id="cache")
+        snap1 = await drive.create_snapshot(name="v1")
+        snap_other = await drive.create_snapshot(name="v2")
+        assert isinstance(snap1, sandbox.DriveSnapshot)
+
+        box = await sandbox.create_sandbox(
+            name="mounted-snap",
+            region="sfo1",
+            mounts={
+                "/v1": snap1,
+                "/v2": DriveMount("cache", mode="snapshot", snapshot="v2"),
+            },
+        )
+        assert box.mounts == {
+            "/v1": SandboxMount(drive="cache", mode="snapshot", snapshot="v1"),
+            "/v2": SandboxMount(drive="cache", mode="snapshot", snapshot="v2"),
+        }
+
+        with pytest.raises(ValueError, match="can be mounted only once"):
+            await sandbox.create_sandbox(
+                name="dup-snap",
+                region="sfo1",
+                mounts={"/a": snap1, "/b": DriveMount("cache", mode="snapshot", snapshot="v1")},
+            )
+
+        with pytest.raises(ValueError, match="belongs to project"):
+            await sandbox.create_sandbox(
+                name="wrong-project",
+                region="iad1",
+                mounts={"/a": snap_other},
+            )
+
+        with pytest.raises(ValueError, match="does not match Drive region"):
+            await sandbox.create_sandbox(
+                name="wrong-region",
+                region="iad1",
+                mounts={"/a": snap1},
+            )
+
+    assert json.loads(create_route.calls.last.request.content)["mounts"] == {
+        "/v1": {"drive": "cache", "mode": "snapshot", "snapshot": "v1"},
+        "/v2": {"drive": "cache", "mode": "snapshot", "snapshot": "v2"},
+    }
+
+
+@respx.mock
 @pytest.mark.parametrize("sync", [False, True])
 @pytest.mark.parametrize("operation", ["create", "fork"])
 @pytest.mark.parametrize(

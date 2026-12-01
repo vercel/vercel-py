@@ -7,12 +7,21 @@ import pytest
 from vercel import drives
 from vercel.drives import sync as drives_sync
 
-ASYNC_OPERATIONS = ["get_drive", "get_or_create_drive", "fork_drive", "delete_drive"]
-ITERATOR_OPERATIONS = ["query_drives"]
+ASYNC_OPERATIONS = [
+    "get_drive",
+    "get_or_create_drive",
+    "fork_drive",
+    "delete_drive",
+    "create_drive_snapshot",
+    "get_drive_snapshot",
+    "delete_drive_snapshot",
+]
+ITERATOR_OPERATIONS = ["query_drives", "query_drive_snapshots"]
 OPERATIONS = ASYNC_OPERATIONS + ITERATOR_OPERATIONS
 # Each surface has its own handle, and takes a credentials factory for its mode.
 MODE_SPECIFIC = {
     "Drive": "SyncDrive",
+    "DriveSnapshot": "SyncDriveSnapshot",
     "DriveCredentialsFactory": "SyncDriveCredentialsFactory",
     "DriveServiceOptions": "DriveServiceOptions",
 }
@@ -42,10 +51,21 @@ def test_operations_match_apart_from_awaiting(name: str) -> None:
         assert async_parameter.annotation == sync_parameter.annotation
 
 
-@pytest.mark.parametrize("method", ["fork", "delete", "snapshot"])
+@pytest.mark.parametrize(
+    "method",
+    ["fork", "delete", "snapshot", "create_snapshot", "get_snapshot", "query_snapshots"],
+)
 def test_handle_methods_match(method: str) -> None:
     async_parameters = inspect.signature(getattr(drives.Drive, method)).parameters
     sync_parameters = inspect.signature(getattr(drives_sync.SyncDrive, method)).parameters
+
+    assert list(async_parameters) == list(sync_parameters)
+
+
+@pytest.mark.parametrize("method", ["fork", "delete"])
+def test_snapshot_handle_methods_match(method: str) -> None:
+    async_parameters = inspect.signature(getattr(drives.DriveSnapshot, method)).parameters
+    sync_parameters = inspect.signature(getattr(drives_sync.SyncDriveSnapshot, method)).parameters
 
     assert list(async_parameters) == list(sync_parameters)
 

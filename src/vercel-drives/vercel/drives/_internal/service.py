@@ -11,7 +11,14 @@ from typing import TYPE_CHECKING
 from vercel._internal.core.region import RegionInput, ResolvedRegion
 from vercel.drives._internal.api_client import DriveApiClient
 from vercel.drives._internal.errors import DriveApiError, DriveResponseError
-from vercel.drives._internal.models import DriveQuery, DrivesPageState, DriveState
+from vercel.drives._internal.models import (
+    DriveQuery,
+    DriveSnapshotQuery,
+    DriveSnapshotsPageState,
+    DriveSnapshotState,
+    DrivesPageState,
+    DriveState,
+)
 from vercel.drives._internal.options import (
     DriveCredentials,
     DriveCredentialsFactory,
@@ -76,10 +83,19 @@ class DriveService:
             region=region,
         )
 
-    async def fork_drive(self, *, name: str, fork_name: str) -> DriveState:
+    async def fork_drive(
+        self,
+        *,
+        name: str,
+        fork_name: str,
+        snapshot_name: str | None = None,
+    ) -> DriveState:
         self._ensure_open()
+        checked_snapshot = None if snapshot_name is None else _check_name(snapshot_name, "snapshot")
         return await self._api_client.fork_drive(
-            name=_check_name(name, "source"), fork_name=_check_name(fork_name, "name")
+            name=_check_name(name, "source"),
+            fork_name=_check_name(fork_name, "name"),
+            snapshot_name=checked_snapshot,
         )
 
     async def delete_drive(self, *, name: str) -> DriveState:
@@ -95,6 +111,58 @@ class DriveService:
     ) -> DrivesPageState:
         self._ensure_open()
         return await self._api_client.query_drives(query=query, limit=page_size, cursor=cursor)
+
+    async def create_drive_snapshot(
+        self,
+        *,
+        drive_name: str,
+        snapshot_name: str,
+    ) -> DriveSnapshotState:
+        self._ensure_open()
+        return await self._api_client.create_drive_snapshot(
+            drive_name=_check_name(drive_name, "drive"),
+            snapshot_name=_check_name(snapshot_name, "name"),
+        )
+
+    async def get_drive_snapshot(
+        self,
+        *,
+        drive_name: str,
+        snapshot_name: str,
+    ) -> DriveSnapshotState:
+        self._ensure_open()
+        return await self._api_client.get_drive_snapshot(
+            drive_name=_check_name(drive_name, "drive"),
+            snapshot_name=_check_name(snapshot_name, "name"),
+        )
+
+    async def delete_drive_snapshot(
+        self,
+        *,
+        drive_name: str,
+        snapshot_name: str,
+    ) -> DriveSnapshotState:
+        self._ensure_open()
+        return await self._api_client.delete_drive_snapshot(
+            drive_name=_check_name(drive_name, "drive"),
+            snapshot_name=_check_name(snapshot_name, "name"),
+        )
+
+    async def query_drive_snapshots_page(
+        self,
+        *,
+        drive_name: str,
+        query: DriveSnapshotQuery | None = None,
+        page_size: int | None = None,
+        cursor: str | None = None,
+    ) -> DriveSnapshotsPageState:
+        self._ensure_open()
+        return await self._api_client.query_drive_snapshots(
+            drive_name=_check_name(drive_name, "drive"),
+            query=query,
+            limit=page_size,
+            cursor=cursor,
+        )
 
 
 def adapt_sync_credentials_factory(
