@@ -20,6 +20,14 @@ Correlation IDs are assigned by position, so the body must issue the same operat
 
 Step failures retry up to `max_retries`. [[src/vercel-workflow/vercel/workflow/_internal/errors.py#FatalError]] fails the step immediately, and [[src/vercel-workflow/vercel/workflow/_internal/errors.py#RetryableError]] retries after a chosen delay.
 
+### Step dispatch recovery
+
+Replay dispatches steps with no recorded start even when their creation event already exists, recovering a lost creation response or failed queue send.
+
+[[src/vercel-workflow/vercel/workflow/_internal/runtime.py#Suspension#create_event]] schedules dispatch until a step has started; [[src/vercel-workflow/vercel/workflow/_internal/runtime.py#Suspension#_create_event]] skips an already-recorded creation but still enqueues the step. [[src/vercel-workflow/vercel/workflow/_internal/runtime.py#WorkflowOrchestratorContext#_replay_next_event]] records step starts so replay leaves running steps and delayed retries to their existing messages.
+
+[[src/vercel-workflow/tests/unit/test_workflow_step_retry_dispatch.py#test_replay_recovers_step_dispatch]] covers persisted creation recovery and creation conflicts at spec 5/6. [[src/vercel-workflow/tests/unit/test_workflow_step_retry_dispatch.py#test_replay_does_not_redispatch_started_or_terminal_steps]] checks running, retrying, and terminal states. [[src/vercel-workflow/tests/unit/test_workflow_step_retry_dispatch.py#test_replay_dispatches_step_after_lost_creation_response]] covers recovery through the Vercel HTTP adapter.
+
 ## Deterministic sandbox
 
 Workflow bodies run in an isolated event loop inside a module sandbox that blocks sources of nondeterminism.
@@ -36,6 +44,22 @@ A World is the storage and queueing backend for runs, chosen once per process.
 
 - [[src/vercel-workflow/vercel/workflow/_internal/worlds/vercel.py#VercelWorld]] talks to the hosted Workflow service and sends through [[vercel-queue]].
 - [[src/vercel-workflow/vercel/workflow/_internal/worlds/local.py#LocalWorld]] writes JSON files that the `workflow` CLI can inspect, and delivers through the embedded queue from [[vercel-queue#Local emulation]]. Event and step files live one directory per run (`events/<runId>/`, `steps/<runId>/`), matching `@workflow/world-local`. On startup [[src/vercel-workflow/vercel/workflow/_internal/worlds/local.py#_wipe_flat_layout]] deletes a data directory holding only the old flat layout and raises [[src/vercel-workflow/vercel/workflow/_internal/worlds/local.py#DataDirLayoutError]] for mixed or unknown contents.
+
+### Local HTTP queue authentication
+
+Local HTTP queue deliveries require a shared key before the adapter reads their body or dispatches a callback.
+
+[[src/vercel-workflow/vercel/workflow/_internal/worlds/local.py#LocalWorld#create_queue_handler]] captures the authentication setting when the handler is created, so key initialization and subsequent deliveries use the same policy.
+
+[[src/vercel-workflow/vercel/workflow/_internal/worlds/local.py#LocalWorld#_queue_auth_key]] creates a data-directory `.gitignore` when none exists, excluding the key and run data from Git. This also protects existing keys during upgrades and preserves user-supplied ignore rules.
+
+[[src/vercel-workflow/tests/unit/test_workflow_http_endpoint.py#test_queue_auth_key_is_ignored_by_git]] checks Git exclusion through the public registry for new and existing keys; [[src/vercel-workflow/tests/unit/test_workflow_http_endpoint.py#test_queue_auth_key_preserves_existing_gitignore]] verifies custom ignore rules remain intact.
+
+[[src/vercel-workflow/vercel/workflow/_internal/worlds/local.py#LocalWorld#_queue_auth_key]] atomically publishes a key file per data directory using the TypeScript local tools' format. The file is owner-only on POSIX; Windows uses filesystem ACLs rather than POSIX permission bits. [[src/vercel-workflow/vercel/workflow/_internal/worlds/local.py#LocalWorld#create_queue_handler]] compares the authentication header in constant time and refuses unauthenticated requests. Trusted embedded deliveries dispatch directly. Legacy unsigned tools require the explicit `WORKFLOW_QUEUE_AUTH=off` setting on a trusted transport.
+
+[[src/vercel-workflow/tests/unit/test_workflow_http_endpoint.py#test_unsigned_or_forged_local_deliveries_are_refused]] verifies refusal before body reads or run creation. [[src/vercel-workflow/tests/unit/test_workflow_http_endpoint.py#test_concurrent_worlds_publish_one_private_complete_queue_key]] covers concurrent publication and temporary-file cleanup on every platform, and owner-only permission bits on POSIX; [[src/vercel-workflow/tests/unit/test_workflow_http_endpoint.py#test_invalid_queue_auth_key_does_not_disable_authentication]] verifies invalid stored keys fail closed.
+
+[[src/vercel-workflow/tests/integration/test_workflow_cli_interop.py#test_cli_health_check_is_answered_by_python]] runs the published TypeScript CLI against a Python HTTP adapter with default authentication enabled, verifying that both sides share the key and complete a health check.
 
 ### HTTP request retries
 
@@ -62,6 +86,12 @@ Inputs, results, hook payloads, and stream chunks use `@workflow/core`'s encodin
 Values are encoded with a port of devalue ([[src/vercel-workflow/vercel/workflow/_internal/devalue]]), which carries `datetime`, `bytes`, `set`, and repeated references. [[src/vercel-workflow/vercel/workflow/_internal/serde.py#serializable]] registers custom classes. Pydantic models and dataclasses are validated against the signatures of steps and workflows by [[src/vercel-workflow/vercel/workflow/_internal/signature_codec.py#SignatureCodec]]; a mismatch raises a fatal `TypeValidationError`.
 
 Payloads may be compressed ([[src/vercel-workflow/vercel/workflow/_internal/compression.py]]) and encrypted with a per-run key derived from the deployment key ([[src/vercel-workflow/vercel/workflow/_internal/encryption.py#derive_run_key]]). Run attributes are deliberately plaintext and size-limited ([[src/vercel-workflow/vercel/workflow/_internal/attributes.py]]).
+
+[[src/vercel-workflow/vercel/workflow/_internal/signature_codec.py#_build_adapters]] returns serialization and validation adapters, reusing one object when a newly configured validator was created or the adapter reuses a model's cached validator whose root schema confirms input hiding. Reusing a prebuilt custom-type validator alone does not establish that configuration applied, and changing model configuration without rebuilding cannot enable reuse. [[src/vercel-workflow/tests/unit/test_workflow_typed_arguments.py#test_validation_reuses_only_adapters_that_already_hide_inputs]] checks reuse, configured containers, wrapped annotations, and stale configuration.
+
+When separate validation is needed, the builder uses Pydantic's schema handler to register recursive and shared model references with a new adapter. [[src/vercel-workflow/vercel/workflow/_internal/signature_codec.py#TypeCodec#__init__]] stores the returned pair. Wrapped validation retains plugin event callbacks, but plugins see the carrier annotation as the outer adapter type and model-specific plugin settings are not forwarded. Reusing a direct model adapter preserves its original plugin identity and settings. Schema-defined field and model validators remain active and user model configuration is unchanged. Raw validation messages and exception causes are retained; this does not sanitize dynamic keys or custom validator messages.
+
+[[src/vercel-workflow/tests/unit/test_workflow_typed_arguments.py#test_validation_resolves_recursive_and_shared_model_references]] checks recursive models, lists of recursive models, repeated model fields, and tuples sharing a model type. Valid values preserve Pydantic's conversion and serialization behavior, while invalid nested values raise input-hidden validation errors.
 
 CI checks these encodings against the real JavaScript implementations: the devalue interop tests run the published package, and local-world tests run the `workflow` CLI against files written by Python.
 

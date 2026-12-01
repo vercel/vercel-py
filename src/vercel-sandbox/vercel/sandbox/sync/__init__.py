@@ -2,7 +2,22 @@
 
 from collections.abc import Iterator, Mapping
 
+from vercel._internal.core.region import CURRENT_REGION, CurrentRegion, RegionInput
 from vercel._internal.core.session import get_active_sync_session
+from vercel.drives import (
+    DriveHandle,
+    DriveMount,
+    DriveQuery as _AnyDriveQuery,
+    DriveReference,
+)
+from vercel.drives._internal.sync_runtime import (
+    SyncDrive,
+    delete_drive as _delete_drive,
+    fork_drive as _fork_drive,
+    get_drive as _get_drive,
+    get_or_create_drive as _get_or_create_drive,
+    query_drives as _query_drives,
+)
 from vercel.sandbox._internal.byte_reader import SyncByteReader
 from vercel.sandbox._internal.errors import (
     SandboxApiError,
@@ -29,14 +44,11 @@ from vercel.sandbox._internal.models import (
     CommandStatus,
     CompletedCommand,
     DirectoryEntry,
-    DriveHandle,
-    DriveMount,
     DriveMountsInput,
     DriveQuery,
     DriveQueryByCreatedAt,
     DriveQueryByName,
     DriveQueryByUpdatedAt,
-    DriveReference,
     DurationInput,
     FailoverRegionsInput,
     GitSource,
@@ -64,6 +76,7 @@ from vercel.sandbox._internal.models import (
     SandboxResources,
     SandboxSource,
     SandboxStatus,
+    SessionStopReason,
     SnapshotExpiration,
     SnapshotExpirationInput,
     SnapshotRetention,
@@ -79,7 +92,6 @@ from vercel.sandbox._internal.options import (
     SyncSandboxServiceOptions as SandboxServiceOptions,
 )
 from vercel.sandbox._internal.process_stdin import SyncCommandStdin
-from vercel.sandbox._internal.region import CURRENT_REGION, CurrentRegion, RegionInput
 from vercel.sandbox._internal.service import SandboxService, get_sync_sandbox_service
 from vercel.sandbox._internal.state import SnapshotRetentionState
 from vercel.sandbox._internal.sync_filesystem_handle import (
@@ -90,7 +102,6 @@ from vercel.sandbox._internal.sync_filesystem_handle import (
 )
 from vercel.sandbox._internal.sync_runtime import (
     SyncCommand,
-    SyncDrive,
     SyncInteractiveSession,
     SyncInteractiveSessionOperation,
     SyncInteractiveStream,
@@ -101,15 +112,10 @@ from vercel.sandbox._internal.sync_runtime import (
     SyncSnapshot,
     _ManagedSyncSandbox,
     create_sandbox as _create_sandbox,
-    delete_drive as _delete_drive,
-    fork_drive as _fork_drive,
     fork_sandbox as _fork_sandbox,
-    get_drive as _get_drive,
-    get_or_create_drive as _get_or_create_drive,
     get_or_create_sandbox as _get_or_create_sandbox,
     get_sandbox as _get_sandbox,
     get_snapshot as _get_snapshot,
-    query_drives as _query_drives,
     query_sandboxes as _query_sandboxes,
     query_sessions as _query_sessions,
     query_snapshots as _query_snapshots,
@@ -145,6 +151,7 @@ def create_sandbox(
     snapshot_retention: SnapshotRetention | None = None,
     region: RegionInput = None,
     failover_regions: FailoverRegionsInput = None,
+    expiry_notification_lead_time: DurationInput = None,
     destroy: bool = True,
     **private_parameters: _JSONValue,
 ) -> _ManagedSyncSandbox:
@@ -179,6 +186,8 @@ def create_sandbox(
         region: Preferred region for the sandbox. Uses the service option when omitted.
             Pass ``CURRENT_REGION`` to use the current function's region if available.
         failover_regions: Regions available if creation in ``region`` fails.
+        expiry_notification_lead_time: How long before the session timeout to send the
+            ``sandbox.session.expiring`` webhook, in seconds or as a duration.
         destroy: Whether context-manager exit destroys the sandbox and its
             orphaned snapshots after stopping it.
 
@@ -208,6 +217,7 @@ def create_sandbox(
         snapshot_retention=snapshot_retention,
         region=region,
         failover_regions=failover_regions,
+        expiry_notification_lead_time=expiry_notification_lead_time,
         destroy=destroy,
         private_parameters=_normalize_private_parameters("create_sandbox", private_parameters),
     )
@@ -231,6 +241,7 @@ def fork_sandbox(
     snapshot_retention: SnapshotRetention | None = None,
     region: RegionInput = None,
     failover_regions: FailoverRegionsInput = None,
+    expiry_notification_lead_time: DurationInput = None,
     destroy: bool = True,
     **private_parameters: _JSONValue,
 ) -> _ManagedSyncSandbox:
@@ -266,6 +277,7 @@ def fork_sandbox(
         region: Preferred region override. Uses the service option when omitted.
             Pass ``CURRENT_REGION`` to use the current function's region if available.
         failover_regions: Failover region override.
+        expiry_notification_lead_time: Expiry webhook lead time override.
         destroy: Whether context-manager exit destroys the fork after stopping
             it.
 
@@ -293,6 +305,7 @@ def fork_sandbox(
         snapshot_retention=snapshot_retention,
         region=region,
         failover_regions=failover_regions,
+        expiry_notification_lead_time=expiry_notification_lead_time,
         destroy=destroy,
         private_parameters=_normalize_private_parameters("fork_sandbox", private_parameters),
     )
@@ -320,6 +333,7 @@ def get_or_create_sandbox(
     snapshot_retention: SnapshotRetention | None = None,
     region: RegionInput = None,
     failover_regions: FailoverRegionsInput = None,
+    expiry_notification_lead_time: DurationInput = None,
     **private_parameters: _JSONValue,
 ) -> tuple[SyncSandbox, bool]:
     """Get a named sandbox or create it when it does not exist.
@@ -355,6 +369,8 @@ def get_or_create_sandbox(
         region: Preferred region for a newly created sandbox. Uses the service option when omitted.
             Pass ``CURRENT_REGION`` to use the current function's region if available.
         failover_regions: Failover regions for a newly created sandbox.
+        expiry_notification_lead_time: Expiry webhook lead time for a newly created
+            sandbox.
 
     Returns:
         A ``(sandbox, created)`` tuple. ``created`` is true when this call
@@ -383,6 +399,7 @@ def get_or_create_sandbox(
         snapshot_retention=snapshot_retention,
         region=region,
         failover_regions=failover_regions,
+        expiry_notification_lead_time=expiry_notification_lead_time,
         private_parameters=_normalize_private_parameters(
             "get_or_create_sandbox", private_parameters
         ),
@@ -459,7 +476,7 @@ def fork_drive(*, source: str, name: str) -> SyncDrive:
         source: Project-local source Drive name.
         name: Project-local name for the new Drive.
     """
-    return _fork_drive(_service(), source=source, name=name)
+    return _fork_drive(_service().drive_service, source=source, name=name)
 
 
 def get_drive(*, name_or_id: str) -> SyncDrive:
@@ -467,7 +484,7 @@ def get_drive(*, name_or_id: str) -> SyncDrive:
 
     Raises SandboxApiError with status code 404 if the Drive does not exist.
     """
-    return _get_drive(_service(), name_or_id=name_or_id)
+    return _get_drive(_service().drive_service, name_or_id=name_or_id)
 
 
 def get_or_create_drive(
@@ -491,7 +508,7 @@ def get_or_create_drive(
         the Drive, and false when it returned an existing Drive.
     """
     return _get_or_create_drive(
-        _service(),
+        _service().drive_service,
         name=name,
         max_size_bytes=max_size_bytes,
         region=region,
@@ -510,12 +527,12 @@ def delete_drive(*, name: str) -> SyncDrive:
     Returns:
         The Drive returned by the deletion request.
     """
-    return _delete_drive(_service(), name=name)
+    return _delete_drive(_service().drive_service, name=name)
 
 
 def query_drives(
     *,
-    query: DriveQuery | None = None,
+    query: _AnyDriveQuery | None = None,
     page_size: int | None = None,
     cursor: str | None = None,
 ) -> Iterator[SyncDrive]:
@@ -530,7 +547,7 @@ def query_drives(
         An iterator that transparently follows pagination cursors.
     """
     return _query_drives(
-        _service(),
+        _service().drive_service,
         query=query,
         page_size=page_size,
         cursor=cursor,
@@ -702,6 +719,7 @@ __all__ = [
     "SandboxServiceOptions",
     "SandboxSource",
     "SandboxStatus",
+    "SessionStopReason",
     "SandboxTerminalStateError",
     "DirectoryEntry",
     "GitSource",

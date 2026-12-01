@@ -1,9 +1,11 @@
 import asyncio
 import gc
+import inspect
 import json
 import warnings
 from collections.abc import AsyncIterator, Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import AsyncExitStack
 from datetime import timedelta
 from itertools import islice
 from pathlib import PurePosixPath
@@ -15,20 +17,22 @@ import httpx as legacy_httpx
 import httpx2 as httpx
 import pytest
 from pydantic import BaseModel, ValidationError
-from sandbox_fixtures import sandbox_service_options as _session_options
+from sandbox_fixtures import (
+    command_stream_item,
+    command_stream_response,
+    sandbox_service_options as _session_options,
+)
 
 import vendor.respx as respx
-from vercel import sandbox
+from vercel import drives, sandbox
 from vercel._internal.core.session import get_active_session
 from vercel.api import session
+from vercel.drives import sync as drives_sync
 from vercel.errors import VercelSessionClosedError
 from vercel.sandbox import (
     CURRENT_REGION,
     DriveMount,
-    DriveQuery,
-    DriveQueryByCreatedAt,
     DriveQueryByName,
-    DriveQueryByUpdatedAt,
     GitSource,
     NetworkPolicy,
     NetworkPolicyForwardRuleSummary,
@@ -56,6 +60,7 @@ from vercel.sandbox import (
     SandboxSource,
     SandboxStatus,
     SandboxTerminalStateError,
+    SessionStopReason,
     SnapshotExpiration,
     SnapshotRetention,
     SnapshotRetentionState,
@@ -310,13 +315,7 @@ def _snapshot_response(
 
 
 def _logs_response(*records: object) -> httpx.Response:
-    return httpx.Response(
-        200,
-        text="\n".join(
-            record if isinstance(record, str) else json.dumps(record) for record in records
-        )
-        + "\n",
-    )
+    return command_stream_response(*records)
 
 
 def _network_policy_matcher() -> NetworkPolicyRequestMatcher:
@@ -488,7 +487,7 @@ class _PendingLogStream(httpx.AsyncByteStream):
         self.closed = False
 
     async def __aiter__(self) -> AsyncIterator[bytes]:
-        yield b'{"stream": "stdout", "data": "partial\\n"}\n'
+        yield command_stream_item({"stream": "stdout", "data": "partial\n"})
         self.waiting.set()
         await asyncio.Event().wait()
 
@@ -871,7 +870,7 @@ async def test_region_placement_is_explicit(
     fork_route = respx.post("https://sandbox.test/v2/sandboxes/source/fork").mock(
         return_value=httpx.Response(200, json=_sandbox_response())
     )
-    drive_route = respx.post("https://sandbox.test/v2/sandboxes/drives/cache").mock(
+    drive_route = respx.post("https://sandbox.test/v1/drives/cache").mock(
         return_value=httpx.Response(201, json=_drive_response())
     )
     respx.get("https://sandbox.test/v2/sandboxes/preview").mock(
@@ -963,7 +962,7 @@ async def test_region_is_captured_before_service_io(
     fork_route = respx.post("https://sandbox.test/v2/sandboxes/source/fork").mock(
         return_value=httpx.Response(200, json=_sandbox_response())
     )
-    drive_route = respx.post("https://sandbox.test/v2/sandboxes/drives/cache").mock(
+    drive_route = respx.post("https://sandbox.test/v1/drives/cache").mock(
         return_value=httpx.Response(201, json=_drive_response())
     )
     respx.get("https://sandbox.test/v2/sandboxes/preview").mock(
@@ -4696,12 +4695,12 @@ def test_sync_managed_exit_does_not_wait_for_racing_recovery(
 async def test_drive_get_or_create_query_delete_and_mount_serialization(
     mock_env_clear: None,
 ) -> None:
-    create_drive_route = respx.post("https://sandbox.test/v2/sandboxes/drives/cache").mock(
+    create_drive_route = respx.post("https://sandbox.test/v1/drives/cache").mock(
         return_value=httpx.Response(
             201, json=_drive_response(project_id="prj_other", region="sfo1")
         )
     )
-    delete_drive_route = respx.delete("https://sandbox.test/v2/sandboxes/drives/cache").mock(
+    delete_drive_route = respx.delete("https://sandbox.test/v1/drives/cache").mock(
         return_value=httpx.Response(
             200,
             json=_drive_response(
@@ -4729,7 +4728,7 @@ async def test_drive_get_or_create_query_delete_and_mount_serialization(
         query_requests.append(params)
         return httpx.Response(200, json=second_page if "cursor" in params else first_page)
 
-    respx.get("https://sandbox.test/v2/sandboxes/drives").mock(side_effect=query_handler)
+    respx.get("https://sandbox.test/v1/drives").mock(side_effect=query_handler)
 
     def sandbox_handler(request: httpx.Request) -> httpx.Response:
         assert json.loads(request.content)["mounts"] == {
@@ -4824,67 +4823,88 @@ async def test_drive_get_or_create_query_delete_and_mount_serialization(
 
 
 @respx.mock
-@pytest.mark.parametrize(
-    ("query", "sort_by"),
-    [
-        (DriveQueryByCreatedAt(sort_order="asc"), "createdAt"),
-        (DriveQueryByUpdatedAt(sort_order="asc"), "updatedAt"),
-    ],
-)
-async def test_query_drives_encodes_supported_orderings(
-    mock_env_clear: None,
-    query: DriveQuery,
-    sort_by: str,
+@pytest.mark.parametrize("standalone", [False, True])
+@pytest.mark.parametrize("sync", [False, True])
+async def test_drive_operations_run_on_vercel_drives_with_sandbox_options(
+    mock_env_clear: None, sync: bool, standalone: bool
 ) -> None:
-    route = respx.get("https://sandbox.test/v2/sandboxes/drives").mock(
-        return_value=httpx.Response(200, json={"drives": []})
+    from vercel.sandbox.client import SandboxClient
+    from vercel.sandbox.sync.client import SyncSandboxClient
+
+    not_found = {"error": {"code": "not_found", "message": "Drive not found."}}
+    routes = [
+        respx.get("https://sandbox.test/v1/drives/cache").mock(
+            return_value=httpx.Response(200, json=_drive_response())
+        ),
+        respx.post("https://sandbox.test/v1/drives/cache/fork").mock(
+            return_value=httpx.Response(201, json=_drive_response(name="cache-fork"))
+        ),
+        respx.get("https://sandbox.test/v1/drives").mock(
+            return_value=httpx.Response(200, json={"drives": [_drive_response()["drive"]]})
+        ),
+        respx.delete("https://sandbox.test/v1/drives/cache").mock(
+            return_value=httpx.Response(200, json=_drive_response())
+        ),
+        respx.get("https://sandbox.test/v1/drives/missing").mock(
+            return_value=httpx.Response(404, json=not_found)
+        ),
+        respx.get("https://sandbox.test/v1/drives/malformed").mock(
+            return_value=httpx.Response(200, json={"drive": {}})
+        ),
+    ]
+
+    async def call(operation: Callable[..., Any], **kwargs: Any) -> Any:
+        result = operation(**kwargs)
+        return await result if inspect.isawaitable(result) else result
+
+    # Drive options in the same session configure `vercel.drives`, not these calls.
+    sandbox_options = _session_options(project_id="prj_other", sync=sync)
+    drive_options: Any = (drives_sync if sync else drives).DriveServiceOptions(
+        base_url="https://drive.test"
     )
-
-    async with session(service_options=_session_options()):
-        assert [item async for item in sandbox.query_drives(query=query)] == []
-
-    assert dict(route.calls.last.request.url.params) == {
-        "teamId": "team_123",
-        "projectId": "prj_123",
-        "sortBy": sort_by,
-        "sortOrder": "asc",
-    }
-
-
-@respx.mock
-def test_sync_drive_get_or_create_query_and_delete(mock_env_clear: None) -> None:
-    respx.post("https://sandbox.test/v2/sandboxes/drives/cache").mock(
-        return_value=httpx.Response(200, json=_drive_response())
+    client: Any = (SyncSandboxClient if sync else SandboxClient).create(
+        options=cast(Any, sandbox_options[0])
     )
-    respx.get("https://sandbox.test/v2/sandboxes/drives").mock(
-        return_value=httpx.Response(
-            200,
-            json={"drives": [_drive_response()["drive"]]},
-        )
-    )
-    respx.delete("https://sandbox.test/v2/sandboxes/drives/cache").mock(
-        return_value=httpx.Response(
-            200,
-            json=_drive_response(current_session_id=None, current_sandbox_name=None),
-        )
-    )
+    api: Any = client if standalone else (sandbox_sync if sync else sandbox)
+    handle_type = drives_sync.SyncDrive if sync else drives.Drive
+    async with AsyncExitStack() as stack:
+        stack.push_async_callback(call, client.close if sync else client.aclose)
+        context = session(service_options=[*sandbox_options, drive_options])
+        if sync:
+            stack.enter_context(context)
+        else:
+            await stack.enter_async_context(context)
 
-    with session(service_options=_session_options()):
-        drive, created = sandbox_sync.get_or_create_drive(name="cache")
-        assert created is False
-        assert isinstance(drive, sandbox_sync.SyncDrive)
-        assert drive.snapshot() == DriveMount(drive, mode="snapshot")
-        assert [item.name for item in sandbox_sync.query_drives()] == ["cache"]
-        deleted_drive = drive.delete()
-        assert deleted_drive is drive
-        assert drive.current_session_id is None
+        found = await call(api.get_drive, name_or_id="cache")
+        forked = await call(api.fork_drive, source="cache", name="cache-fork")
+        listed = api.query_drives(page_size=1)
+        listed = list(listed) if sync else [item async for item in listed]
+        deleted = await call(api.delete_drive, name="cache")
+        with pytest.raises(SandboxApiError) as api_error:
+            await call(api.get_drive, name_or_id="missing")
+        with pytest.raises(SandboxResponseError) as response_error:
+            await call(api.get_drive, name_or_id="malformed")
+
+    assert sandbox.Drive is drives.Drive and sandbox_sync.SyncDrive is drives_sync.SyncDrive
+    assert [type(item) for item in (found, forked, *listed, deleted)] == [handle_type] * 4
+    assert (found.name, forked.name, deleted.name) == ("cache", "cache-fork", "cache")
+    assert isinstance(api_error.value, drives.DriveApiError)
+    assert (api_error.value.status_code, api_error.value.code) == (404, "not_found")
+    assert api_error.value.data == not_found
+    assert isinstance(response_error.value, drives.DriveResponseError)
+    for route in routes:
+        request = route.calls.last.request
+        assert request.headers["authorization"] == "Bearer token"
+        assert request.url.params["teamId"] == "team_123"
+        assert request.url.params["projectId"] == "prj_other"
+    assert len(respx.calls) == len(routes)
 
 
 @respx.mock
 async def test_drive_mount_validates_known_conflicts_and_defers_project_names(
     mock_env_clear: None,
 ) -> None:
-    respx.post("https://sandbox.test/v2/sandboxes/drives/cache").mock(
+    respx.post("https://sandbox.test/v1/drives/cache").mock(
         return_value=httpx.Response(200, json=_drive_response(region="sfo1"))
     )
     respx.get("https://sandbox.test/v2/sandboxes/with-drive").mock(
@@ -4920,7 +4940,7 @@ async def test_drive_mount_validates_known_conflicts_and_defers_project_names(
 
 @respx.mock
 async def test_drive_mounts_serialize_with_failover_regions(mock_env_clear: None) -> None:
-    respx.post("https://sandbox.test/v2/sandboxes/drives/cache").mock(
+    respx.post("https://sandbox.test/v1/drives/cache").mock(
         return_value=httpx.Response(200, json=_drive_response(region="sfo1"))
     )
     create_route = respx.post("https://sandbox.test/v3/sandboxes").mock(
@@ -5043,7 +5063,7 @@ async def test_get_or_create_stale_sandbox_validates_before_delete(
 async def test_async_fork_never_inherits_and_accepts_explicit_mounts(
     mock_env_clear: None,
 ) -> None:
-    drive_route = respx.post("https://sandbox.test/v2/sandboxes/drives/cache").mock(
+    drive_route = respx.post("https://sandbox.test/v1/drives/cache").mock(
         return_value=httpx.Response(
             201, json=_drive_response(project_id="prj_other", region="sfo1")
         )
@@ -5168,500 +5188,6 @@ async def test_async_get_or_create_projects_response_mount_modes_and_defensively
 
 
 @respx.mock
-@pytest.mark.parametrize("name_or_id", ["cache", "drive_123", "cache/with space"])
-@pytest.mark.parametrize("standalone", [False, True])
-@pytest.mark.parametrize("status_code", [200, 404])
-async def test_get_drive_by_name_or_id(
-    mock_env_clear: None, name_or_id: str, standalone: bool, status_code: int
-) -> None:
-    from urllib.parse import quote
-
-    from vercel.sandbox.client import SandboxClient
-
-    data = {"error": {"code": "not_found", "message": "Drive not found"}}
-    route = respx.get(
-        f"https://sandbox.test/v2/sandboxes/drives/{quote(name_or_id, safe='')}"
-    ).mock(
-        return_value=httpx.Response(
-            status_code, json=_drive_response() if status_code == 200 else data
-        )
-    )
-    client = SandboxClient.create(
-        options=cast(sandbox.SandboxServiceOptions, _session_options(project_id="prj_other")[0])
-    )
-    try:
-        async with session(service_options=_session_options(project_id="prj_other")):
-            get_drive = client.get_drive if standalone else sandbox.get_drive
-            if status_code == 404:
-                with pytest.raises(SandboxApiError) as exc_info:
-                    await get_drive(name_or_id=name_or_id)
-                assert exc_info.value.status_code == 404
-                assert exc_info.value.code == "not_found"
-                assert exc_info.value.data == data
-            else:
-                drive = await get_drive(name_or_id=name_or_id)
-                assert isinstance(drive, sandbox.Drive)
-                assert drive.id == "drive_123"
-                assert drive.name == "cache"
-                assert drive.snapshot() == DriveMount(drive, mode="snapshot")
-    finally:
-        await client.aclose()
-    assert route.call_count == 1
-    assert dict(route.calls.last.request.url.params) == {
-        "teamId": "team_123",
-        "projectId": "prj_other",
-    }
-    assert len(respx.calls) == 1
-
-
-@respx.mock
-@pytest.mark.parametrize("name_or_id", ["cache", "drive_123"])
-@pytest.mark.parametrize("standalone", [False, True])
-@pytest.mark.parametrize("status_code", [200, 404])
-def test_sync_get_drive_by_name_or_id(
-    mock_env_clear: None, name_or_id: str, standalone: bool, status_code: int
-) -> None:
-    from vercel.sandbox.sync.client import SyncSandboxClient
-
-    data = {"error": {"code": "not_found", "message": "Drive not found"}}
-    route = respx.get(f"https://sandbox.test/v2/sandboxes/drives/{name_or_id}").mock(
-        return_value=httpx.Response(
-            status_code, json=_drive_response() if status_code == 200 else data
-        )
-    )
-    client = SyncSandboxClient.create(
-        options=cast(sandbox_sync.SandboxServiceOptions, _session_options()[0])
-    )
-    try:
-        with session(service_options=_session_options()):
-            get_drive = client.get_drive if standalone else sandbox_sync.get_drive
-            if status_code == 404:
-                with pytest.raises(SandboxApiError) as exc_info:
-                    get_drive(name_or_id=name_or_id)
-                assert exc_info.value.status_code == 404
-                assert exc_info.value.code == "not_found"
-                assert exc_info.value.data == data
-            else:
-                drive = get_drive(name_or_id=name_or_id)
-                assert isinstance(drive, sandbox_sync.SyncDrive)
-                assert drive.id == "drive_123"
-                assert drive.name == "cache"
-                assert drive.snapshot() == DriveMount(drive, mode="snapshot")
-    finally:
-        client.close()
-    assert route.call_count == 1
-    assert dict(route.calls.last.request.url.params) == {
-        "teamId": "team_123",
-        "projectId": "prj_123",
-    }
-    assert len(respx.calls) == 1
-
-
-@respx.mock
-async def test_drive_delete_uses_credentials_project(mock_env_clear: None) -> None:
-    respx.get("https://sandbox.test/v2/sandboxes/drives/cache").mock(
-        return_value=httpx.Response(200, json=_drive_response())
-    )
-    delete_route = respx.delete("https://sandbox.test/v2/sandboxes/drives/cache").mock(
-        return_value=httpx.Response(200, json=_drive_response())
-    )
-    async with session(service_options=_session_options(project_id="project-name")):
-        drive = await sandbox.get_drive(name_or_id="cache")
-        assert drive.project_id == "prj_123"
-        await drive.delete()
-    assert dict(delete_route.calls.last.request.url.params) == {
-        "teamId": "team_123",
-        "projectId": "project-name",
-    }
-
-
-@respx.mock
-def test_sync_drive_delete_uses_credentials_project(mock_env_clear: None) -> None:
-    respx.get("https://sandbox.test/v2/sandboxes/drives/cache").mock(
-        return_value=httpx.Response(200, json=_drive_response())
-    )
-    delete_route = respx.delete("https://sandbox.test/v2/sandboxes/drives/cache").mock(
-        return_value=httpx.Response(200, json=_drive_response())
-    )
-    with session(service_options=_session_options(project_id="project-name")):
-        drive = sandbox_sync.get_drive(name_or_id="cache")
-        assert drive.project_id == "prj_123"
-        drive.delete()
-    assert dict(delete_route.calls.last.request.url.params) == {
-        "teamId": "team_123",
-        "projectId": "project-name",
-    }
-
-
-@respx.mock
-async def test_drive_fork(mock_env_clear: None) -> None:
-    respx.get("https://sandbox.test/v2/sandboxes/drives/cache%2Fwith%20space").mock(
-        return_value=httpx.Response(200, json=_drive_response(name="cache/with space"))
-    )
-    fork_route = respx.post(
-        "https://sandbox.test/v2/sandboxes/drives/cache%2Fwith%20space/fork"
-    ).mock(
-        side_effect=[
-            httpx.Response(
-                201,
-                json=_drive_response(
-                    drive_id=drive_id,
-                    name=name,
-                    parent_drive_id="drive_123",
-                    root_drive_id="drive_root",
-                    current_session_id=None,
-                    current_sandbox_name=None,
-                ),
-            )
-            for drive_id, name in [
-                ("drive_fork", "cache-fork"),
-                ("drive_fork_by_name", "cache-fork-by-name"),
-            ]
-        ]
-    )
-    delete_route = respx.delete("https://sandbox.test/v2/sandboxes/drives/cache-fork").mock(
-        return_value=httpx.Response(
-            200,
-            json=_drive_response(
-                drive_id="drive_fork",
-                name="cache-fork",
-                parent_drive_id="drive_123",
-                root_drive_id="drive_root",
-            ),
-        )
-    )
-    delete_by_name_route = respx.delete(
-        "https://sandbox.test/v2/sandboxes/drives/cache-fork-by-name"
-    ).mock(
-        return_value=httpx.Response(
-            200,
-            json=_drive_response(
-                drive_id="drive_fork_by_name",
-                name="cache-fork-by-name",
-                parent_drive_id="drive_123",
-                root_drive_id="drive_root",
-            ),
-        )
-    )
-    async with session(service_options=_session_options(project_id="prj_other")):
-        drive = await sandbox.get_drive(name_or_id="cache/with space")
-        assert drive.parent_drive_id is None
-        assert drive.root_drive_id is None
-        forked = await drive.fork(name="cache-fork")
-        assert isinstance(forked, sandbox.Drive)
-        assert forked is not drive
-        assert forked.id == "drive_fork"
-        assert forked.name == "cache-fork"
-        assert forked.parent_drive_id == "drive_123"
-        assert forked.root_drive_id == "drive_root"
-        assert forked.project_id == drive.project_id
-        assert forked.region == drive.region
-        assert forked.max_size_bytes == drive.max_size_bytes
-        assert forked.current_session_id is None
-        assert forked.current_sandbox_name is None
-        assert forked.snapshot() == DriveMount(forked, mode="snapshot")
-        forked_by_name = await sandbox.fork_drive(
-            source="cache/with space", name="cache-fork-by-name"
-        )
-        assert isinstance(forked_by_name, sandbox.Drive)
-        assert forked_by_name is not forked
-        assert forked_by_name.id == "drive_fork_by_name"
-        assert forked_by_name.name == "cache-fork-by-name"
-        for attribute in (
-            "parent_drive_id",
-            "root_drive_id",
-            "project_id",
-            "region",
-            "max_size_bytes",
-            "current_session_id",
-            "current_sandbox_name",
-            "created_at",
-            "updated_at",
-        ):
-            assert getattr(forked_by_name, attribute) == getattr(forked, attribute)
-        assert forked_by_name.snapshot() == DriveMount(forked_by_name, mode="snapshot")
-        await forked_by_name.delete()
-        assert delete_by_name_route.call_count == 1
-        with pytest.raises(AttributeError):
-            forked.parent_drive_id = "other"  # type: ignore[misc]
-        await forked.delete()
-        assert delete_route.call_count == 1
-        assert drive.id == "drive_123"
-        assert drive.name == "cache/with space"
-        assert drive.parent_drive_id is None
-        assert drive.current_session_id == "sbx_123"
-    assert fork_route.call_count == 2
-    for call, name in zip(fork_route.calls, ("cache-fork", "cache-fork-by-name"), strict=True):
-        request = call.request
-        assert dict(request.url.params) == {"teamId": "team_123", "projectId": "prj_other"}
-        assert request.headers["authorization"] == "Bearer token"
-        assert json.loads(request.content) == {"name": name}
-    # Both forks and both deletes reuse the service; only the initial lookup is needed.
-    assert len(respx.calls) == 5
-
-
-@respx.mock
-@pytest.mark.parametrize(
-    ("status_code", "code", "message"),
-    [
-        (404, "not_found", "Drive not found."),
-        (409, "conflict", 'Drive "cache-fork" already exists.'),
-        (
-            409,
-            "drive_not_initialized",
-            "The source drive has no committed data. Mount it as read-write first.",
-        ),
-    ],
-)
-async def test_drive_fork_errors(
-    mock_env_clear: None, status_code: int, code: str, message: str
-) -> None:
-    respx.get("https://sandbox.test/v2/sandboxes/drives/cache%2Fwith%20space").mock(
-        return_value=httpx.Response(200, json=_drive_response(name="cache/with space"))
-    )
-    data = {"error": {"code": code, "message": message}}
-    fork_route = respx.post(
-        "https://sandbox.test/v2/sandboxes/drives/cache%2Fwith%20space/fork"
-    ).mock(return_value=httpx.Response(status_code, json=data))
-    async with session(service_options=_session_options(project_id="prj_other")):
-        drive = await sandbox.get_drive(name_or_id="cache/with space")
-        with pytest.raises(SandboxApiError) as exc_info:
-            await drive.fork(name="cache-fork")
-        assert exc_info.value.status_code == status_code
-        assert exc_info.value.code == code
-        assert exc_info.value.data == data
-        assert message in str(exc_info.value)
-        assert drive.id == "drive_123"
-        assert drive.name == "cache/with space"
-        assert drive.parent_drive_id is None
-        assert drive.current_session_id == "sbx_123"
-    assert fork_route.call_count == 1
-    request = fork_route.calls.last.request
-    assert dict(request.url.params) == {"teamId": "team_123", "projectId": "prj_other"}
-    assert request.headers["authorization"] == "Bearer token"
-    assert json.loads(request.content) == {"name": "cache-fork"}
-
-
-@respx.mock
-def test_sync_drive_fork(mock_env_clear: None) -> None:
-    respx.get("https://sandbox.test/v2/sandboxes/drives/cache%2Fwith%20space").mock(
-        return_value=httpx.Response(200, json=_drive_response(name="cache/with space"))
-    )
-    fork_route = respx.post(
-        "https://sandbox.test/v2/sandboxes/drives/cache%2Fwith%20space/fork"
-    ).mock(
-        side_effect=[
-            httpx.Response(
-                201,
-                json=_drive_response(
-                    drive_id=drive_id,
-                    name=name,
-                    parent_drive_id="drive_123",
-                    root_drive_id="drive_root",
-                    current_session_id=None,
-                    current_sandbox_name=None,
-                ),
-            )
-            for drive_id, name in [
-                ("drive_fork", "cache-fork"),
-                ("drive_fork_by_name", "cache-fork-by-name"),
-            ]
-        ]
-    )
-    delete_route = respx.delete("https://sandbox.test/v2/sandboxes/drives/cache-fork").mock(
-        return_value=httpx.Response(
-            200,
-            json=_drive_response(
-                drive_id="drive_fork",
-                name="cache-fork",
-                parent_drive_id="drive_123",
-                root_drive_id="drive_root",
-            ),
-        )
-    )
-    delete_by_name_route = respx.delete(
-        "https://sandbox.test/v2/sandboxes/drives/cache-fork-by-name"
-    ).mock(
-        return_value=httpx.Response(
-            200,
-            json=_drive_response(
-                drive_id="drive_fork_by_name",
-                name="cache-fork-by-name",
-                parent_drive_id="drive_123",
-                root_drive_id="drive_root",
-            ),
-        )
-    )
-    with session(service_options=_session_options(project_id="prj_other")):
-        drive = sandbox_sync.get_drive(name_or_id="cache/with space")
-        assert drive.parent_drive_id is None
-        assert drive.root_drive_id is None
-        forked = drive.fork(name="cache-fork")
-        assert isinstance(forked, sandbox_sync.SyncDrive)
-        assert forked is not drive
-        assert forked.id == "drive_fork"
-        assert forked.name == "cache-fork"
-        assert forked.parent_drive_id == "drive_123"
-        assert forked.root_drive_id == "drive_root"
-        assert forked.project_id == drive.project_id
-        assert forked.region == drive.region
-        assert forked.max_size_bytes == drive.max_size_bytes
-        assert forked.current_session_id is None
-        assert forked.current_sandbox_name is None
-        assert forked.snapshot() == DriveMount(forked, mode="snapshot")
-        forked_by_name = sandbox_sync.fork_drive(
-            source="cache/with space", name="cache-fork-by-name"
-        )
-        assert isinstance(forked_by_name, sandbox_sync.SyncDrive)
-        assert forked_by_name is not forked
-        assert forked_by_name.id == "drive_fork_by_name"
-        assert forked_by_name.name == "cache-fork-by-name"
-        for attribute in (
-            "parent_drive_id",
-            "root_drive_id",
-            "project_id",
-            "region",
-            "max_size_bytes",
-            "current_session_id",
-            "current_sandbox_name",
-            "created_at",
-            "updated_at",
-        ):
-            assert getattr(forked_by_name, attribute) == getattr(forked, attribute)
-        assert forked_by_name.snapshot() == DriveMount(forked_by_name, mode="snapshot")
-        forked_by_name.delete()
-        assert delete_by_name_route.call_count == 1
-        with pytest.raises(AttributeError):
-            forked.parent_drive_id = "other"  # type: ignore[misc]
-        forked.delete()
-        assert delete_route.call_count == 1
-        assert drive.id == "drive_123"
-        assert drive.name == "cache/with space"
-        assert drive.parent_drive_id is None
-        assert drive.current_session_id == "sbx_123"
-    assert fork_route.call_count == 2
-    for call, name in zip(fork_route.calls, ("cache-fork", "cache-fork-by-name"), strict=True):
-        request = call.request
-        assert dict(request.url.params) == {"teamId": "team_123", "projectId": "prj_other"}
-        assert request.headers["authorization"] == "Bearer token"
-        assert json.loads(request.content) == {"name": name}
-    # Both forks and both deletes reuse the service; only the initial lookup is needed.
-    assert len(respx.calls) == 5
-
-
-@respx.mock
-@pytest.mark.parametrize(
-    ("status_code", "code", "message"),
-    [
-        (404, "not_found", "Drive not found."),
-        (409, "conflict", 'Drive "cache-fork" already exists.'),
-        (
-            409,
-            "drive_not_initialized",
-            "The source drive has no committed data. Mount it as read-write first.",
-        ),
-    ],
-)
-def test_sync_drive_fork_errors(
-    mock_env_clear: None, status_code: int, code: str, message: str
-) -> None:
-    respx.get("https://sandbox.test/v2/sandboxes/drives/cache%2Fwith%20space").mock(
-        return_value=httpx.Response(200, json=_drive_response(name="cache/with space"))
-    )
-    data = {"error": {"code": code, "message": message}}
-    fork_route = respx.post(
-        "https://sandbox.test/v2/sandboxes/drives/cache%2Fwith%20space/fork"
-    ).mock(return_value=httpx.Response(status_code, json=data))
-    with session(service_options=_session_options(project_id="prj_other")):
-        drive = sandbox_sync.get_drive(name_or_id="cache/with space")
-        with pytest.raises(SandboxApiError) as exc_info:
-            drive.fork(name="cache-fork")
-        assert exc_info.value.status_code == status_code
-        assert exc_info.value.code == code
-        assert exc_info.value.data == data
-        assert message in str(exc_info.value)
-        assert drive.id == "drive_123"
-        assert drive.name == "cache/with space"
-        assert drive.parent_drive_id is None
-        assert drive.current_session_id == "sbx_123"
-    assert fork_route.call_count == 1
-    request = fork_route.calls.last.request
-    assert dict(request.url.params) == {"teamId": "team_123", "projectId": "prj_other"}
-    assert request.headers["authorization"] == "Bearer token"
-    assert json.loads(request.content) == {"name": "cache-fork"}
-
-
-@respx.mock
-@pytest.mark.parametrize(
-    ("status_code", "code", "message"),
-    [
-        (404, "not_found", "Drive not found."),
-        (409, "conflict", 'Drive "cache-fork" already exists.'),
-        (
-            409,
-            "drive_not_initialized",
-            "The source drive has no committed data. Mount it as read-write first.",
-        ),
-    ],
-)
-async def test_drive_fork_errors_by_name(
-    mock_env_clear: None, status_code: int, code: str, message: str
-) -> None:
-    data = {"error": {"code": code, "message": message}}
-    fork_route = respx.post(
-        "https://sandbox.test/v2/sandboxes/drives/cache%2Fwith%20space/fork"
-    ).mock(return_value=httpx.Response(status_code, json=data))
-    async with session(service_options=_session_options(project_id="prj_other")):
-        with pytest.raises(SandboxApiError) as exc_info:
-            await sandbox.fork_drive(source="cache/with space", name="cache-fork")
-        assert exc_info.value.status_code == status_code
-        assert exc_info.value.code == code
-        assert exc_info.value.data == data
-        assert message in str(exc_info.value)
-    assert fork_route.call_count == 1
-    request = fork_route.calls.last.request
-    assert dict(request.url.params) == {"teamId": "team_123", "projectId": "prj_other"}
-    assert request.headers["authorization"] == "Bearer token"
-    assert json.loads(request.content) == {"name": "cache-fork"}
-    assert len(respx.calls) == 1
-
-
-@respx.mock
-@pytest.mark.parametrize(
-    ("status_code", "code", "message"),
-    [
-        (404, "not_found", "Drive not found."),
-        (409, "conflict", 'Drive "cache-fork" already exists.'),
-        (
-            409,
-            "drive_not_initialized",
-            "The source drive has no committed data. Mount it as read-write first.",
-        ),
-    ],
-)
-def test_sync_drive_fork_errors_by_name(
-    mock_env_clear: None, status_code: int, code: str, message: str
-) -> None:
-    data = {"error": {"code": code, "message": message}}
-    fork_route = respx.post(
-        "https://sandbox.test/v2/sandboxes/drives/cache%2Fwith%20space/fork"
-    ).mock(return_value=httpx.Response(status_code, json=data))
-    with session(service_options=_session_options(project_id="prj_other")):
-        with pytest.raises(SandboxApiError) as exc_info:
-            sandbox_sync.fork_drive(source="cache/with space", name="cache-fork")
-        assert exc_info.value.status_code == status_code
-        assert exc_info.value.code == code
-        assert exc_info.value.data == data
-        assert message in str(exc_info.value)
-    assert fork_route.call_count == 1
-    request = fork_route.calls.last.request
-    assert dict(request.url.params) == {"teamId": "team_123", "projectId": "prj_other"}
-    assert request.headers["authorization"] == "Bearer token"
-    assert json.loads(request.content) == {"name": "cache-fork"}
-    assert len(respx.calls) == 1
-
-
-@respx.mock
 @pytest.mark.parametrize("sync", [False, True])
 @pytest.mark.parametrize("operation", ["create", "fork"])
 @pytest.mark.parametrize(
@@ -5690,3 +5216,141 @@ async def test_create_and_fork_reject_non_network_policy(
                 getattr(sandbox, f"{operation}_sandbox")(**kwargs)
 
     assert route.call_count == 0
+
+
+def _lifecycle_sandbox_response(**kwargs: Any) -> dict[str, Any]:
+    response = _sandbox_response(**kwargs)
+    response["sandbox"]["expiryNotificationLeadTime"] = 300000
+    return response
+
+
+@respx.mock
+async def test_expiry_notification_lead_time_is_sent_and_read_back(
+    mock_env_clear: None,
+) -> None:
+    create_route = respx.post("https://sandbox.test/v3/sandboxes").mock(
+        return_value=httpx.Response(200, json=_lifecycle_sandbox_response())
+    )
+    update_route = respx.patch("https://sandbox.test/v2/sandboxes/preview").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "sandbox": {
+                    "name": "preview",
+                    "currentSessionId": "sbx_123",
+                    "expiryNotificationLeadTime": 600000,
+                }
+            },
+        )
+    )
+    fork_route = respx.post("https://sandbox.test/v2/sandboxes/preview/fork").mock(
+        return_value=httpx.Response(
+            200, json=_lifecycle_sandbox_response(name="forked", session_id="sbx_fork")
+        )
+    )
+
+    async with session(service_options=_session_options()):
+        handle = await sandbox.create_sandbox(name="preview", expiry_notification_lead_time=300)
+        assert handle.expiry_notification_lead_time == timedelta(minutes=5)
+
+        await handle.update(expiry_notification_lead_time=timedelta(minutes=10))
+        assert handle.expiry_notification_lead_time == timedelta(minutes=10)
+
+        forked = await sandbox.fork_sandbox(
+            source_sandbox="preview",
+            name="forked",
+            expiry_notification_lead_time=timedelta(minutes=2),
+        )
+        assert forked.expiry_notification_lead_time == timedelta(minutes=5)
+
+    assert json.loads(create_route.calls.last.request.content)["expiryNotificationLeadTime"] == (
+        300000
+    )
+    assert json.loads(update_route.calls.last.request.content) == {
+        "expiryNotificationLeadTime": 600000
+    }
+    assert json.loads(fork_route.calls.last.request.content)["expiryNotificationLeadTime"] == (
+        120000
+    )
+
+
+@respx.mock
+def test_sync_expiry_notification_lead_time_is_sent_and_read_back(
+    mock_env_clear: None,
+) -> None:
+    create_route = respx.post("https://sandbox.test/v3/sandboxes").mock(
+        return_value=httpx.Response(200, json=_lifecycle_sandbox_response())
+    )
+
+    with session(service_options=_session_options()):
+        handle = sandbox_sync.create_sandbox(
+            name="preview", expiry_notification_lead_time=timedelta(minutes=5)
+        )
+        assert handle.expiry_notification_lead_time == timedelta(minutes=5)
+
+    assert json.loads(create_route.calls.last.request.content)["expiryNotificationLeadTime"] == (
+        300000
+    )
+
+
+@respx.mock
+async def test_expiry_notification_lead_time_is_omitted_by_default(
+    mock_env_clear: None,
+) -> None:
+    create_route = respx.post("https://sandbox.test/v3/sandboxes").mock(
+        return_value=httpx.Response(200, json=_sandbox_response())
+    )
+
+    async with session(service_options=_session_options()):
+        handle = await sandbox.create_sandbox(name="preview")
+        assert handle.expiry_notification_lead_time is None
+
+    assert "expiryNotificationLeadTime" not in json.loads(create_route.calls.last.request.content)
+
+
+def _stopped_sandbox_response(stop_reason: str) -> dict[str, Any]:
+    response = _sandbox_response(status="stopped", session_status="stopped")
+    response["session"]["stopReason"] = stop_reason
+    return response
+
+
+@respx.mock
+async def test_session_stop_reason_is_read_back(mock_env_clear: None) -> None:
+    respx.get("https://sandbox.test/v2/sandboxes/stopped").mock(
+        return_value=httpx.Response(200, json=_stopped_sandbox_response("timeout"))
+    )
+    respx.get("https://sandbox.test/v2/sandboxes/running").mock(
+        return_value=httpx.Response(200, json=_sandbox_response())
+    )
+
+    async with session(service_options=_session_options()):
+        stopped_handle = await sandbox.get_sandbox(name="stopped")
+        running_handle = await sandbox.get_sandbox(name="running")
+
+    assert stopped_handle.current_session is not None
+    assert stopped_handle.current_session.stop_reason is SessionStopReason.TIMEOUT
+    assert running_handle.current_session is not None
+    assert running_handle.current_session.stop_reason is None
+
+
+@respx.mock
+def test_sync_session_stop_reason_accepts_unknown_reasons(mock_env_clear: None) -> None:
+    respx.get("https://sandbox.test/v2/sandboxes/preview").mock(
+        return_value=httpx.Response(200, json=_stopped_sandbox_response("evicted"))
+    )
+
+    with session(service_options=_session_options()):
+        handle = sandbox_sync.get_sandbox(name="preview")
+
+    assert handle.current_session is not None
+    reason = handle.current_session.stop_reason
+    assert isinstance(reason, SessionStopReason)
+    assert reason == "evicted"
+    assert reason.value == "evicted"
+    assert reason not in set(SessionStopReason)
+    assert SessionStopReason("evicted") == reason
+
+
+def test_session_stop_reason_rejects_non_string_values() -> None:
+    with pytest.raises(ValueError):
+        SessionStopReason(1)  # type: ignore[arg-type]

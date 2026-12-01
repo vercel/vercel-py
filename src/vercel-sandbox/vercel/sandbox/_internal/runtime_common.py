@@ -24,10 +24,10 @@ from vercel.sandbox._internal.models import (
     RemotePath,
     SandboxMount,
     SandboxStatus,
+    SessionStopReason,
     _WriteFile,
 )
 from vercel.sandbox._internal.state import (
-    DriveState,
     ProcessState,
     RuntimeSessionStopState,
     SandboxRouteState,
@@ -386,67 +386,6 @@ class SnapshotHandleBase:
         self._payload = payload
 
 
-class DriveHandleBase:
-    __slots__ = ("_payload",)
-
-    def __init__(self, payload: DriveState) -> None:
-        self._payload = payload
-
-    @property
-    def id(self) -> str:
-        return self._payload.id
-
-    @property
-    def parent_drive_id(self) -> str | None:
-        """The source Drive ID, if this Drive is a fork."""
-        return self._payload.parent_drive_id
-
-    @property
-    def root_drive_id(self) -> str | None:
-        """The original Drive ID at the root of this fork."""
-        return self._payload.root_drive_id
-
-    @property
-    def name(self) -> str:
-        return self._payload.name
-
-    @property
-    def project_id(self) -> str:
-        return self._payload.project_id
-
-    @property
-    def region(self) -> str:
-        return self._payload.region
-
-    @property
-    def max_size_bytes(self) -> int:
-        return self._payload.max_size_bytes
-
-    @property
-    def current_session_id(self) -> str | None:
-        return self._payload.current_session_id
-
-    @property
-    def current_sandbox_name(self) -> str | None:
-        return self._payload.current_sandbox_name
-
-    @property
-    def created_at(self) -> int:
-        return self._payload.created_at
-
-    @property
-    def updated_at(self) -> int:
-        return self._payload.updated_at
-
-    def _apply_payload(self, payload: DriveState) -> None:
-        if payload.name != self.name or payload.project_id != self.project_id:
-            raise SandboxResponseError(
-                "Drive mutation response returned a different name or project",
-                data=payload,
-            )
-        self._payload = payload
-
-
 class RuntimeSessionHandleBase:
     __slots__ = ("_parent_ref", "_payload")
 
@@ -511,6 +450,16 @@ class RuntimeSessionHandleBase:
     @property
     def stopped_at(self) -> int | None:
         return self._payload.stopped_at
+
+    @property
+    def stop_reason(self) -> SessionStopReason | None:
+        """Why the session stopped, when the service reports it.
+
+        ``None`` while the session is running and for sessions that stopped
+        before the service recorded reasons. Reasons this SDK doesn't know
+        yet are returned as ``SessionStopReason`` pseudo-members.
+        """
+        return self._payload.stop_reason
 
     def _apply_payload(self, payload: SandboxRuntimeSessionState) -> None:
         if payload.id != self._payload.id:
@@ -651,6 +600,11 @@ class SandboxHandleBase(Generic[RuntimeSessionHandleT]):
     @property
     def snapshot_retention(self) -> SnapshotRetentionState | None:
         return self._payload.snapshot_retention
+
+    @property
+    def expiry_notification_lead_time(self) -> timedelta | None:
+        """How long before a session times out the expiring webhook is sent."""
+        return self._payload.expiry_notification_lead_time
 
     @property
     def status_updated_at(self) -> int | None:

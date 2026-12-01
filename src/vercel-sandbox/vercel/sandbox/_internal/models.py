@@ -11,7 +11,6 @@ from typing import (
     Any,
     Final,
     Literal,
-    Protocol,
     Self,
     TypeAlias,
     TypeVar,
@@ -28,13 +27,14 @@ from pydantic import (
     StrictBytes,
     ValidationInfo,
     WrapSerializer,
-    field_serializer,
     field_validator,
     model_validator,
 )
 
+from vercel import drives
+from vercel._internal.core.region import ResolvedRegion
 from vercel._internal.core.time import SECOND, coerce_duration, to_ms_int
-from vercel.sandbox._internal.region import ResolvedRegion
+from vercel.drives import DriveMount, DriveMountMode, DriveReference
 from vercel.sandbox._internal.value_model import SandboxValueModel
 
 JSONValue: TypeAlias = PydanticJsonValue
@@ -722,40 +722,6 @@ class DirectoryEntry(SandboxValueModel):
     kind: Literal["file", "directory", "symlink", "other"]
 
 
-class DriveHandle(Protocol):
-    @property
-    def name(self) -> str: ...
-
-    @property
-    def project_id(self) -> str: ...
-
-    @property
-    def region(self) -> str: ...
-
-
-DriveReference: TypeAlias = str | DriveHandle
-
-
-DriveMountMode: TypeAlias = Literal["snapshot", "read-write"]
-
-
-class DriveMount(SandboxValueModel):
-    """Configure how a Drive is mounted in a sandbox."""
-
-    drive: SkipValidation[DriveReference]
-    mode: DriveMountMode = "read-write"
-
-    def __init__(self, drive: DriveReference, mode: DriveMountMode = "read-write") -> None:
-        super().__init__(drive=drive, mode=mode)
-
-    @field_serializer("drive")
-    def _serialize_drive(self, drive: DriveReference) -> str:
-        return drive if isinstance(drive, str) else drive.name
-
-    def to_api_dict(self) -> JSONObject:
-        return self.model_dump()
-
-
 class SandboxMount(SandboxValueModel):
     """Drive mount returned as part of a sandbox's actual configuration."""
 
@@ -849,6 +815,36 @@ class SandboxStatus(StrEnum):
     FAILED = "failed"
     ABORTED = "aborted"
     SNAPSHOTTING = "snapshotting"
+
+
+class SessionStopReason(StrEnum):
+    """Why a runtime session stopped.
+
+    This is an open enum: a reason the service adds after this SDK release
+    parses as a pseudo-member whose value is the reported string, instead of
+    failing. Compare reasons by value, and handle unknown reasons in a
+    fallback branch rather than assuming the members below are exhaustive.
+    """
+
+    REQUESTED = "requested"
+    """The session was stopped through the API."""
+    SNAPSHOT = "snapshot"
+    """The session was stopped to take a snapshot."""
+    TIMEOUT = "timeout"
+    """The session reached its execution time limit."""
+    EXITED = "exited"
+    """The session exited on its own."""
+    ERROR = "error"
+    """The session failed, failed to boot, or was stopped by the platform."""
+
+    @classmethod
+    def _missing_(cls, value: object) -> "SessionStopReason | None":
+        if not isinstance(value, str):
+            return None
+        member = str.__new__(cls, value)
+        member._name_ = value
+        member._value_ = value
+        return member
 
 
 class CommandStatus(StrEnum):
@@ -1099,23 +1095,19 @@ class ProcessLogStream(StrEnum):
     STDERR = "stderr"
 
 
-class DriveQueryByCreatedAt(_InputModel):
+# Sandbox 1.0 exposed these with `_InputModel.to_api_dict`. They extend the
+# `vercel.drives` types, which leave serialization to their API client, so that
+# either package's queries work with either package's `query_drives`.
+class DriveQueryByCreatedAt(drives.DriveQueryByCreatedAt, _InputModel):
     """Drive listing ordered by creation time."""
 
-    sort_order: Literal["asc", "desc"] = "desc"
 
-
-class DriveQueryByUpdatedAt(_InputModel):
+class DriveQueryByUpdatedAt(drives.DriveQueryByUpdatedAt, _InputModel):
     """Drive listing ordered by update time."""
 
-    sort_order: Literal["asc", "desc"] = "desc"
 
-
-class DriveQueryByName(_InputModel):
+class DriveQueryByName(drives.DriveQueryByName, _InputModel):
     """Drive listing ordered by name."""
-
-    sort_order: Literal["asc", "desc"] = "desc"
-    name_prefix: str | None = None
 
 
 DriveQuery: TypeAlias = DriveQueryByCreatedAt | DriveQueryByUpdatedAt | DriveQueryByName

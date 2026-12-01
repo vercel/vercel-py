@@ -10,6 +10,7 @@ from vercel.sandbox._internal.models import (
     NetworkPolicyReadback,
     SandboxMount,
     SandboxStatus,
+    SessionStopReason,
 )
 from vercel.sandbox._internal.value_model import SandboxValueModel
 
@@ -57,6 +58,7 @@ class SandboxRuntimeSessionState(SandboxValueModel):
     requested_at: int | None = None
     started_at: int | None = None
     stopped_at: int | None = None
+    stop_reason: SessionStopReason | None = None
 
 
 class SnapshotRetentionState(SandboxValueModel):
@@ -86,6 +88,7 @@ class SandboxState(SandboxValueModel):
     network_id: str | None = None
     snapshot_expiration: timedelta | None = None
     snapshot_retention: SnapshotRetentionState | None = None
+    expiry_notification_lead_time: timedelta | None = None
     status_updated_at: int | None = None
     created_at: int | None = None
     updated_at: int | None = None
@@ -126,20 +129,6 @@ class SnapshotState(SandboxValueModel):
     parent_id: str | None = None
 
 
-class DriveState(SandboxValueModel):
-    id: str
-    name: str
-    project_id: str
-    region: str
-    max_size_bytes: int
-    current_session_id: str | None
-    current_sandbox_name: str | None
-    created_at: int
-    updated_at: int
-    parent_drive_id: str | None = None
-    root_drive_id: str | None = None
-
-
 class SandboxesPageState(SandboxValueModel):
     sandboxes: tuple[SandboxState, ...]
     next_cursor: str | None
@@ -152,11 +141,6 @@ class RuntimeSessionsPageState(SandboxValueModel):
 
 class SnapshotsPageState(SandboxValueModel):
     snapshots: tuple[SnapshotState, ...]
-    next_cursor: str | None
-
-
-class DrivesPageState(SandboxValueModel):
-    drives: tuple[DriveState, ...]
     next_cursor: str | None
 
 

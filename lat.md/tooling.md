@@ -44,6 +44,8 @@ Published dependency lists are generated at build time so workspace lower bounds
 
 Packages declare dependencies under `[tool.vercel.release.dependencies]` and mark `project.dependencies` dynamic. [[scripts/hatch_build.py#WorkspaceDependenciesMetadataHook]] rewrites workspace requirements to the current sibling versions while preserving markers, extras, and upper bounds. Local development resolves the same packages through `[tool.uv.sources]` workspace links.
 
+Each package's `hatch_build.py` only locates that shared hook and runs it. A source archive and a generated bundle carry their own copy, and [[src/vercel-drives/hatch_build.py#_shared_hook_path]] runs that copy and nothing else, because the directories above an unpacked archive may be writable by other users. Only a checkout has no packaged copy, and there [[src/vercel-drives/hatch_build.py#_declared_hook_source]] runs the file the package's own sdist `force-include` ships as that copy. The location is declared once, inside the package, and is never discovered: uv passes a build hook nothing that names the workspace root, and an ancestor's `[tool.uv.workspace]` claiming the package is not authority to run its code. [[tests/unit/test_release_system.py#test_unpacked_source_archive_never_runs_a_hook_from_outside_it|One regression test]] plants a hook above an unpacked archive, and [[tests/unit/test_release_system.py#test_checkout_runs_only_the_hook_its_own_pyproject_names|another]] plants a workspace and hook in a shared `src/` directory; neither hook runs.
+
 The workspace root itself is not buildable: [[scripts/no_root_build.py]] is its build backend and always fails.
 
 ### Publishing
@@ -54,7 +56,7 @@ Merged release PRs are published by GitHub Actions through PyPI trusted publishi
 
 Most packages also publish a `-bundle` variant with their third-party dependencies vendored, assembled by [[scripts/bundle_release.py#build_bundle_package]]. The common HTTP stack is vendored once into a shared `vercel-internal-shared-vendored-deps` distribution so bundles do not each carry a copy. AnyIO and the integrated frameworks stay ordinary peer dependencies because they share state with application code.
 
-Pydantic cannot be vendored, because it needs the compiled `pydantic-core` extension. Every package that depends on it must list it in [[scripts/bundle_release.py#EXTERNAL_DEPENDENCIES]], or its bundle build fails.
+Libraries with required compiled extensions cannot be vendored, because bundling drops `*.so` files: Pydantic needs `pydantic-core`, and cbor2 needs its `_cbor2` module. Every package that depends on one must list it in [[scripts/bundle_release.py#EXTERNAL_DEPENDENCIES]], or its bundle fails to build or import.
 
 [[.github/scripts/test_installed_wheel.sh]] detects vendored HTTP clients in the package and its local bundle dependency wheels. It adapts test imports and excludes respx-dependent tests because respx patches only unvendored transports; workspace tests retain that coverage.
 
