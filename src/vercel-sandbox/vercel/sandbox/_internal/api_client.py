@@ -68,6 +68,8 @@ from vercel.sandbox._internal.models import (
     ProcessLog,
     SandboxArchitecture,
     SandboxManagedCredentials,
+    SandboxPersistence,
+    SandboxProcesses,
     SandboxResources,
     SandboxSource,
     SandboxStatus,
@@ -200,7 +202,7 @@ class _SandboxCreationOverridesRequest(_ApiRequestModel):
     ports: list[int] | None = None
     timeout: timedelta | None = None
     resources: SandboxResources | None = None
-    persistent: bool | None = None
+    persistent: SandboxPersistence | None = None
     credentials: SandboxManagedCredentials | None = None
     network_policy: NetworkPolicy | None = Field(default=None, serialization_alias="networkPolicy")
     network_id: str | None = Field(default=None, serialization_alias="networkId")
@@ -258,7 +260,7 @@ class _UpdateSandboxRequest(_ApiRequestModel):
     ports: list[int] | None = None
     timeout: timedelta | None = None
     resources: SandboxResources | None = None
-    persistent: bool | None = None
+    persistent: SandboxPersistence | None = None
     network_policy: NetworkPolicy | None = Field(default=None, serialization_alias="networkPolicy")
     network_id: str | None = Field(default=None, serialization_alias="networkId")
     env: dict[str, str] | None = None
@@ -457,6 +459,11 @@ class _RuntimeSessionPayload(_ApiModel):
         validation_alias=AliasChoices("stop_reason", "stopReason"),
         serialization_alias="stopReason",
     )
+    processes_restored: bool | None = Field(
+        default=None,
+        validation_alias=AliasChoices("processes_restored", "processesRestored"),
+        serialization_alias="processesRestored",
+    )
 
 
 class _SnapshotRetentionPayload(_ApiModel):
@@ -479,6 +486,7 @@ class _SandboxPayload(_ApiModel):
     architecture: str | None = None
     status: SandboxStatus | None = None
     persistent: bool | None = None
+    processes: SandboxProcesses | None = None
     current_snapshot_id: str | None = Field(
         default=None,
         validation_alias=AliasChoices("current_snapshot_id", "currentSnapshotId"),
@@ -814,6 +822,7 @@ def _runtime_session_state(payload: _RuntimeSessionPayload) -> SandboxRuntimeSes
         stop_reason=(
             None if payload.stop_reason is None else SessionStopReason(payload.stop_reason)
         ),
+        processes_restored=payload.processes_restored,
     )
 
 
@@ -835,6 +844,7 @@ def _sandbox_state(
         architecture=payload.architecture,
         status=payload.status,
         persistent=payload.persistent,
+        processes=payload.processes,
         current_snapshot_id=payload.current_snapshot_id,
         project_id=payload.project_id or project_id,
         cwd=payload.cwd,
@@ -1118,7 +1128,7 @@ class SandboxApiClient:
         ports: list[int] | None = None,
         execution_time_limit: timedelta | None = None,
         resources: SandboxResources | None = None,
-        persistent: bool | None = None,
+        persistent: SandboxPersistence | None = None,
         credentials: SandboxManagedCredentials | None = None,
         network_policy: NetworkPolicy | None = None,
         network_id: str | None = None,
@@ -1217,7 +1227,7 @@ class SandboxApiClient:
         ports: list[int] | None = None,
         execution_time_limit: timedelta | None = None,
         resources: SandboxResources | None = None,
-        persistent: bool | None = None,
+        persistent: SandboxPersistence | None = None,
         credentials: SandboxManagedCredentials | None = None,
         network_policy: NetworkPolicy | None = None,
         network_id: str | None = None,
@@ -1266,7 +1276,7 @@ class SandboxApiClient:
         execution_time_limit: timedelta | None = None,
         resources: SandboxResources | None = None,
         image: str | None = None,
-        persistent: bool | None = None,
+        persistent: SandboxPersistence | None = None,
         network_policy: NetworkPolicy | None = None,
         network_id: str | None = None,
         env: Mapping[str, str] | None = None,
@@ -1401,7 +1411,7 @@ class SandboxApiClient:
         ports: list[int] | None = None,
         execution_time_limit: timedelta | None = None,
         resources: SandboxResources | None = None,
-        persistent: bool | None = None,
+        persistent: SandboxPersistence | None = None,
         network_policy: NetworkPolicy | None = None,
         network_id: NetworkIdUpdate = _OMITTED,
         env: Mapping[str, str] | None = None,

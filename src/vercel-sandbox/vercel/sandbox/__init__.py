@@ -98,6 +98,7 @@ from vercel.sandbox._internal.models import (
     SandboxArchitecture,
     SandboxManagedCredentials,
     SandboxMount,
+    SandboxPersistence,
     SandboxQuery,
     SandboxQueryByCreatedAt,
     SandboxQueryByCurrentSnapshotId,
@@ -149,7 +150,7 @@ def create_sandbox(
     ports: list[int] | None = None,
     execution_time_limit: DurationInput = None,
     resources: SandboxResources | None = None,
-    persistent: bool | None = None,
+    persistent: SandboxPersistence | None = None,
     credentials: SandboxManagedCredentials | None = None,
     network_policy: NetworkPolicy | None = None,
     network_id: str | None = None,
@@ -183,6 +184,8 @@ def create_sandbox(
             duration.
         resources: Requested CPU and memory resources.
         persistent: Whether the sandbox persists beyond its current session.
+            Pass ``"processes"`` to also preserve running processes across
+            stops (beta).
         credentials: Vercel-managed credentials to inject into the sandbox's
             network policy.
         network_policy: Network access policy sent to the Sandbox API.
@@ -243,7 +246,7 @@ def fork_sandbox(
     execution_time_limit: DurationInput = None,
     resources: SandboxResources | None = None,
     image: str | None = None,
-    persistent: bool | None = None,
+    persistent: SandboxPersistence | None = None,
     network_policy: NetworkPolicy | None = None,
     network_id: str | None = None,
     env: Mapping[str, str] | None = None,
@@ -277,7 +280,10 @@ def fork_sandbox(
         execution_time_limit: Maximum session runtime override.
         resources: CPU and memory resource override.
         image: Vercel Container Registry image override.
-        persistent: Persistence override.
+        persistent: Persistence override. Pass ``"processes"`` to preserve
+            running processes across stops (beta). Passing explicit ``True`` or
+            ``False`` disables process preservation instead of inheriting it
+            from the source sandbox.
         network_policy: Network access policy override.
         network_id: Secure Compute network ID override.
         env: Environment variable override.
@@ -335,7 +341,7 @@ async def get_or_create_sandbox(
     ports: list[int] | None = None,
     execution_time_limit: DurationInput = None,
     resources: SandboxResources | None = None,
-    persistent: bool | None = None,
+    persistent: SandboxPersistence | None = None,
     credentials: SandboxManagedCredentials | None = None,
     network_policy: NetworkPolicy | None = None,
     network_id: str | None = None,
@@ -369,6 +375,8 @@ async def get_or_create_sandbox(
             duration.
         resources: Requested CPU and memory resources.
         persistent: Whether the sandbox persists beyond its current session.
+            Pass ``"processes"`` to also preserve running processes across
+            stops (beta).
         credentials: Vercel-managed credentials used only when creating the
             sandbox.
         network_policy: Network access policy sent to the Sandbox API.
