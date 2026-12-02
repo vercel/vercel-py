@@ -282,7 +282,7 @@ class EmbeddedQueueState:
     messages: list[StoredMessage] = field(default_factory=list)
     by_topic: dict[str, list[StoredMessage]] = field(default_factory=dict)
     by_id: dict[str, StoredMessage] = field(default_factory=dict)
-    idempotency: dict[tuple[str, str, str, bytes], str] = field(default_factory=dict)
+    idempotency: dict[tuple[str, str, str], str] = field(default_factory=dict)
     by_receipt: dict[str, StoredMessage] = field(default_factory=dict)
     push_delivery_indexes: dict[_PushIndexKey, _PushDeliveryIndex] = field(default_factory=dict)
     push_blocked_sequence: count[int] = field(default_factory=count)
@@ -407,8 +407,13 @@ class EmbeddedQueueServer:
         message_id = f"msg_{next(state.ids)}"
         duplicate_of: str | None = None
         if idempotency_key:
-            key = (topic, deployment, idempotency_key, payload)
-            duplicate_of = state.idempotency.get(key)
+            # Like the service, dedupe on the key alone, for as long as the
+            # original message lives; the payload is not part of the key.
+            key = (topic, deployment, idempotency_key)
+            original_id = state.idempotency.get(key)
+            original = state.by_id.get(original_id) if original_id is not None else None
+            if original is not None and original.expires_at > created_at:
+                duplicate_of = original_id
             state.idempotency[key] = duplicate_of or message_id
         message = StoredMessage(
             topic=topic,
