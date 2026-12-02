@@ -30,6 +30,7 @@ from .names import SanitizedName
 from .polling import run_poll_and_handle_sync, start_sync_polling_thread
 from .push import accept_input_sync, parse_push_delivery_metadata
 from .retry import retry_sync_follow_up
+from .routing import Routing
 from .streams import SyncStreamPayload, SyncTextStreamPayload
 from .subscribers import (
     QueueSubscriber,
@@ -65,6 +66,13 @@ class QueueClient(BaseQueueClient):
         headers: Default custom headers for send requests.
         timeout: HTTP timeout in seconds.
         http_client_factory: Optional factory for the underlying HTTP client.
+        routing: Which queue sends and receives use. ``"follow"`` uses the
+            queue of the deployment's environment or branch, so messages go to
+            whichever deployment is current there. ``"pin"`` uses a
+            deployment-scoped queue, isolated to the deployment that sent the
+            message. Defaults to ``"pin"`` in 0.x and changes to ``"follow"``
+            in 1.0; relying on the default emits a one-time ``FutureWarning``.
+            ``"follow"`` cannot be combined with ``ALL_DEPLOYMENTS``.
 
     """
 
@@ -78,6 +86,7 @@ class QueueClient(BaseQueueClient):
         headers: Mapping[str, str] | None = None,
         timeout: Duration | None = 10.0,
         http_client_factory: SyncHttpClientFactory | None = None,
+        routing: Routing | None = None,
     ) -> None:
         super().__init__(
             runtime=SyncQueueRuntime(
@@ -90,6 +99,7 @@ class QueueClient(BaseQueueClient):
             deployment=deployment,
             headers=headers,
             timeout=timeout,
+            routing=routing,
         )
 
     def send(
