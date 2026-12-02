@@ -1286,6 +1286,66 @@ async def test_update_measures_timeout_growth_from_the_current_session_handle(
     assert timeouts_ms[-1] == 360000
 
 
+@respx.mock
+@pytest.mark.parametrize("sync", [False, True])
+async def test_update_forwards_private_parameters_without_leaking_to_live_session_steps(
+    mock_env_clear: None,
+    sync: bool,
+) -> None:
+    order: list[str] = []
+    extended_session = _sandbox_response()["session"]
+    extended_session["timeout"] = 360000
+    policy_session = _sandbox_response(session_network_policy={"mode": "deny-all"})["session"]
+    policy_session["timeout"] = 360000
+    extend_route, policy_route, patch_route = _mock_update_routes(
+        order,
+        extend=httpx.Response(200, json={"session": extended_session}),
+        policy=httpx.Response(200, json={"session": policy_session}),
+    )
+
+    await _run_sandbox_update(
+        sync,
+        execution_time_limit=360,
+        persistent="processes",
+        network_policy=_authored_network_policy(),
+        __interactive=True,
+        __privateFeature={"enabled": True},
+    )
+
+    assert order == ["extend", "policy", "patch"]
+    assert "__interactive" not in json.loads(extend_route.calls.last.request.content)
+    assert "__privateFeature" not in json.loads(extend_route.calls.last.request.content)
+    assert "__interactive" not in json.loads(policy_route.calls.last.request.content)
+    assert "__privateFeature" not in json.loads(policy_route.calls.last.request.content)
+    patch_body = json.loads(patch_route.calls.last.request.content)
+    assert patch_body["persistent"] == "processes"
+    assert patch_body["__interactive"] is True
+    assert patch_body["__privateFeature"] == {"enabled": True}
+
+
+@respx.mock
+@pytest.mark.parametrize("sync", [False, True])
+async def test_update_rejects_non_private_unknown_keyword_arguments_before_io(
+    mock_env_clear: None,
+    sync: bool,
+) -> None:
+    order: list[str] = []
+    extend_route, policy_route, patch_route = _mock_update_routes(order)
+
+    with pytest.raises(TypeError, match=r"update\(\) got an unexpected keyword argument 'unknown'"):
+        await _run_sandbox_update(
+            sync,
+            execution_time_limit=360,
+            network_policy=_authored_network_policy(),
+            unknown=True,
+        )
+
+    assert order == []
+    assert extend_route.call_count == 0
+    assert policy_route.call_count == 0
+    assert patch_route.call_count == 0
+
+
 def _mock_update_superseded_by_recovery(
     extend_old: Callable[[httpx.Request], Any],
 ) -> tuple[respx.Route, respx.Route]:

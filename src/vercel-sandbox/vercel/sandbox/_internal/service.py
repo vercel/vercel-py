@@ -558,6 +558,7 @@ class SandboxService:
         region: ResolvedRegion | None = None,
         failover_regions: tuple[str, ...] | None = None,
         expiry_notification_lead_time: timedelta | None = None,
+        private_parameters: PrivateSandboxParameters = NO_PRIVATE_PARAMETERS,
     ) -> AsyncGenerator[UpdateSandboxStep, None]:
         """Apply live session changes, then save the sandbox configuration.
 
@@ -618,6 +619,7 @@ class SandboxService:
             region=region,
             failover_regions=failover_regions,
             expiry_notification_lead_time=expiry_notification_lead_time,
+            private_parameters=private_parameters,
         )
 
     async def resume_sandbox(

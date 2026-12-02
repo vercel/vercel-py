@@ -582,6 +582,19 @@ async def test_private_parameters_are_forwarded_to_sandbox_api() -> None:
         "__includeSystemRoutes": True,
     }
 
+    await client.update_sandbox(
+        name="preview",
+        private_parameters={"__interactive": True},
+    )
+
+    assert transport.request is not None
+    method, path, _, params, body = transport.request
+    assert method == "PATCH"
+    assert path == "https://sandbox.test/v2/sandboxes/preview"
+    assert params == {"teamId": "team_123", "projectId": "prj_123"}
+    assert isinstance(body, JSONBody)
+    assert body.data == {"__interactive": True}
+
 
 async def test_stop_runtime_session_retains_sparse_sandbox_metadata() -> None:
     client = _sandbox_client(

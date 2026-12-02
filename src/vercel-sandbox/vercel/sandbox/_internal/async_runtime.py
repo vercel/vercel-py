@@ -55,6 +55,7 @@ from vercel.sandbox._internal.models import (
     DriveMountsInput,
     DurationInput,
     FailoverRegionsInput,
+    JSONValue,
     NetworkIdUpdate,
     NetworkPolicy,
     PrivateSandboxParameters,
@@ -75,6 +76,7 @@ from vercel.sandbox._internal.models import (
     _RemotePathT,
     _WriteFile,
     normalize_failover_regions,
+    normalize_private_parameters,
     validate_architecture,
 )
 from vercel.sandbox._internal.pagination import (
@@ -1917,6 +1919,7 @@ class Sandbox(SandboxHandleBase[SandboxRuntimeSession]):
         region: RegionInput = None,
         failover_regions: FailoverRegionsInput = None,
         expiry_notification_lead_time: DurationInput = None,
+        **private_parameters: JSONValue,
     ) -> Self:
         """Update mutable sandbox configuration.
 
@@ -1944,6 +1947,7 @@ class Sandbox(SandboxHandleBase[SandboxRuntimeSession]):
         Returns:
             This handle refreshed with the updated sandbox state.
         """
+        normalized_private_parameters = normalize_private_parameters("update", private_parameters)
         session = self.current_session
         await self._apply_update_steps(
             self._service.update_sandbox(
@@ -1965,6 +1969,7 @@ class Sandbox(SandboxHandleBase[SandboxRuntimeSession]):
                 region=resolve_region(region),
                 failover_regions=normalize_failover_regions(failover_regions),
                 expiry_notification_lead_time=parse_duration_seconds(expiry_notification_lead_time),
+                private_parameters=normalized_private_parameters,
             )
         )
         return self
