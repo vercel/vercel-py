@@ -133,12 +133,12 @@ class DriveSnapshotHandleBase:
 
     def _apply_payload(self, payload: DriveSnapshotState) -> None:
         if (
-            payload.name != self.name
-            or payload.drive_name != self.drive_name
+            payload.id != self.id
+            or payload.drive_id != self.drive_id
             or payload.project_id != self.project_id
         ):
             raise self._service.response_error(
-                "Drive snapshot mutation response returned a different name, drive, or project",
+                "Drive snapshot mutation response returned a different id, drive, or project",
                 data=payload,
             )
         self._payload = payload

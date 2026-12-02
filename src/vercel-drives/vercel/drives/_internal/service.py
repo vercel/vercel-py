@@ -139,13 +139,13 @@ class DriveService:
     async def delete_drive_snapshot(
         self,
         *,
-        drive_name: str,
-        snapshot_name: str,
+        drive_id: str,
+        snapshot_id: str,
     ) -> DriveSnapshotState:
         self._ensure_open()
         return await self._api_client.delete_drive_snapshot(
-            drive_name=_check_name(drive_name, "drive"),
-            snapshot_name=_check_name(snapshot_name, "name"),
+            drive_id=_check_name(drive_id, "drive_id"),
+            snapshot_id=_check_name(snapshot_id, "snapshot_id"),
         )
 
     async def query_drive_snapshots_page(

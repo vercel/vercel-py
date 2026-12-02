@@ -35,11 +35,11 @@ class SyncDriveSnapshot(DriveSnapshotHandleBase):
         return fork_drive(self._service, source=self.drive_name, name=name, snapshot=self.name)
 
     def delete(self) -> Self:
-        """Delete this snapshot by drive and name, then refresh this handle."""
+        """Delete this snapshot by drive ID and snapshot ID, then refresh this handle."""
         payload = iter_coroutine(
             self._service.delete_drive_snapshot(
-                drive_name=self.drive_name,
-                snapshot_name=self.name,
+                drive_id=self.drive_id,
+                snapshot_id=self.id,
             )
         )
         self._apply_payload(payload)
@@ -205,11 +205,13 @@ def get_drive_snapshot(
 def delete_drive_snapshot(
     service: DriveService,
     *,
-    drive: str,
-    name: str,
+    drive_id: str,
+    snapshot_id: str,
 ) -> SyncDriveSnapshot:
     return SyncDriveSnapshot(
-        payload=iter_coroutine(service.delete_drive_snapshot(drive_name=drive, snapshot_name=name)),
+        payload=iter_coroutine(
+            service.delete_drive_snapshot(drive_id=drive_id, snapshot_id=snapshot_id)
+        ),
         service=service,
     )
 

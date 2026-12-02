@@ -445,17 +445,17 @@ class DriveApiClient:
     async def delete_drive_snapshot(
         self,
         *,
-        drive_name: str,
-        snapshot_name: str,
+        drive_id: str,
+        snapshot_id: str,
     ) -> DriveSnapshotState:
-        """DELETE /v1/drives/:driveName/snapshots/:snapshotName."""
+        """DELETE /v1/drives/:driveId/snapshots/:snapshotId."""
         credentials = await self._credentials_factory()
         response = await self._request(
             "DELETE",
             format_url_path(
-                "/v1/drives/{drive_name}/snapshots/{snapshot_name}",
-                drive_name=drive_name,
-                snapshot_name=snapshot_name,
+                "/v1/drives/{drive_id}/snapshots/{snapshot_id}",
+                drive_id=drive_id,
+                snapshot_id=snapshot_id,
             ),
             credentials=credentials,
             params=_project_scope(credentials),

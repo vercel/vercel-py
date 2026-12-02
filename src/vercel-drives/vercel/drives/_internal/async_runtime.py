@@ -32,10 +32,10 @@ class DriveSnapshot(DriveSnapshotHandleBase):
         )
 
     async def delete(self) -> Self:
-        """Delete this snapshot by drive and name, then refresh this handle."""
+        """Delete this snapshot by drive ID and snapshot ID, then refresh this handle."""
         payload = await self._service.delete_drive_snapshot(
-            drive_name=self.drive_name,
-            snapshot_name=self.name,
+            drive_id=self.drive_id,
+            snapshot_id=self.id,
         )
         self._apply_payload(payload)
         return self
@@ -198,11 +198,11 @@ async def get_drive_snapshot(
 async def delete_drive_snapshot(
     service: DriveService,
     *,
-    drive: str,
-    name: str,
+    drive_id: str,
+    snapshot_id: str,
 ) -> DriveSnapshot:
     return DriveSnapshot(
-        payload=await service.delete_drive_snapshot(drive_name=drive, snapshot_name=name),
+        payload=await service.delete_drive_snapshot(drive_id=drive_id, snapshot_id=snapshot_id),
         service=service,
     )
 

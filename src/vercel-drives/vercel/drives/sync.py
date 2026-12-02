@@ -179,17 +179,17 @@ def get_drive_snapshot(*, drive: str, name: str) -> SyncDriveSnapshot:
     return _get_drive_snapshot(_service(), drive=drive, name=name)
 
 
-def delete_drive_snapshot(*, drive: str, name: str) -> SyncDriveSnapshot:
-    """Delete a named snapshot of a Drive.
+def delete_drive_snapshot(*, drive_id: str, snapshot_id: str) -> SyncDriveSnapshot:
+    """Delete a named snapshot of a Drive by drive ID and snapshot ID.
 
     Args:
-        drive: Project-local Drive name.
-        name: Snapshot name within the Drive.
+        drive_id: Unique ID of the Drive that owns the snapshot.
+        snapshot_id: Unique ID of the snapshot to delete.
 
     Returns:
         The SyncDriveSnapshot returned by the deletion request.
     """
-    return _delete_drive_snapshot(_service(), drive=drive, name=name)
+    return _delete_drive_snapshot(_service(), drive_id=drive_id, snapshot_id=snapshot_id)
 
 
 def query_drive_snapshots(

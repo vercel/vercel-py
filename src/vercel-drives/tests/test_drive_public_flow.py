@@ -441,7 +441,7 @@ async def test_snapshot_lifecycle_via_handles_and_top_level_functions(api: Drive
             for name in ("fork-from-handle", "fork-from-name")
         ]
     )
-    delete_route = respx.delete(f"{CACHE_URL}/snapshots/v1").mock(
+    delete_route = respx.delete(f"{DRIVES_URL}/drive_123/snapshots/drive_snap_1").mock(
         return_value=httpx.Response(
             200, json=snapshot_json(id="drive_snap_1", name="v1", sizeBytes=0)
         )
@@ -458,7 +458,9 @@ async def test_snapshot_lifecycle_via_handles_and_top_level_functions(api: Drive
             "fork_drive", source="cache", name="fork-from-name", snapshot="v1"
         )
         assert await api.call(snap1.delete) is snap1
-        deleted_from_name = await api.call("delete_drive_snapshot", drive="cache", name="v1")
+        deleted_from_id = await api.call(
+            "delete_drive_snapshot", drive_id="drive_123", snapshot_id="drive_snap_1"
+        )
 
     for snap, snap_id, snap_name in ((snap1, "drive_snap_1", "v1"), (snap2, "drive_snap_2", "v2")):
         assert isinstance(snap, api.snapshot_handle_type)
@@ -478,7 +480,7 @@ async def test_snapshot_lifecycle_via_handles_and_top_level_functions(api: Drive
     assert snap2.size_bytes == 512
     assert fetched_from_handle.id == "drive_snap_1"
     assert fetched_from_name.id == "drive_snap_1"
-    assert deleted_from_name.id == "drive_snap_1"
+    assert deleted_from_id.id == "drive_snap_1"
     with pytest.raises(AttributeError):
         snap1.name = "other"
 
@@ -552,18 +554,18 @@ async def test_query_drive_snapshots_follows_cursors(
 @respx.mock
 async def test_delete_snapshot_rejects_a_response_for_another_snapshot(api: DriveApi) -> None:
     respx.get(f"{CACHE_URL}/snapshots/v1").mock(
-        return_value=httpx.Response(200, json=snapshot_json(name="v1"))
+        return_value=httpx.Response(200, json=snapshot_json(id="drive_snap_1", name="v1"))
     )
-    respx.delete(f"{CACHE_URL}/snapshots/v1").mock(
-        return_value=httpx.Response(200, json=snapshot_json(name="other"))
+    respx.delete(f"{DRIVES_URL}/drive_123/snapshots/drive_snap_1").mock(
+        return_value=httpx.Response(200, json=snapshot_json(id="drive_snap_other", name="v1"))
     )
 
     async with api.session():
         snap = await api.call("get_drive_snapshot", drive="cache", name="v1")
-        with pytest.raises(DriveResponseError, match="different name, drive, or project"):
+        with pytest.raises(DriveResponseError, match="different id, drive, or project"):
             await api.call(snap.delete)
 
-    assert snap.name == "v1"
+    assert snap.id == "drive_snap_1"
 
 
 @respx.mock
@@ -575,7 +577,9 @@ async def test_invalid_snapshot_arguments_fail_before_any_request(api: DriveApi)
             with pytest.raises(ValueError, match="not a valid Drive name"):
                 await api.call("get_drive_snapshot", drive=bad, name="v1")
             with pytest.raises(ValueError, match="not a valid Drive name"):
-                await api.call("delete_drive_snapshot", drive="cache", name=bad)
+                await api.call("delete_drive_snapshot", drive_id="drive_123", snapshot_id=bad)
+            with pytest.raises(ValueError, match="not a valid Drive name"):
+                await api.call("delete_drive_snapshot", drive_id=bad, snapshot_id="drive_snap_1")
             with pytest.raises(ValueError, match="not a valid Drive name"):
                 await api.call("fork_drive", source="cache", name="fork", snapshot=bad)
         for page_size, error in ((0, ValueError), (51, ValueError), ("5", TypeError)):

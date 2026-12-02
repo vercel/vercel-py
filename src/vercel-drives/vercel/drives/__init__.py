@@ -182,17 +182,17 @@ async def get_drive_snapshot(*, drive: str, name: str) -> DriveSnapshot:
     return await _get_drive_snapshot(_service(), drive=drive, name=name)
 
 
-async def delete_drive_snapshot(*, drive: str, name: str) -> DriveSnapshot:
-    """Delete a named snapshot of a Drive.
+async def delete_drive_snapshot(*, drive_id: str, snapshot_id: str) -> DriveSnapshot:
+    """Delete a named snapshot of a Drive by drive ID and snapshot ID.
 
     Args:
-        drive: Project-local Drive name.
-        name: Snapshot name within the Drive.
+        drive_id: Unique ID of the Drive that owns the snapshot.
+        snapshot_id: Unique ID of the snapshot to delete.
 
     Returns:
         The DriveSnapshot returned by the deletion request.
     """
-    return await _delete_drive_snapshot(_service(), drive=drive, name=name)
+    return await _delete_drive_snapshot(_service(), drive_id=drive_id, snapshot_id=snapshot_id)
 
 
 def query_drive_snapshots(
