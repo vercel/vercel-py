@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.2 - 2026-12-03
+
+### Documentation
+
+- Update the `vercel.json` schedule example in the README to include `"runtime": "python"`. (#577)
+
 ## 0.1.1 - 2026-11-20
 
 - Update dependencies.
