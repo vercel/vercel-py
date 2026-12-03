@@ -26,13 +26,13 @@ async def sync_billing(metadata: ScheduleMetadata) -> None:
 ```
 
 Deploy them by naming the module in `vercel.json`. The cron, timezone, and
-jitter come from the code, so the entry sets only the `root` the schedule
-runs in and the module path, relative to it:
+jitter come from the code, so the entry sets only the `runtime`, the `root`
+the schedule runs in, and the module path relative to it:
 
 ```json
 {
   "schedules": {
-    "jobs": { "root": ".", "entrypoint": "jobs" }
+    "jobs": { "runtime": "python", "root": ".", "entrypoint": "jobs" }
   }
 }
 ```
