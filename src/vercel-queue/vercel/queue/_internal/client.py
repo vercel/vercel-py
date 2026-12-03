@@ -18,9 +18,11 @@ from urllib.parse import quote
 from vercel.headers import HeadersContext
 
 from .config import (
+    ALL_DEPLOYMENTS,
     CURRENT_DEPLOYMENT,
     BaseUrl,
     DeploymentOption,
+    _deployment_pinning_disabled_for_dev,
     apply_custom_headers,
     resolve_base_url,
     resolve_deployment,
@@ -41,6 +43,8 @@ from .constants import (
     VQS_HEADER_IDEMPOTENCY_KEY,
     VQS_HEADER_MAX_MESSAGES,
     VQS_HEADER_RETENTION_SECONDS,
+    VQS_HEADER_ROUTING,
+    VQS_HEADER_ROUTING_SOURCE,
     VQS_HEADER_VISIBILITY_TIMEOUT_SECONDS,
 )
 from .errors import (
@@ -85,6 +89,7 @@ from .push import (
 )
 from .response import queue_response_error, send_response_error
 from .retry import retry_async_follow_up
+from .routing import Routing, validate_routing, warn_routing_default_once
 from .streams import AsyncStreamPayload, AsyncTextStreamPayload
 from .subscribers import (
     QueueSubscriber,
@@ -142,7 +147,14 @@ class BaseQueueClient:
         deployment: DeploymentOption = CURRENT_DEPLOYMENT,
         headers: Mapping[str, str] | None = None,
         timeout: Duration | None = 10.0,
+        routing: Routing | None = None,
     ) -> None:
+        self.routing = validate_routing(routing)
+        if self.routing == "follow" and deployment is ALL_DEPLOYMENTS:
+            raise ValueError(
+                'routing="follow" needs a deployment ID and cannot be combined '
+                "with deployment=ALL_DEPLOYMENTS"
+            )
         self._runtime = runtime
         self.token = token
         self.region = validate_region(region)
@@ -185,6 +197,7 @@ class BaseQueueClient:
         accept: str | None = None,
         deployment: DeploymentOption = CURRENT_DEPLOYMENT,
         custom_headers: Mapping[str, str] | None = None,
+        routed: bool = False,
     ) -> dict[str, str]:
         headers = {
             HEADER_AUTHORIZATION: f"Bearer {token}",
@@ -201,7 +214,26 @@ class BaseQueueClient:
         resolved_deployment = resolve_deployment(selected_deployment)
         if resolved_deployment:
             headers[VQS_HEADER_DEPLOYMENT_ID] = resolved_deployment
+        if routed:
+            self._apply_routing(headers, resolved_deployment)
         return headers
+
+    def _apply_routing(self, headers: dict[str, str], resolved_deployment: str | None) -> None:
+        """Set ``Vqs-Routing`` and ``Vqs-Routing-Source`` on a send or receive.
+
+        Without ``routing`` the client sends ``pin`` explicitly, which the
+        server resolves the same as no header. ``Vqs-Routing-Source`` says
+        whether the value was chosen (``explicit``) or is the 0.x default
+        (``default``). Relying on the default with a deployment warns once,
+        because 1.0 changes that default to ``follow``. Not sent to the
+        ``vercel dev`` broker.
+        """
+        if _deployment_pinning_disabled_for_dev():
+            return
+        headers[VQS_HEADER_ROUTING] = self.routing or "pin"
+        headers[VQS_HEADER_ROUTING_SOURCE] = "default" if self.routing is None else "explicit"
+        if self.routing is None and resolved_deployment:
+            warn_routing_default_once()
 
     async def _poll_headers(self, lease_duration: Duration | None = None) -> dict[str, str]:
         if lease_duration is None:
@@ -215,6 +247,7 @@ class BaseQueueClient:
         headers = self._headers(
             token=await self._runtime.token(self.token),
             accept=CONTENT_TYPE_MULTIPART_MIXED,
+            routed=True,
         )
         headers[VQS_HEADER_VISIBILITY_TIMEOUT_SECONDS] = str(lease_duration_seconds)
         return headers
@@ -240,6 +273,7 @@ class BaseQueueClient:
             content_type=transport.content_type,
             deployment=deployment,
             custom_headers=headers,
+            routed=True,
         )
         resolved_retention = None if retention is None else duration_to_seconds(retention)
         resolved_delay = None if delay is None else duration_to_seconds(delay)
@@ -648,6 +682,13 @@ class QueueClient(BaseQueueClient):
         headers: Default custom headers for send requests.
         timeout: HTTP timeout in seconds.
         http_client_factory: Optional factory for the underlying HTTP client.
+        routing: Which queue sends and receives use. ``"follow"`` uses the
+            queue of the deployment's environment or branch, so messages go to
+            whichever deployment is current there. ``"pin"`` uses a
+            deployment-scoped queue, isolated to the deployment that sent the
+            message. Defaults to ``"pin"`` in 0.x and changes to ``"follow"``
+            in 1.0; relying on the default emits a one-time ``FutureWarning``.
+            ``"follow"`` cannot be combined with ``ALL_DEPLOYMENTS``.
 
     """
 
@@ -661,6 +702,7 @@ class QueueClient(BaseQueueClient):
         headers: Mapping[str, str] | None = None,
         timeout: Duration | None = 10.0,
         http_client_factory: AsyncHttpClientFactory | None = None,
+        routing: Routing | None = None,
     ) -> None:
         super().__init__(
             runtime=AsyncQueueRuntime(
@@ -673,6 +715,7 @@ class QueueClient(BaseQueueClient):
             deployment=deployment,
             headers=headers,
             timeout=timeout,
+            routing=routing,
         )
 
     async def send(
