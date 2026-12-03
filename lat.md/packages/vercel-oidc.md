@@ -18,7 +18,7 @@ The file source is re-read shortly before the cached token expires and backs off
 
 Services that need project scope get a token plus project and team IDs from one function.
 
-[[src/vercel-oidc/vercel/oidc/credentials.py#get_credentials]] takes explicit values first. With an OIDC token, it reads `VERCEL_PROJECT_ID` and `VERCEL_TEAM_ID`, falling back to the token's `project_id` and `owner_id` claims. Without one, it requires `VERCEL_TOKEN` and both IDs.
+[[src/vercel-oidc/vercel/oidc/credentials.py#get_credentials]] takes explicit values first. With an OIDC token, it reads `VERCEL_PROJECT_ID` and `VERCEL_TEAM_ID`, falling back to the token's `project_id` and `owner_id` claims. Without one, missing arguments come from `VERCEL_TOKEN`, `VERCEL_PROJECT_ID`, and `VERCEL_ORG_ID` (preferred over `VERCEL_TEAM_ID`).
 
 ## Verification
 

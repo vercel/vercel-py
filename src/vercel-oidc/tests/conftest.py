@@ -21,6 +21,7 @@ def mock_env_clear(monkeypatch: pytest.MonkeyPatch) -> Generator[None, None, Non
     """Prevent tests from resolving credentials from the developer environment."""
     for name in (
         "VERCEL_TOKEN",
+        "VERCEL_ORG_ID",
         "VERCEL_TEAM_ID",
         "VERCEL_PROJECT_ID",
         "VERCEL_OIDC_TOKEN",
