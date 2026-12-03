@@ -92,6 +92,36 @@ def test_managed_credentials_require_an_enabled_provider() -> None:
         sandbox.SandboxManagedCredentials.model_validate({"npm": False})
 
 
+def test_managed_gateway_credentials() -> None:
+    assert sandbox.SandboxManagedCredentials(ai_gateway=True).to_api_dict() == {"aiGateway": True}
+    with pytest.raises(ValidationError):
+        sandbox.SandboxManagedCredentials.model_validate({"ai_gateway": False})
+
+
+def test_managed_github_grants() -> None:
+    assert sandbox.sync.SandboxGitHubCredential is sandbox.SandboxGitHubCredential
+    grants = sandbox.SandboxManagedCredentials(
+        github=[
+            sandbox.SandboxGitHubCredential(
+                repositories=["acme/web", "acme/api"], actions=["git:read"]
+            ),
+            sandbox.SandboxGitHubCredential(
+                repositories=["acme/docs"], actions=["github:issues:read"], act_as="42"
+            ),
+        ]
+    )
+    assert grants.to_api_dict() == {
+        "github": [
+            {"repositories": ["acme/web", "acme/api"], "actions": ["git:read"]},
+            {"repositories": ["acme/docs"], "actions": ["github:issues:read"], "actAs": "42"},
+        ]
+    }
+    with pytest.raises(ValidationError):
+        sandbox.SandboxGitHubCredential.model_validate(
+            {"repositories": ["acme/web"], "actions": ["unknown"]}
+        )
+
+
 def test_snapshot_retention_roundtrip_preserves_api_payload() -> None:
     retention = sandbox.SnapshotRetention(
         count=3, expiration=sandbox.SnapshotExpiration(timedelta(days=2))
