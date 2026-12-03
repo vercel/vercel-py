@@ -1,0 +1,1 @@
+Support mounting named Drive snapshots (`DriveSnapshot`, `SyncDriveSnapshot`, and `DriveMount(..., mode="snapshot", snapshot=...)`) in sandboxes and expose `SandboxMount.snapshot` on returned mount metadata.
