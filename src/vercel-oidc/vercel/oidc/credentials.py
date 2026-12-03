@@ -40,7 +40,7 @@ def get_credentials(
 
     token = token or os.getenv("VERCEL_TOKEN")
     project_id = project_id or os.getenv("VERCEL_PROJECT_ID")
-    team_id = team_id or os.getenv("VERCEL_TEAM_ID")
+    team_id = team_id or os.getenv("VERCEL_ORG_ID") or os.getenv("VERCEL_TEAM_ID")
 
     if token and project_id and team_id:
         return Credentials(token=token, project_id=project_id, team_id=team_id)
@@ -48,5 +48,5 @@ def get_credentials(
     raise RuntimeError(
         "Missing credentials. "
         "For local development, run 'vercel link && vercel env pull'. "
-        "Otherwise, set VERCEL_TOKEN, VERCEL_PROJECT_ID, and VERCEL_TEAM_ID."
+        "Otherwise, set VERCEL_TOKEN, VERCEL_PROJECT_ID, and VERCEL_ORG_ID (or VERCEL_TEAM_ID)."
     )

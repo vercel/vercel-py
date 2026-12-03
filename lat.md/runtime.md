@@ -69,6 +69,6 @@ Services authenticate with a Vercel OIDC token when one is available and fall ba
 3. A token file named by `VERCEL_OIDC_TOKEN_FILE`, re-read shortly before it expires.
 4. In local development with a linked `.vercel` project, a token refreshed through the Vercel CLI login and cached on disk.
 
-[[src/vercel-oidc/vercel/oidc/credentials.py#get_credentials]] combines that token with project and team IDs, taken from the environment or decoded from the token's claims. Without an OIDC token it requires `VERCEL_TOKEN`, `VERCEL_PROJECT_ID`, and `VERCEL_TEAM_ID`.
+[[src/vercel-oidc/vercel/oidc/credentials.py#get_credentials]] combines that token with project and team IDs, taken from the environment or decoded from the token's claims. Without an OIDC token it requires `VERCEL_TOKEN`, `VERCEL_PROJECT_ID`, and either `VERCEL_ORG_ID` (preferred) or `VERCEL_TEAM_ID`.
 
 Token verification for inbound requests (`verify_vercel_oidc_token`) needs the `verify` extra and fails closed: when the expected project or environment cannot be determined, every token is rejected.
