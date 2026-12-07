@@ -1061,11 +1061,6 @@ class SandboxManagedCredentials(_InputModel):
             "Allow the sandbox to install private packages using the team's npm credentials."
         ),
     )
-    ai_gateway: Literal[True] | None = Field(
-        default=None,
-        serialization_alias="aiGateway",
-        description="Authenticate AI Gateway requests for teams with this provider enabled.",
-    )
     github: list[SandboxGitHubCredential] | None = Field(
         default=None, description="Experimental managed GitHub grants for enabled projects."
     )
