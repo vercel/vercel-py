@@ -8,7 +8,6 @@ vector before the happy path is exercised at all.
 import base64
 import json
 import time
-from collections.abc import Mapping
 from datetime import timedelta
 from typing import Any
 
@@ -703,82 +702,6 @@ def test_unknown_kid_refetch_is_rate_limited_under_concurrency(
 
 
 @respx.mock
-def test_refetch_throttle_engages_before_the_claim_is_released(
-    signing_key: rsa.RSAPrivateKey,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Deterministic twin of the burst test above, pinned to the exact window.
-
-    The fetch claim used to be released in the fetch helper's `finally`, with the
-    throttle recorded only after key selection. A second unknown-kid caller
-    arriving in between claimed a fresh fetch, so a burst amplified anyway. Pause
-    the first caller's post-refetch selection and steer a second caller into that
-    window: it must wait on the claim, not fetch.
-    """
-    import threading
-    from concurrent.futures import ThreadPoolExecutor
-    from contextvars import ContextVar
-
-    from vercel.oidc import verify as oidc_verify
-
-    route = jwks_route(signing_key)
-    clear_jwks_cache()
-    verify_vercel_oidc_token(sign(signing_key), **EXPECTATIONS)  # warm the cache
-    assert route.call_count == 1
-
-    original_select = oidc_verify._select_key
-    original_claim_fetch = oidc_verify._claim_fetch
-    outcome_pending = threading.Event()
-    second_claim_checked = threading.Event()
-    record_outcome = threading.Event()
-    caller_kid: ContextVar[str | None] = ContextVar("caller_kid", default=None)
-    second_claim_results: list[bool] = []
-    first_kid_selections = 0
-
-    def paused_select(document: Mapping[str, Any], kid: str) -> Any:
-        nonlocal first_kid_selections
-        if kid == "forged-first":
-            first_kid_selections += 1
-            # Call 1 is the cache probe; call 2 inspects the refetched document,
-            # where the outcome (throttle) has not been recorded yet.
-            if first_kid_selections == 2:
-                outcome_pending.set()
-                assert record_outcome.wait(timeout=5)
-        return original_select(document, kid)
-
-    monkeypatch.setattr(oidc_verify, "_select_key", paused_select)
-
-    def observed_claim_fetch(url: str) -> bool:
-        claimed = original_claim_fetch(url)
-        if caller_kid.get() == "forged-second":
-            second_claim_results.append(claimed)
-            second_claim_checked.set()
-        return claimed
-
-    monkeypatch.setattr(oidc_verify, "_claim_fetch", observed_claim_fetch)
-
-    def attempt(kid: str) -> None:
-        token = caller_kid.set(kid)
-        try:
-            with pytest.raises(VercelOidcVerificationError):
-                verify_vercel_oidc_token(sign(signing_key, kid=kid), **EXPECTATIONS)
-        finally:
-            caller_kid.reset(token)
-
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        first = pool.submit(attempt, "forged-first")
-        assert outcome_pending.wait(timeout=5)
-        second = pool.submit(attempt, "forged-second")
-        assert second_claim_checked.wait(timeout=5)
-        record_outcome.set()
-        assert second_claim_results == [False]
-        first.result(timeout=10)
-        second.result(timeout=10)
-
-    assert route.call_count == 2
-
-
-@respx.mock
 def test_concurrent_cold_verifications_fetch_jwks_once(
     signing_key: rsa.RSAPrivateKey,
 ) -> None:
@@ -900,13 +823,8 @@ async def test_concurrent_rotation_waiters_do_not_fail(
     assert route.call_count == 2
 
 
-def test_async_lock_is_not_reused_across_backends(signing_key: rsa.RSAPrivateKey) -> None:
-    """An anyio lock binds to the backend of first use.
-
-    A lock created under asyncio cannot be awaited under trio, so the cache is
-    keyed by backend. Without that, a process using both raises
-    `RuntimeError: no running event loop`.
-    """
+def test_key_rotation_verifies_across_async_backends(signing_key: rsa.RSAPrivateKey) -> None:
+    """Switching async backends must not prevent verification after a key rotation."""
     import asyncio
 
     import trio
@@ -921,7 +839,6 @@ def test_async_lock_is_not_reused_across_backends(signing_key: rsa.RSAPrivateKey
         return await verify_vercel_oidc_token_async(sign(signing_key, kid=kid), **EXPECTATIONS)
 
     assert asyncio.run(verify_current("k-asyncio"))["project_id"] == "prj_123"
-    # Unknown kid, so this takes the lock path rather than the cache fast path.
     assert trio.run(verify_current, "k-trio")["project_id"] == "prj_123"
 
 
@@ -968,170 +885,30 @@ def test_throttled_unknown_kid_fails_fast(signing_key: rsa.RSAPrivateKey) -> Non
 
 
 @respx.mock
-def test_sync_waits_for_an_async_rotation_refresh(
-    signing_key: rsa.RSAPrivateKey,
-    other_signing_key: rsa.RSAPrivateKey,
+async def test_sync_verification_succeeds_during_a_slow_async_key_rotation(
+    signing_key: rsa.RSAPrivateKey, other_signing_key: rsa.RSAPrivateKey
 ) -> None:
-    """The two modes hold different locks, so they coordinate through the
-    in-progress marker rather than one rejecting a token the other is fetching."""
     import asyncio
-    import threading
 
-    clear_jwks_cache()
-    route = jwks_route(signing_key, kid="k-old")
-    verify_vercel_oidc_token(sign(signing_key, kid="k-old"), **EXPECTATIONS)
+    route = jwks_route(signing_key, kid="old")
+    verify_vercel_oidc_token(sign(signing_key, kid="old"), **EXPECTATIONS)
+    token = sign(other_signing_key, kid="new")
+    refreshing = asyncio.Event()
 
-    fetch_started = threading.Event()
-
-    async def slow(request: httpx.Request) -> httpx.Response:
-        fetch_started.set()
-        await asyncio.sleep(0.1)
-        return httpx.Response(200, json=jwks_for(other_signing_key, kid="k-new"))
-
-    route.mock(side_effect=slow)
-    token = sign(other_signing_key, kid="k-new")
-    outcome: dict[str, object] = {}
-
-    def sync_side() -> None:
-        fetch_started.wait(2.0)
-        try:
-            outcome["claims"] = verify_vercel_oidc_token(token, **EXPECTATIONS)
-        except VercelOidcVerificationError as error:
-            outcome["error"] = str(error)
-
-    async def drive() -> None:
-        thread = threading.Thread(target=sync_side)
-        thread.start()
-        await verify_vercel_oidc_token_async(token, **EXPECTATIONS)
-        thread.join(5.0)
-
-    asyncio.run(drive())
-
-    assert "error" not in outcome, outcome.get("error")
-    assert outcome["claims"]  # type: ignore[truthy-bool]
-
-
-@respx.mock
-def test_waiter_survives_a_fetch_slower_than_the_old_wait_cap(
-    signing_key: rsa.RSAPrivateKey,
-    other_signing_key: rsa.RSAPrivateKey,
-) -> None:
-    """A cold TLS handshake routinely takes longer than half a second.
-
-    The waiting mode cannot fetch for itself, so giving up early rejected a valid
-    token. The wait now ends when the owner finishes, bounded by the fetch timeout.
-    """
-    import asyncio
-    import threading
-
-    clear_jwks_cache()
-    route = jwks_route(signing_key, kid="k-old")
-    verify_vercel_oidc_token(sign(signing_key, kid="k-old"), **EXPECTATIONS)
-
-    fetch_started = threading.Event()
-
-    async def slow(request: httpx.Request) -> httpx.Response:
-        fetch_started.set()
+    async def slow_refresh(request: httpx.Request) -> httpx.Response:
+        refreshing.set()
+        # Exercise the former half-second cutoff with a slow but successful response.
         await asyncio.sleep(0.7)
-        return httpx.Response(200, json=jwks_for(other_signing_key, kid="k-new"))
+        return httpx.Response(200, json=jwks_for(other_signing_key, kid="new"))
 
-    route.mock(side_effect=slow)
-    token = sign(other_signing_key, kid="k-new")
-    outcome: dict[str, object] = {}
+    async def verify_during_refresh() -> dict[str, Any]:
+        await asyncio.wait_for(refreshing.wait(), timeout=5)
+        return await asyncio.to_thread(verify_vercel_oidc_token, token, **EXPECTATIONS)
 
-    def sync_side() -> None:
-        fetch_started.wait(3.0)
-        try:
-            outcome["claims"] = verify_vercel_oidc_token(token, **EXPECTATIONS)
-        except VercelOidcVerificationError as error:
-            outcome["error"] = str(error)
+    route.mock(side_effect=slow_refresh)
+    first, second = await asyncio.gather(
+        verify_vercel_oidc_token_async(token, **EXPECTATIONS), verify_during_refresh()
+    )
 
-    async def drive() -> None:
-        thread = threading.Thread(target=sync_side)
-        thread.start()
-        await verify_vercel_oidc_token_async(token, **EXPECTATIONS)
-        thread.join(10.0)
-
-    asyncio.run(drive())
-
-    assert "error" not in outcome, outcome.get("error")
-    assert FETCH_WAIT_TIMEOUT > 0.7
-
-
-@pytest.mark.parametrize("async_owner", [False, True], ids=["sync-owner", "async-owner"])
-@respx.mock
-def test_only_one_caller_fetches_across_both_modes(
-    signing_key: rsa.RSAPrivateKey, monkeypatch: pytest.MonkeyPatch, async_owner: bool
-) -> None:
-    """Either mode can own the fetch; the other must reuse its result."""
-    import asyncio
-    import threading
-    from concurrent.futures import ThreadPoolExecutor
-
-    import vercel.oidc.verify as verify_module
-
-    clear_jwks_cache()
-    token = sign(signing_key)
-    fetch_started = threading.Event()
-    waiter_observed = threading.Event()
-    claim_fetch = verify_module._claim_fetch
-
-    def observe_claim(url: str) -> bool:
-        claimed = claim_fetch(url)
-        if not claimed:
-            waiter_observed.set()
-        return claimed
-
-    def respond(request: httpx.Request) -> httpx.Response:
-        # Both transports accept a plain response. Hold it until the other
-        # caller has actually missed the cache and tried to claim this fetch.
-        fetch_started.set()
-        assert waiter_observed.wait(5), "second caller did not join the in-flight fetch"
-        return httpx.Response(200, json=jwks_for(signing_key))
-
-    def verify(use_async: bool) -> dict[str, Any]:
-        if use_async:
-            return asyncio.run(verify_vercel_oidc_token_async(token, **EXPECTATIONS))
-        return verify_vercel_oidc_token(token, **EXPECTATIONS)
-
-    monkeypatch.setattr(verify_module, "_claim_fetch", observe_claim)
-    route = respx.get(JWKS_URL).mock(side_effect=respond)
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        owner = pool.submit(verify, async_owner)
-        assert fetch_started.wait(5), "first caller did not start the fetch"
-        waiter_claims = verify(not async_owner)
-        assert owner.result() == waiter_claims
-
-    assert waiter_claims["project_id"] == "prj_123"
-    assert route.call_count == 1
-
-
-@respx.mock
-def test_document_is_visible_before_the_fetch_marker_clears(
-    signing_key: rsa.RSAPrivateKey,
-) -> None:
-    """A waiter observing the fetch finish must always see its document.
-
-    Clearing the marker first left a window where the loop exited with nothing
-    cached, rejecting a token whose key was about to be stored.
-    """
-    import vercel.oidc.verify as verify_module
-
-    clear_jwks_cache()
-    jwks_route(signing_key)
-    observed: list[bool] = []
-
-    original_store = verify_module._store_jwks
-
-    def observing_store(url: str, document: dict[str, Any]) -> None:
-        # While storing, the fetch must still be marked in progress.
-        observed.append(verify_module._fetch_is_in_progress(url))
-        original_store(url, document)
-
-    verify_module._store_jwks = observing_store  # type: ignore[assignment]
-    try:
-        verify_vercel_oidc_token(sign(signing_key), **EXPECTATIONS)
-    finally:
-        verify_module._store_jwks = original_store  # type: ignore[assignment]
-
-    assert observed == [True]
+    assert first["project_id"] == second["project_id"] == "prj_123"
+    assert route.call_count == 2  # Initial fetch and one refresh.

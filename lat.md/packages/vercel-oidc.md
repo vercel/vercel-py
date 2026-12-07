@@ -26,7 +26,7 @@ Inbound token verification is deliberately narrow, because the known JWT failure
 
 [[src/vercel-oidc/vercel/oidc/verify.py#verify_vercel_oidc_token]] accepts only RS256, pins the issuer to Vercel's OIDC service (including team-scoped issuers), and resolves keys by `kid` from a constant JWKS URL. Claims are checked only after the signature verifies. The JWKS is cached with a rate-limited refetch, so an attacker cycling unknown `kid` values cannot force a fetch per request.
 
-Sync and async verifiers share one in-flight JWKS fetch per URL. [[src/vercel-oidc/tests/test_verify.py#test_only_one_caller_fetches_across_both_modes]] checks both ownership orders with a cold cache.
+If the signing key rotates, callers can [[src/vercel-oidc/tests/test_verify.py#test_sync_verification_succeeds_during_a_slow_async_key_rotation|verify with the new key during a shared refresh]] rather than rejecting a valid token.
 
 Passing `issuer="passport"` pins the issuer to Vercel Passport instead, for [[vercel-passport]]. The issuer is chosen from a closed set rather than given as a URL, so a caller can never widen verification beyond Vercel's issuers.
 
