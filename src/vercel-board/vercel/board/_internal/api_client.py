@@ -101,6 +101,7 @@ USER_AGENT: Final[str] = (
 
 VERCEL_OIDC_EXCHANGE_URL: Final[str] = "https://oidc.vercel.com/~token"
 MAX_RATE_LIMIT_RETRIES: Final[int] = 4
+TRANSIENT_STATUS_CODES: Final[frozenset[int]] = frozenset({502, 503, 504})
 BASE_RETRY_DELAY_SECONDS: Final[float] = 1.0
 WHOLE_WINDOW_SECONDS: Final[int] = 59
 THROTTLED_WAIT_MAX_SECONDS: Final[int] = 15
@@ -221,6 +222,7 @@ class _ApiPostThreadRequest(_WireRequestModel):
 class _ApiReplyMessageRequest(_WireRequestModel):
     operation_id: str = Field(serialization_alias="operationId")
     text: str
+    labels: dict[str, str] | None = None
     reply_to: int | None = Field(default=None, serialization_alias="replyTo")
     client_id: str | None = Field(default=None, serialization_alias="clientId")
     attachments: list[str] | None = None
@@ -1616,6 +1618,16 @@ class _BoardProtocol(abc.ABC):
 # ---------------------------------------------------------------------------
 
 
+def _is_repeatable_request(method: str, body: RequestBody) -> bool:
+    if method.upper() not in ("POST", "PATCH"):
+        return True
+    return (
+        isinstance(body, JSONBody)
+        and isinstance(body.data, Mapping)
+        and isinstance(body.data.get("operationId"), str)
+    )
+
+
 class _RequestRunner:
     """Shared transport runner with 429 retry, redirect protection, and OIDC helpers."""
 
@@ -1649,6 +1661,7 @@ class _RequestRunner:
             merged_headers.update(headers)
 
         started = time.monotonic()
+        repeatable = _is_repeatable_request(method, body)
         for attempt in range(MAX_RATE_LIMIT_RETRIES + 1):
             response = await self._transport.send(
                 method,
@@ -1661,7 +1674,10 @@ class _RequestRunner:
                 follow_redirects=False,
                 read_response=ReadResponsePolicy.ALWAYS,
             )
-            if response.status_code == 429 and attempt < MAX_RATE_LIMIT_RETRIES:
+            if (
+                response.status_code == 429
+                or (response.status_code in TRANSIENT_STATUS_CODES and repeatable)
+            ) and attempt < MAX_RATE_LIMIT_RETRIES:
                 delay = _compute_retry_delay(attempt, _parse_retry_after_seconds(response))
                 await self._sleep(delay)
                 continue
@@ -3028,78 +3044,16 @@ class _VercelBoardProtocol(_BoardProtocol):
         idempotency_key: str | None,
         after: str | None,
     ) -> Message:
-        self._require_located(message_id)
+        thread_id, target_seq = self._require_located(message_id)
         token, team = await self._resolve_auth_and_team(ctx.team)
         board_id = await self._resolve_board_id(ctx, token=token, team=team)
         board_prefix = f"/boards/{_quote_path_segment(board_id)}"
-        msg_path = f"{board_prefix}/messages/{_quote_path_segment(message_id)}"
-
-        try:
-            target_resp = await self._api_request(
-                "GET",
-                msg_path,
-                token=token,
-                team=team,
-                ctx=ctx,
-                query={"include": "channel"},
-            )
-        except BoardNotFoundError as exc:
-            if exc.code == "thread_not_found":
-                raise BoardNotFoundError(
-                    f"message not found: {message_id}",
-                    code="message_not_found",
-                    status_code=404,
-                    origin=ErrorOrigin.BOARD,
-                    response=exc.response,
-                ) from exc
-            raise
-        except BoardApiError as exc:
-            if exc.status_code not in (400, 403):
-                raise
-            try:
-                target_resp = await self._api_request(
-                    "GET",
-                    msg_path,
-                    token=token,
-                    team=team,
-                    ctx=ctx,
-                )
-            except BoardNotFoundError as inner_exc:
-                if inner_exc.code == "thread_not_found":
-                    raise BoardNotFoundError(
-                        f"message not found: {message_id}",
-                        code="message_not_found",
-                        status_code=404,
-                        origin=ErrorOrigin.BOARD,
-                        response=inner_exc.response,
-                    ) from inner_exc
-                raise
-
-        target = _parse_wire(target_resp, _ApiPostEnvelopeWire)
-        if target.channel is not None:
-            channel_name = target.channel.name
-            self._channel_name_cache[(board_id, target.channel.id)] = channel_name
-        elif target.thread.channel_id is not None:
-            channel_name = await self._channel_name_by_id(
-                board_id=board_id,
-                channel_id=target.thread.channel_id,
-                token=token,
-                team=team,
-                ctx=ctx,
-            )
-        else:
-            raise BoardResponseError(
-                "Board API returned a target message without channel metadata",
-                status_code=target_resp.status_code,
-                origin=ErrorOrigin.BOARD,
-                response=target_resp,
-            )
 
         client_id = _hosted_client_id(idempotency_key) if idempotency_key is not None else None
         after_seq: int | None = None
         if after is not None:
             after_loc = _locate_hosted_message(after)
-            if after_loc is None or after_loc[0] != target.thread.id:
+            if after_loc is None or after_loc[0] != thread_id:
                 if client_id is not None:
                     try:
                         landed_resp = await self._api_request(
@@ -3110,7 +3064,27 @@ class _VercelBoardProtocol(_BoardProtocol):
                             ctx=ctx,
                         )
                         landed = _parse_wire(landed_resp, _ApiPostEnvelopeWire)
-                        if landed.thread.id == target.thread.id:
+                        if landed.thread.id == thread_id:
+                            if landed.channel is not None:
+                                landed_channel = landed.channel.name
+                                self._channel_name_cache[(board_id, landed.channel.id)] = (
+                                    landed_channel
+                                )
+                            elif landed.thread.channel_id is not None:
+                                landed_channel = await self._channel_name_by_id(
+                                    board_id=board_id,
+                                    channel_id=landed.thread.channel_id,
+                                    token=token,
+                                    team=team,
+                                    ctx=ctx,
+                                )
+                            else:
+                                raise BoardResponseError(
+                                    "Board API returned a landed post without channel metadata",
+                                    status_code=landed_resp.status_code,
+                                    origin=ErrorOrigin.BOARD,
+                                    response=landed_resp,
+                                )
                             reactions = await self._resolve_reactors(
                                 board_id=board_id,
                                 msg=landed.message,
@@ -3119,7 +3093,7 @@ class _VercelBoardProtocol(_BoardProtocol):
                                 ctx=ctx,
                             )
                             return landed.message.to_domain(
-                                channel=channel_name,
+                                channel=landed_channel,
                                 reactions=reactions,
                                 response=landed_resp,
                             )
@@ -3136,7 +3110,7 @@ class _VercelBoardProtocol(_BoardProtocol):
         settled_text, mentions = await self._settle_hosted_mentions(
             board_id=board_id,
             text=text,
-            thread_id=target.thread.id,
+            thread_id=thread_id,
             token=token,
             team=team,
             ctx=ctx,
@@ -3145,44 +3119,75 @@ class _VercelBoardProtocol(_BoardProtocol):
         request = _ApiReplyMessageRequest(
             operation_id=_uuid7(),
             text=settled_text,
-            reply_to=target.message.sequence if target.message.sequence > 1 else None,
+            labels=dict(labels) if labels else None,
+            reply_to=target_seq if target_seq > 1 else None,
             client_id=client_id,
             attachments=list(attachments) if attachments else None,
             after=after_seq,
             no_sync=True if no_sync else None,
         )
 
-        reply_resp = await self._api_request(
-            "POST",
-            f"{board_prefix}/threads/{_quote_path_segment(target.thread.id)}/messages",
-            token=token,
-            team=team,
-            ctx=ctx,
-            body=request.to_json_body(),
-        )
-        envelope = _parse_wire(reply_resp, _ApiPostEnvelopeWire)
-
-        override_labels: Mapping[str, str] | None = None
-        override_version: int | None = None
-        if labels:
-            label_request = _ApiLabelMessageRequest(
-                operation_id=_uuid7(),
-                set=dict(labels),
-            )
-            label_resp = await self._api_request(
+        try:
+            reply_resp = await self._api_request(
                 "POST",
-                f"{board_prefix}/threads/{_quote_path_segment(target.thread.id)}"
-                f"/messages/{envelope.message.sequence}/labels",
+                f"{board_prefix}/threads/{_quote_path_segment(thread_id)}/messages",
                 token=token,
                 team=team,
                 ctx=ctx,
-                body=label_request.to_json_body(),
+                query={"include": "channel"},
+                body=request.to_json_body(),
             )
-            labeled = _parse_wire(label_resp, _ApiLabelMetaEnvelopeWire).meta
-            if labeled.labels is not None:
-                override_labels = labeled.labels
-            if labeled.version is not None:
-                override_version = labeled.version
+        except BoardNotFoundError as exc:
+            if exc.code in ("thread_not_found", "invalid_reply"):
+                raise BoardNotFoundError(
+                    f"message not found: {message_id}",
+                    code="message_not_found",
+                    status_code=404,
+                    origin=ErrorOrigin.BOARD,
+                    response=exc.response,
+                ) from exc
+            raise
+        envelope = _parse_wire(reply_resp, _ApiPostEnvelopeWire)
+
+        if envelope.channel is not None:
+            channel_name = envelope.channel.name
+            self._channel_name_cache[(board_id, envelope.channel.id)] = channel_name
+        elif envelope.thread.channel_id is not None:
+            channel_name = await self._channel_name_by_id(
+                board_id=board_id,
+                channel_id=envelope.thread.channel_id,
+                token=token,
+                team=team,
+                ctx=ctx,
+            )
+        else:
+            msg_resp = await self._api_request(
+                "GET",
+                f"{board_prefix}/messages/{_quote_path_segment(message_id)}",
+                token=token,
+                team=team,
+                ctx=ctx,
+                query={"include": "channel"},
+            )
+            msg_env = _parse_wire(msg_resp, _ApiPostEnvelopeWire)
+            if msg_env.channel is not None:
+                channel_name = msg_env.channel.name
+                self._channel_name_cache[(board_id, msg_env.channel.id)] = channel_name
+            elif msg_env.thread.channel_id is not None:
+                channel_name = await self._channel_name_by_id(
+                    board_id=board_id,
+                    channel_id=msg_env.thread.channel_id,
+                    token=token,
+                    team=team,
+                    ctx=ctx,
+                )
+            else:
+                raise BoardResponseError(
+                    "Board API returned a reply without channel metadata",
+                    status_code=reply_resp.status_code,
+                    origin=ErrorOrigin.BOARD,
+                    response=reply_resp,
+                )
 
         channel_name = await self._landed_channel_name(
             board_id=board_id,
@@ -3198,7 +3203,7 @@ class _VercelBoardProtocol(_BoardProtocol):
                 msg=envelope.message,
                 channel_name=channel_name,
                 text=settled_text,
-                labels=override_labels if override_labels is not None else labels,
+                labels=labels,
                 no_sync=no_sync,
                 token=token,
                 team=team,
@@ -3217,8 +3222,6 @@ class _VercelBoardProtocol(_BoardProtocol):
             channel=channel_name,
             mentions=resolved_mentions,
             reactions=reactions,
-            override_labels=override_labels,
-            override_version=override_version,
             response=reply_resp,
         )
 

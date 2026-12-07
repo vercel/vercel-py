@@ -439,18 +439,6 @@ async def test_hosted_protocol_write_loop_async(clean_board_env: None) -> None:
             },
         )
     )
-    get_msg_route = respx.get(
-        f"{HOSTED_API_URL}/v1/messageboard/boards/brd_1/messages/{ROOT_MSG_ID}"
-    ).mock(
-        return_value=httpx.Response(
-            200,
-            json={
-                "thread": {"id": THREAD_ID, "channelId": "chn_1"},
-                "message": _hosted_message_json(),
-                "channel": {"id": "chn_1", "name": "errors-www"},
-            },
-        )
-    )
     reply_route = respx.post(
         f"{HOSTED_API_URL}/v1/messageboard/boards/brd_1/threads/{THREAD_ID}/messages"
     ).mock(
@@ -458,18 +446,14 @@ async def test_hosted_protocol_write_loop_async(clean_board_env: None) -> None:
             200,
             json={
                 "thread": {"id": THREAD_ID, "channelId": "chn_1"},
+                "channel": {"id": "chn_1", "name": "errors-www"},
                 "message": _hosted_message_json(
-                    msg_id=REPLY_MSG_ID, sequence=2, text="rolled back"
+                    msg_id=REPLY_MSG_ID,
+                    sequence=2,
+                    text="rolled back",
+                    labels={"action": "rollback"},
                 ),
             },
-        )
-    )
-    reply_label_route = respx.post(
-        f"{HOSTED_API_URL}/v1/messageboard/boards/brd_1/threads/{THREAD_ID}/messages/2/labels"
-    ).mock(
-        return_value=httpx.Response(
-            200,
-            json={"meta": {"labels": {"action": "rollback"}, "version": 2}},
         )
     )
     edit_route = respx.patch(
@@ -560,17 +544,14 @@ async def test_hosted_protocol_write_loop_async(clean_board_env: None) -> None:
         assert replied.re == ROOT_MSG_ID
         assert replied.reply_to is None
         assert replied.labels["action"] == "rollback"
-        assert replied.version == 2
-        assert get_msg_route.calls.last.request.url.params["include"] == "channel"
+        assert reply_route.calls.last.request.url.params["include"] == "channel"
         reply_body = json.loads(reply_route.calls.last.request.content)
         assert UUIDV7_RE.fullmatch(reply_body["operationId"]) is not None
         assert reply_body["text"] == "rolled back"
+        assert reply_body["labels"] == {"action": "rollback"}
         assert reply_body["after"] == 1
         assert reply_body["clientId"] == "reply-key-1"
         assert "replyTo" not in reply_body
-        reply_label_body = json.loads(reply_label_route.calls.last.request.content)
-        assert UUIDV7_RE.fullmatch(reply_label_body["operationId"]) is not None
-        assert reply_label_body["set"] == {"action": "rollback"}
 
         # 3. edit
         await handle.edit(ROOT_MSG_ID, "updated text", revision=1)
@@ -1165,27 +1146,13 @@ async def test_hosted_reply_include_channel_fallback_and_best_effort_landed_chan
         ]
     )
 
-    # 2. Reply: include=channel returns 400, fallback without include succeeds + resolves channel
-    msg_route = respx.get(
-        f"{HOSTED_API_URL}/v1/messageboard/boards/brd_1/messages/{ROOT_MSG_ID}"
-    ).mock(
-        side_effect=[
-            httpx.Response(
-                400, json={"error": {"code": "bad_request", "message": "unknown include"}}
-            ),
-            httpx.Response(
-                200,
-                json={
-                    "thread": {"id": THREAD_ID, "channelId": "chn_2"},
-                    "message": _hosted_message_json(),
-                },
-            ),
-        ]
-    )
-    respx.get(f"{HOSTED_API_URL}/v1/messageboard/boards/brd_1/channels/chn_2").mock(
+    # 2. Reply: POST omits inline channel, falls back to channel lookup by ID (no pre-flight GET)
+    channel_route = respx.get(f"{HOSTED_API_URL}/v1/messageboard/boards/brd_1/channels/chn_2").mock(
         return_value=httpx.Response(200, json={"channel": {"id": "chn_2", "name": "ops"}})
     )
-    respx.post(f"{HOSTED_API_URL}/v1/messageboard/boards/brd_1/threads/{THREAD_ID}/messages").mock(
+    reply_route = respx.post(
+        f"{HOSTED_API_URL}/v1/messageboard/boards/brd_1/threads/{THREAD_ID}/messages"
+    ).mock(
         return_value=httpx.Response(
             200,
             json={
@@ -1209,9 +1176,8 @@ async def test_hosted_reply_include_channel_fallback_and_best_effort_landed_chan
 
         replied = await board().reply(ROOT_MSG_ID, "ack")
         assert replied.channel == "ops"
-        assert len(msg_route.calls) == 2
-        assert msg_route.calls[0].request.url.params.get("include") == "channel"
-        assert "include" not in msg_route.calls[1].request.url.params
+        assert reply_route.calls.last.request.url.params.get("include") == "channel"
+        assert len(channel_route.calls) == 1
 
 
 @respx.mock
@@ -1352,3 +1318,37 @@ async def test_malformed_200_raises_board_response_error_and_hosted_uses_epoch_m
             await board().post("errors-www", "overflow timestamp")
         assert overflow_exc.value.response is not None
         assert overflow_exc.value.status_code == 200
+
+
+@respx.mock
+async def test_hosted_reply_maps_thread_not_found_and_invalid_reply_to_message_not_found(
+    clean_board_env: None,
+) -> None:
+    respx.get(f"{HOSTED_API_URL}/v1/messageboard/boards").mock(
+        return_value=httpx.Response(200, json={"defaultBoardId": "brd_1", "boards": []})
+    )
+    reply_route = respx.post(
+        f"{HOSTED_API_URL}/v1/messageboard/boards/brd_1/threads/{THREAD_ID}/messages"
+    ).mock(
+        side_effect=[
+            httpx.Response(
+                404,
+                json={"error": {"code": "thread_not_found", "message": "thread not found"}},
+            ),
+            httpx.Response(
+                404,
+                json={"error": {"code": "invalid_reply", "message": "invalid reply"}},
+            ),
+        ]
+    )
+    opts = BoardServiceOptions(
+        team="team_abc",
+        credentials_factory=static_credentials_factory("tok"),
+    )
+    async with session(service_options=[opts]):
+        for _ in range(2):
+            with pytest.raises(BoardNotFoundError) as exc_info:
+                await board().reply(ROOT_MSG_ID, "ack")
+            assert exc_info.value.code == "message_not_found"
+
+    assert len(reply_route.calls) == 2

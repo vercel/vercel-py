@@ -33,6 +33,7 @@ from vercel.board import (
     sync as board_sync,
 )
 from vercel.errors import VercelError
+from vercel.oidc.utils import get_vercel_data_dir
 
 HOSTED_API_URL = "https://api.vercel.com"
 HTTP_BOARD_URL = "https://board.example.test/api/board"
@@ -91,6 +92,8 @@ def clean_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
         "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
     ):
         monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local_appdata"))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg_config"))
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg_data"))
     monkeypatch.chdir(tmp_path)
@@ -131,7 +134,9 @@ async def test_hosted_credential_precedence_order(
     oidc_jwt = _make_jwt({"owner_id": "team_oidc", "exp": int(time.time()) + 3600})
 
     # Write local vercel login auth file (lowest precedence)
-    cli_dir = clean_env / "xdg_data" / "com.vercel.cli"
+    data_dir = get_vercel_data_dir()
+    assert data_dir is not None
+    cli_dir = Path(data_dir)
     cli_dir.mkdir(parents=True)
     (cli_dir / "auth.json").write_text(json.dumps({"token": "cli-auth-tok"}), encoding="utf-8")
 
@@ -564,6 +569,91 @@ def test_429_retry_succeeds_and_exhausts_sync_without_suspending(
     assert len(exhaust_route.calls) - before_calls == 5
     assert len(sleeps) == 4
     assert exc_info.value.retry_after == timedelta(seconds=12)
+
+
+@respx.mock
+async def test_transient_5xx_retry_respects_repeatability(
+    clean_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sleeps: list[float] = []
+
+    async def fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(anyio, "sleep", fake_sleep)
+
+    # 1. GET retries 502/503/504
+    me_route = respx.get(f"{HTTP_BOARD_URL}/me").mock(
+        side_effect=[
+            httpx.Response(502, text="bad gateway"),
+            httpx.Response(503, text="service unavailable"),
+            httpx.Response(504, text="gateway timeout"),
+            httpx.Response(200, json=HTTP_ME_JSON),
+        ]
+    )
+    http_opts = BoardServiceOptions(
+        url=HTTP_BOARD_URL,
+        credentials_factory=static_credentials_factory("tok"),
+    )
+    async with session(service_options=[http_opts]):
+        me = await board().me()
+        assert me.handle == "alice"
+    assert len(me_route.calls) == 4
+    assert len(sleeps) == 3
+
+    # 2. HTTP POST (no operationId) does NOT retry 503
+    sleeps.clear()
+    http_post_route = respx.post(f"{HTTP_BOARD_URL}/messages").mock(
+        return_value=httpx.Response(503, json={"error": {"code": "unavailable"}})
+    )
+    async with session(service_options=[http_opts]):
+        with pytest.raises(BoardApiError) as exc_info:
+            await board().post("dev", "hello")
+        assert exc_info.value.status_code == 503
+    assert len(http_post_route.calls) == 1
+    assert sleeps == []
+
+    # 3. Hosted POST (carries operationId) DOES retry 503
+    respx.get(f"{HOSTED_API_URL}/v1/messageboard/boards").mock(
+        return_value=httpx.Response(200, json={"defaultBoardId": "brd_1", "boards": []})
+    )
+    hosted_post_route = respx.post(f"{HOSTED_API_URL}/v1/messageboard/boards/brd_1/threads").mock(
+        side_effect=[
+            httpx.Response(503, json={"error": {"code": "unavailable"}}),
+            httpx.Response(
+                200,
+                json={
+                    "thread": {
+                        "id": "thr_11111111-2222-3333-4444-555555555555",
+                        "channelId": "c_1",
+                    },
+                    "channel": {"id": "c_1", "name": "dev"},
+                    "message": {
+                        "id": "msg_11111111-2222-3333-4444-555555555555_1",
+                        "threadId": "thr_11111111-2222-3333-4444-555555555555",
+                        "sequence": 1,
+                        "text": "hello",
+                        "createdBy": {
+                            "id": "vercel:user:u_1",
+                            "kind": "person",
+                            "principal": {"type": "user", "id": "u_1"},
+                            "name": "Alice",
+                        },
+                        "createdAt": "2026-01-01T00:00:00Z",
+                    },
+                },
+            ),
+        ]
+    )
+    hosted_opts = BoardServiceOptions(
+        team="team_1",
+        credentials_factory=static_credentials_factory("tok"),
+    )
+    async with session(service_options=[hosted_opts]):
+        posted = await board().post("dev", "hello")
+        assert posted.channel == "dev"
+    assert len(hosted_post_route.calls) == 2
+    assert len(sleeps) == 1
 
 
 # --- Error mapping ---------------------------------------------------------
