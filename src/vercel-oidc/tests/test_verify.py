@@ -1058,44 +1058,52 @@ def test_waiter_survives_a_fetch_slower_than_the_old_wait_cap(
     assert FETCH_WAIT_TIMEOUT > 0.7
 
 
+@pytest.mark.parametrize("async_owner", [False, True], ids=["sync-owner", "async-owner"])
 @respx.mock
-def test_only_one_caller_fetches_across_both_modes(signing_key: rsa.RSAPrivateKey) -> None:
-    """The claim is atomic, so a sync and an async caller cannot both fetch."""
+def test_only_one_caller_fetches_across_both_modes(
+    signing_key: rsa.RSAPrivateKey, monkeypatch: pytest.MonkeyPatch, async_owner: bool
+) -> None:
+    """Either mode can own the fetch; the other must reuse its result."""
     import asyncio
     import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    import vercel.oidc.verify as verify_module
 
     clear_jwks_cache()
-    fetch_count = {"n": 0}
-    barrier = threading.Event()
+    token = sign(signing_key)
+    fetch_started = threading.Event()
+    waiter_observed = threading.Event()
+    claim_fetch = verify_module._claim_fetch
 
-    async def counting(request: httpx.Request) -> httpx.Response:
-        fetch_count["n"] += 1
-        await asyncio.sleep(0.2)
+    def observe_claim(url: str) -> bool:
+        claimed = claim_fetch(url)
+        if not claimed:
+            waiter_observed.set()
+        return claimed
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        # Both transports accept a plain response. Hold it until the other
+        # caller has actually missed the cache and tried to claim this fetch.
+        fetch_started.set()
+        assert waiter_observed.wait(5), "second caller did not join the in-flight fetch"
         return httpx.Response(200, json=jwks_for(signing_key))
 
-    respx.get(JWKS_URL).mock(side_effect=counting)
-    token = sign(signing_key)
-    results: list[object] = []
+    def verify(use_async: bool) -> dict[str, Any]:
+        if use_async:
+            return asyncio.run(verify_vercel_oidc_token_async(token, **EXPECTATIONS))
+        return verify_vercel_oidc_token(token, **EXPECTATIONS)
 
-    def sync_side() -> None:
-        barrier.wait(3.0)
-        try:
-            results.append(verify_vercel_oidc_token(token, **EXPECTATIONS))
-        except VercelOidcVerificationError as error:  # pragma: no cover - diagnostic
-            results.append(error)
+    monkeypatch.setattr(verify_module, "_claim_fetch", observe_claim)
+    route = respx.get(JWKS_URL).mock(side_effect=respond)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        owner = pool.submit(verify, async_owner)
+        assert fetch_started.wait(5), "first caller did not start the fetch"
+        waiter_claims = verify(not async_owner)
+        assert owner.result() == waiter_claims
 
-    async def drive() -> None:
-        thread = threading.Thread(target=sync_side)
-        thread.start()
-        barrier.set()
-        results.append(await verify_vercel_oidc_token_async(token, **EXPECTATIONS))
-        thread.join(10.0)
-
-    asyncio.run(drive())
-
-    assert len(results) == 2
-    assert all(isinstance(r, dict) for r in results), results
-    assert fetch_count["n"] == 1
+    assert waiter_claims["project_id"] == "prj_123"
+    assert route.call_count == 1
 
 
 @respx.mock
