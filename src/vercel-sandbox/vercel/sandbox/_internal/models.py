@@ -1022,6 +1022,11 @@ def validate_architecture(
 class SandboxManagedCredentials(_InputModel):
     """Configure Vercel-managed credential providers for a sandbox."""
 
+    ai_gateway: Literal[True] | None = Field(
+        default=None,
+        serialization_alias="aiGateway",
+        description="Authenticate AI Gateway requests for teams with this provider enabled.",
+    )
     npm: Literal[True] | None = Field(
         default=None,
         description=(

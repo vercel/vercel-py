@@ -2615,7 +2615,7 @@ async def test_async_get_or_create_returns_existing_or_created_sandbox(
             "name": "missing",
             "architecture": "arm64",
             "persistent": True,
-            "credentials": {"npm": True},
+            "credentials": {"npm": True, "aiGateway": True},
             "tags": {"purpose": "test"},
         }
         return httpx.Response(
@@ -2634,7 +2634,7 @@ async def test_async_get_or_create_returns_existing_or_created_sandbox(
             name="missing",
             architecture=sandbox.SandboxArchitecture.ARM64,
             persistent=True,
-            credentials=sandbox.SandboxManagedCredentials(npm=True),
+            credentials=sandbox.SandboxManagedCredentials(npm=True, ai_gateway=True),
             tags={"purpose": "test"},
         )
 
