@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.0 - 2026-12-07
+
+### Features
+
+- Request managed AI Gateway access during sandbox creation with `ai_gateway=True`. (#578)
+
 ## 1.3.0 - 2026-12-03
 
 ### Features
