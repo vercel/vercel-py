@@ -57,7 +57,6 @@ To request managed credentials, pass only the providers and repository actions y
 
 ```python
 credentials = sandbox.SandboxManagedCredentials(
-    ai_gateway=True,
     github=[sandbox.SandboxGitHubCredential(repositories=["acme/docs"], actions=["git:read"])],
 )
 async with session():
@@ -65,7 +64,7 @@ async with session():
         ...
 ```
 
-Providers can be used separately or combined with `npm=True`. AI Gateway requires team enablement; managed GitHub grants are experimental and require project access. Omit `act_as` to use the creator's connected GitHub account.
+Managed GitHub grants are experimental, require project access, and can be combined with `npm=True`. Omit `act_as` to use the creator's connected GitHub account.
 
 When proxy-injected Git read credentials are enabled, the server rejects a **create** requesting Git access with an `execution_time_limit` over one hour (HTTP 400). Exactly one hour is allowed. GitHub API-only grants do not trigger this check. Resuming or extending a session does not trigger it either, but the Git credential can expire. The SDK imposes no timeout cap.
 
