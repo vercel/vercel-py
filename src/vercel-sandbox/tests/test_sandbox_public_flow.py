@@ -519,6 +519,7 @@ async def test_public_create_sandbox_encodes_protocol_and_observed_state(
             "resources": {"vcpus": 2, "memory": 4096},
             "credentials": {
                 "npm": True,
+                "aiGateway": True,
                 "github": [
                     {"repositories": ["acme/web"], "actions": ["git:read"], "actAs": "@dev"}
                 ],
@@ -592,6 +593,7 @@ async def test_public_create_sandbox_encodes_protocol_and_observed_state(
             resources=SandboxResources(vcpus=2, memory=4096),
             credentials=sandbox.SandboxManagedCredentials(
                 npm=True,
+                ai_gateway=True,
                 github=[
                     sandbox.SandboxGitHubCredential(
                         repositories=["acme/web"], actions=["git:read"], act_as="@dev"

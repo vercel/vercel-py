@@ -98,9 +98,9 @@ Creation, forking, get-or-create, and updates accept [[src/vercel-sandbox/vercel
 
 ## Managed credentials
 
-Sandbox creation can request managed npm and repository-scoped GitHub credentials separately or together.
+Sandbox creation can request managed npm, AI Gateway, and repository-scoped GitHub credentials separately or together.
 
-[[src/vercel-sandbox/vercel/sandbox/_internal/models.py#SandboxManagedCredentials]] accepts `npm=True` and a list of [[src/vercel-sandbox/vercel/sandbox/_internal/models.py#SandboxGitHubCredential|GitHub grants]]. Each grant specifies repositories and actions, optionally choosing a GitHub account with `act_as`. The wire keys are `npm`, `github`, and `actAs`. The async and sync `create_sandbox` and `get_or_create_sandbox` APIs, including standalone clients, send it as the creation request's `credentials` object. Existing sandboxes returned by get-or-create are unchanged.
+[[src/vercel-sandbox/vercel/sandbox/_internal/models.py#SandboxManagedCredentials]] accepts `npm=True`, `ai_gateway=True`, and a list of [[src/vercel-sandbox/vercel/sandbox/_internal/models.py#SandboxGitHubCredential|GitHub grants]]. Each grant specifies repositories and actions, optionally choosing a GitHub account with `act_as`. The wire keys are `npm`, `aiGateway`, `github`, and `actAs`. The async and sync `create_sandbox` and `get_or_create_sandbox` APIs, including standalone clients, send it as the creation request's `credentials` object. Existing sandboxes returned by get-or-create are unchanged.
 
 Vercel injects team `NPM_RC` or `NPM_TOKEN` credentials into matching `GET` and `HEAD` requests, supporting private package installs while leaving publishing unauthenticated. [[src/vercel-sandbox/tests/test_sandbox_public_flow.py#test_public_create_sandbox_encodes_protocol_and_observed_state|Creation tests]] and [[src/vercel-sandbox/tests/test_public_models.py#test_managed_credentials_require_an_enabled_provider|model tests]] cover wire serialization and the enabled-only provider value.
 

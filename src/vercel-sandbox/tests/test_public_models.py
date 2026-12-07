@@ -92,6 +92,12 @@ def test_managed_credentials_require_an_enabled_provider() -> None:
         sandbox.SandboxManagedCredentials.model_validate({"npm": False})
 
 
+def test_managed_gateway_credentials() -> None:
+    assert sandbox.SandboxManagedCredentials(ai_gateway=True).to_api_dict() == {"aiGateway": True}
+    with pytest.raises(ValidationError):
+        sandbox.SandboxManagedCredentials.model_validate({"ai_gateway": False})
+
+
 def test_managed_github_grants() -> None:
     assert sandbox.sync.SandboxGitHubCredential is sandbox.SandboxGitHubCredential
     grants = sandbox.SandboxManagedCredentials(
