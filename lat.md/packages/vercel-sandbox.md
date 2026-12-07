@@ -104,6 +104,8 @@ Sandbox creation can opt into Vercel-managed npm credentials without exposing to
 
 Vercel injects team `NPM_RC` or `NPM_TOKEN` credentials into matching `GET` and `HEAD` requests, supporting private package installs while leaving publishing unauthenticated. [[src/vercel-sandbox/tests/test_sandbox_public_flow.py#test_public_create_sandbox_encodes_protocol_and_observed_state|Creation tests]] and [[src/vercel-sandbox/tests/test_public_models.py#test_managed_credentials_require_an_enabled_provider|model tests]] cover wire serialization and the enabled-only provider value.
 
+Teams with AI Gateway enabled can pass `ai_gateway=True` on [[src/vercel-sandbox/vercel/sandbox/_internal/models.py#SandboxManagedCredentials]], alone or alongside npm. The create request sends `aiGateway: true` and omits the key when unset.
+
 ## Architecture
 
 Sandbox creation can choose the CPU architecture the sandbox runs on.
