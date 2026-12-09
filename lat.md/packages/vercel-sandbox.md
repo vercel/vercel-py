@@ -202,6 +202,8 @@ Sandbox imports [[vercel-drives]] internals for this, so it bounds that dependen
 
 [[src/vercel-sandbox/tests/test_sandbox_public_flow.py#test_drive_operations_run_on_vercel_drives_with_sandbox_options|The delegation test]] runs every operation on both APIs and both standalone clients, and checks the request scope, handle types, and both error hierarchies. [[src/vercel-sandbox/tests/live/test_sandbox_live.py#test_drive_fork_and_fork_by_name_copy_committed_data_independently|The live fork test]] verifies both fork APIs against committed data, inherited metadata, lineage, and independent writes, and cleans up all allocated resources.
 
+[[src/vercel-sandbox/examples/sandbox_11_drive_pipeline.py#run_pipeline]] streams data to a Drive without compute, mounts it for a Sandbox processing job, then reads the result after the Sandbox stops. [[src/vercel-sandbox/tests/test_drive_pipeline_example.py]] exercises ordering, head-read retries and resource cleanup without network calls; [[src/vercel-sandbox/tests/live/test_examples.py#test_example]] runs the example only when its Drive filesystem opt-in and credentials are present. [[src/vercel-sandbox/tests/test_drive_example_runner.py#test_drive_pipeline_live_requires_explicit_opt_in]] verifies this gate without making network requests.
+
 ## Interactive PTY sessions
 
 PTY sessions run over a WebSocket and expose terminal I/O as the native byte stream of each mode.
