@@ -44,11 +44,12 @@ be unmounted before it can be deleted.
 
 ## Read and write files without a sandbox
 
-Each Drive handle has a filesystem API. Paths are absolute within the Drive.
-Writes are pending until `flush()`; `read_text` and `read_bytes` read the
-whole file, while `open_read` streams it. Individual writes are limited to
-3.5 MiB. The filesystem API requires the corresponding Drive feature flag and
-project permissions.
+Use a Drive filesystem scope to access files without a sandbox. On exit, the
+scope flushes the Drive if it attempted a mutation, even if the block raised.
+The flush is Drive-wide: it may include writes from other callers. A scope is
+not a transaction, and failed or interrupted work is not rolled back. A flush
+failure is raised; if the block also failed, its exception remains primary and
+the flush failure is chained. A read-only scope does not flush.
 
 ```python
 import asyncio
@@ -58,43 +59,73 @@ from vercel import drives
 
 async def main() -> None:
     drive, _ = await drives.get_or_create_drive(name="files")
-    await drive.fs.write_text("/hello.txt", "Hello from Python!\n")
-    revision = await drive.fs.flush()
-    print(revision.revision)
-
-    async with drive.fs.open_read("/hello.txt") as file:
-        async for chunk in file:
-            print(chunk)
+    async with drive.fs() as fs:
+        await fs.write_text("hello.txt", "Hello from Python!\n")
+        async with fs.batch(cwd="data") as batch:
+            batch.mkdir("reports")
+            batch.write_bytes("reports/today.bin", b"data")
+            batch.rename("reports/today.bin", "reports/archive.bin")
+        async with fs.open("upload.bin", "wb") as file:
+            await file.write(b"first chunk")
+            await file.write(b"second chunk")
+    print(fs.last_flush.revision if fs.last_flush else None)
 
 
 asyncio.run(main())
 ```
 
-The synchronous API has the same operations:
+Use `vercel.drives.sync` for the same interface without `await`:
 
 ```python
 from vercel.drives import sync as drives
 
 drive, _ = drives.get_or_create_drive(name="files")
-drive.fs.write_bytes("/data.bin", b"some bytes")
-drive.fs.flush()
-with drive.fs.open_read("/data.bin") as file:
-    data = file.read()
+with drive.fs() as fs:
+    fs.write_bytes("data.bin", b"some bytes")
+    with fs.open("upload.bin", "wb") as file:
+        file.write(b"a chunk")
 ```
 
+For manual control, use `fs = drive.fs()` without entering it, then call
+`fs.flush()` explicitly. `last_flush` records the last successful explicit or
+scope-exit flush; it is `None` if this handle hasn't flushed. Writable files
+must be closed and concurrent work joined before their enclosing filesystem
+scope exits. An unfinished write is aborted, and a clean scope exit with an
+open writer or an in-flight mutation raises an error.
+
+Paths may be absolute within the Drive or relative to its root or an explicit
+`cwd`. Parent traversal (`..`) is rejected by the Drive API. `open()` supports
+sequential `r`, `rb`, `w`, and `wb` modes. Writable handles send chunks to the
+direct write API as they are produced; the server buffers the complete body,
+and each write is limited to 3.5 MiB. If the file block raises, its unfinished
+request is aborted. A network failure can leave the write outcome uncertain;
+an early server rejection may surface as a transport error. The write endpoint
+sends success after reading the body and writing the file. An intermediary that
+sends a success response before reading the body cannot reliably be detected by
+the HTTP client.
+
+A batch stages synchronous calls, even in async code, and sends one ordered
+request on successful batch exit. It supports `write_bytes`, `write_text`,
+`mkdir`, `remove`, and `rename`. A batch is not atomic: earlier operations may
+have been applied on failure, and an enclosing filesystem scope will attempt to
+flush them. The limit is 50 operations, 3.5 MiB per file, and 16 MiB per
+encoded request. `DriveFsError` exposes partial progress when provided by the
+API. A batch on a manual filesystem handle does not flush automatically.
+
 Head reads can lag writes by about a minute, even after a flush; pages of a
-listing can come from different versions. For a stable view, pass a snapshot
-ID as `ref` to read operations. `stat` describes a symlink itself; file reads
-follow symlinks within the Drive. `listdir` follows all pages and returns stat
-records. `mkdir`, `remove`, `rename`, and `batch` change head; batches are
-ordered but not atomic. On failure, `DriveFsError` can report partial progress.
+listing can come from different versions. Pass a snapshot ID as `ref` to read
+operations for a stable view. `stat` describes a symlink itself; file reads
+follow symlinks within the Drive. `listdir` follows all pages and returns paths
+relative to the listed directory. `remove` does not accept `missing_ok`.
 
 `export()` streams a tar archive and returns its `snapshot_id` for incremental
 exports. Flush first to include pending changes. `import_archive()` accepts
 bytes or a readable byte stream, merges the tar into head, and flushes it.
 An import failure can leave partial changes. Pass an asynchronous reader to the
 async API and a blocking reader to the sync API; close input streams yourself.
-Exports create and prune snapshots and require additional permissions.
+Exports create and prune snapshots and require additional permissions. The
+filesystem API requires the corresponding Drive feature flag and project
+permissions.
 
 ## Fork a Drive
 

@@ -48,6 +48,7 @@ from vercel.drives._internal.options import (
     SyncDriveCredentialsFactory,
     SyncDriveServiceOptions as DriveServiceOptions,
 )
+from vercel.drives._internal.scope import DriveDirectoryEntry
 from vercel.drives._internal.service import DriveService, get_sync_drive_service
 from vercel.drives._internal.sync_runtime import (
     SyncDrive,
@@ -235,6 +236,7 @@ __all__ = [
     "DriveCredentials",
     "DriveCredentialsError",
     "DriveError",
+    "DriveDirectoryEntry",
     "DriveFsCapabilities",
     "DriveFsError",
     "DriveFsExport",

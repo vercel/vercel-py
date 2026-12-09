@@ -47,7 +47,6 @@ class Drive(DriveHandleBase):
 
     __slots__ = ()
 
-    @property
     def fs(self) -> DriveFilesystem:
         """Filesystem operations for this Drive."""
         return DriveFilesystem(self._service.filesystem(self.name))
