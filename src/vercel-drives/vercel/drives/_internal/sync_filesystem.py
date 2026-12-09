@@ -2,7 +2,7 @@
 
 from collections.abc import Mapping, Sequence
 from types import TracebackType
-from typing import Any, Self
+from typing import Any, Literal, Self, overload
 
 from vercel._internal.core.byte_stream import SyncByteSource, SyncByteStreamRuntime
 from vercel._internal.core.iter_coroutine import iter_coroutine
@@ -15,6 +15,14 @@ from vercel.drives._internal.filesystem import (
     RemotePath,
     StreamCore,
 )
+from vercel.drives._internal.scope import (
+    DriveDirectoryEntry,
+    ScopeState,
+    directory_entries,
+    resolve_path,
+)
+from vercel.drives._internal.sync_batch import SyncDriveBatch
+from vercel.drives._internal.sync_drive_file import SyncDriveReader, SyncDriveWriter, open_sync_file
 
 
 class SyncDriveReadStream:
@@ -60,117 +68,300 @@ class SyncDriveReadStream:
 
 
 class SyncDriveFilesystem:
-    """Perform filesystem operations on a Drive's head or a snapshot ref."""
+    """Drive filesystem operations; enter to flush attempted writes on exit."""
 
     def __init__(self, core: FilesystemCore) -> None:
         self._core = core
+        self._state = ScopeState(core)
+
+    @property
+    def last_flush(self) -> DriveFsFlushResult | None:
+        """The most recent flush result, or None if this handle has not flushed."""
+        return self._state.last_flush
+
+    def __enter__(self) -> Self:
+        self._state.enter()
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        unclosed = self._state.begin_close()
+        cleanup_error: BaseException | None = None
+        try:
+            try:
+                iter_coroutine(self._state.abort_writers())
+            except BaseException as error:
+                cleanup_error = error
+            if self._state.has_inflight and cleanup_error is None:
+                cleanup_error = RuntimeError(
+                    "Drive filesystem scope exited with operations still in progress"
+                )
+            try:
+                iter_coroutine(self._state.flush_pending())
+            except BaseException as error:
+                if cleanup_error is not None:
+                    error.__cause__ = cleanup_error
+                cleanup_error = error
+        finally:
+            self._state.end_close()
+        if exc is not None and cleanup_error is not None:
+            raise exc.with_traceback(traceback) from cleanup_error
+        if exc is None and unclosed:
+            unclosed_error = RuntimeError(
+                "Drive filesystem scope exited with an open writable file"
+            )
+            if cleanup_error is not None:
+                raise unclosed_error from cleanup_error
+            raise unclosed_error
+        if cleanup_error is not None:
+            raise cleanup_error
 
     def capabilities(self, *, ref: str | None = None) -> DriveFsCapabilities:
-        """Return the filesystem capabilities for a ref."""
+        self._state.check()
         return iter_coroutine(self._core.capabilities(ref=ref))
 
-    def stat(self, path: RemotePath, *, ref: str | None = None) -> DriveFsStat:
-        """Describe a path without following symlinks."""
-        return iter_coroutine(self._core.stat(path, ref=ref))
+    def stat(
+        self, path: RemotePath, *, cwd: RemotePath | None = None, ref: str | None = None
+    ) -> DriveFsStat:
+        """Describe the entry itself without following symlinks."""
+        self._state.check()
+        return iter_coroutine(self._core.stat(resolve_path(path, cwd), ref=ref))
 
     def listdir(
         self,
-        path: RemotePath = "/",
+        path: RemotePath = ".",
         *,
+        cwd: RemotePath | None = None,
         recursive: bool = False,
         page_size: int | None = None,
         ref: str | None = None,
-    ) -> list[DriveFsStat]:
-        """Return every entry, following all pagination cursors."""
-        return iter_coroutine(
-            self._core.listdir(path, recursive=recursive, page_size=page_size, ref=ref)
+    ) -> list[DriveDirectoryEntry]:
+        """Return entries relative to the listed directory."""
+        self._state.check()
+        directory = resolve_path(path, cwd)
+        entries = iter_coroutine(
+            self._core.listdir(directory, recursive=recursive, page_size=page_size, ref=ref)
         )
+        return directory_entries(directory, entries, self._core.response_error)
 
-    def read_bytes(self, path: RemotePath, *, ref: str | None = None) -> bytes:
-        """Read an entire file."""
-        return iter_coroutine(self._core.read_bytes(path, ref=ref))
+    def read_bytes(
+        self, path: RemotePath, *, cwd: RemotePath | None = None, ref: str | None = None
+    ) -> bytes:
+        self._state.check()
+        return iter_coroutine(self._core.read_bytes(resolve_path(path, cwd), ref=ref))
 
     def read_text(
         self,
         path: RemotePath,
         *,
+        cwd: RemotePath | None = None,
         encoding: str = "utf-8",
         errors: str = "strict",
         ref: str | None = None,
     ) -> str:
-        """Read and decode an entire file."""
-        return iter_coroutine(self._core.read_bytes(path, ref=ref)).decode(encoding, errors)
+        return self.read_bytes(path, cwd=cwd, ref=ref).decode(encoding, errors)
 
     def write_bytes(
         self,
         path: RemotePath,
         data: bytes,
         *,
+        cwd: RemotePath | None = None,
         mode: int | None = None,
         if_revision: str | None = None,
-    ) -> int:
-        """Replace a file and return the number of bytes written."""
-        iter_coroutine(self._core.write_bytes(path, data, mode=mode, if_revision=if_revision))
-        return len(data)
+    ) -> None:
+        target = resolve_path(path, cwd)
+        self._state.attempted()
+        try:
+            iter_coroutine(self._core.write_bytes(target, data, mode=mode, if_revision=if_revision))
+        finally:
+            self._state.completed()
 
     def write_text(
         self,
         path: RemotePath,
-        data: str,
+        text: str,
         *,
+        cwd: RemotePath | None = None,
         encoding: str = "utf-8",
         errors: str = "strict",
         mode: int | None = None,
         if_revision: str | None = None,
-    ) -> int:
-        """Encode and replace a file; return the number of characters written."""
-        if not isinstance(data, str):
-            raise TypeError("data must be str")
-        iter_coroutine(
-            self._core.write_bytes(
-                path, data.encode(encoding, errors), mode=mode, if_revision=if_revision
-            )
+    ) -> None:
+        if not isinstance(text, str):
+            raise TypeError("text must be str")
+        self.write_bytes(
+            path, text.encode(encoding, errors), cwd=cwd, mode=mode, if_revision=if_revision
         )
-        return len(data)
 
     def mkdir(
         self,
         path: RemotePath,
         *,
-        recursive: bool = False,
+        cwd: RemotePath | None = None,
+        recursive: bool = True,
         mode: int | None = None,
         if_revision: str | None = None,
     ) -> None:
-        """Create a directory, optionally creating parents."""
-        iter_coroutine(
-            self._core.mkdir(path, recursive=recursive, mode=mode, if_revision=if_revision)
-        )
+        target = resolve_path(path, cwd)
+        self._state.attempted()
+        try:
+            iter_coroutine(
+                self._core.mkdir(target, recursive=recursive, mode=mode, if_revision=if_revision)
+            )
+        finally:
+            self._state.completed()
 
     def remove(
-        self, path: RemotePath, *, recursive: bool = False, if_revision: str | None = None
+        self,
+        path: RemotePath,
+        *,
+        cwd: RemotePath | None = None,
+        recursive: bool = False,
+        if_revision: str | None = None,
     ) -> None:
-        """Remove a file or directory without following symlinks."""
-        iter_coroutine(self._core.remove(path, recursive=recursive, if_revision=if_revision))
+        target = resolve_path(path, cwd)
+        self._state.attempted()
+        try:
+            iter_coroutine(self._core.remove(target, recursive=recursive, if_revision=if_revision))
+        finally:
+            self._state.completed()
 
     def rename(
-        self, old_path: RemotePath, new_path: RemotePath, *, if_revision: str | None = None
-    ) -> None:
-        """Rename a Drive path."""
-        iter_coroutine(self._core.rename(old_path, new_path, if_revision=if_revision))
-
-    def batch(
         self,
-        ops: Sequence[Mapping[str, Any]],
+        source: RemotePath,
+        destination: RemotePath,
         *,
-        flush: bool = False,
+        cwd: RemotePath | None = None,
         if_revision: str | None = None,
-    ) -> DriveFsFlushResult | None:
-        """Apply up to 50 operations in order; a batch is not atomic."""
-        return iter_coroutine(self._core.batch(ops, flush=flush, if_revision=if_revision))
+    ) -> None:
+        source_path = resolve_path(source, cwd)
+        target = resolve_path(destination, cwd)
+        self._state.attempted()
+        try:
+            iter_coroutine(self._core.rename(source_path, target, if_revision=if_revision))
+        finally:
+            self._state.completed()
+
+    async def _submit_batch(self, ops: Sequence[Mapping[str, Any]]) -> None:
+        self._state.attempted()
+        try:
+            await self._core.batch(ops)
+        finally:
+            self._state.completed()
+
+    def batch(self, *, cwd: RemotePath | None = None) -> SyncDriveBatch:
+        """Stage ordered changes, submitted on successful batch exit."""
+        self._state.check()
+        return SyncDriveBatch(self._submit_batch, lambda path: resolve_path(path, cwd))
 
     def flush(self) -> DriveFsFlushResult:
-        """Commit pending changes and return the resulting revision."""
-        return iter_coroutine(self._core.flush())
+        """Flush all pending Drive writes, including writes by other callers."""
+        return iter_coroutine(self._state.flush())
+
+    @overload
+    def open(
+        self,
+        path: RemotePath,
+        mode: Literal["r"] = "r",
+        *,
+        cwd: RemotePath | None = None,
+        encoding: str | None = None,
+        errors: str | None = None,
+        newline: str | None = None,
+        size: int | None = None,
+        permissions: int | None = None,
+        ref: str | None = None,
+        if_revision: str | None = None,
+    ) -> SyncDriveReader[str]: ...
+
+    @overload
+    def open(
+        self,
+        path: RemotePath,
+        mode: Literal["rb"],
+        *,
+        cwd: RemotePath | None = None,
+        encoding: str | None = None,
+        errors: str | None = None,
+        newline: str | None = None,
+        size: int | None = None,
+        permissions: int | None = None,
+        ref: str | None = None,
+        if_revision: str | None = None,
+    ) -> SyncDriveReader[bytes]: ...
+
+    @overload
+    def open(
+        self,
+        path: RemotePath,
+        mode: Literal["w"],
+        *,
+        cwd: RemotePath | None = None,
+        encoding: str | None = None,
+        errors: str | None = None,
+        newline: str | None = None,
+        size: int | None = None,
+        permissions: int | None = None,
+        ref: str | None = None,
+        if_revision: str | None = None,
+    ) -> SyncDriveWriter[str]: ...
+
+    @overload
+    def open(
+        self,
+        path: RemotePath,
+        mode: Literal["wb"],
+        *,
+        cwd: RemotePath | None = None,
+        encoding: str | None = None,
+        errors: str | None = None,
+        newline: str | None = None,
+        size: int | None = None,
+        permissions: int | None = None,
+        ref: str | None = None,
+        if_revision: str | None = None,
+    ) -> SyncDriveWriter[bytes]: ...
+
+    def open(
+        self,
+        path: RemotePath,
+        mode: str = "r",
+        *,
+        cwd: RemotePath | None = None,
+        encoding: str | None = None,
+        errors: str | None = None,
+        newline: str | None = None,
+        size: int | None = None,
+        permissions: int | None = None,
+        ref: str | None = None,
+        if_revision: str | None = None,
+    ) -> SyncDriveReader[Any] | SyncDriveWriter[Any]:
+        """Open a sequential Drive file; writes stream to the direct write API."""
+        self._state.check()
+        if mode in ("r", "rb") and if_revision is not None:
+            raise ValueError("if_revision is only supported for writes")
+        if mode in ("w", "wb") and ref is not None:
+            raise ValueError("ref is only supported for reads")
+        return open_sync_file(
+            self._core.api,
+            resolve_path(path, cwd),
+            mode,
+            encoding=encoding,
+            errors=errors,
+            newline=newline,
+            size=size,
+            permissions=permissions,
+            ref=ref,
+            if_revision=if_revision,
+            on_write_attempt=self._state.attempted,
+            on_open=self._state.writer_opened,
+            on_close=self._state.writer_closed,
+        )
 
     def open_read(
         self,
@@ -180,23 +371,31 @@ class SyncDriveFilesystem:
         start: int | None = None,
         end: int | None = None,
     ) -> SyncDriveReadStream:
-        """Create a lazy byte stream; end is inclusive."""
-        return SyncDriveReadStream(self._core.open_read(path, ref=ref, start=start, end=end))
+        self._state.check()
+        return SyncDriveReadStream(
+            self._core.open_read(resolve_path(path), ref=ref, start=start, end=end)
+        )
 
     def export(
         self, *, path: RemotePath = "/", since: str | None = None
     ) -> DriveFsExport[SyncDriveReadStream]:
-        """Create a tar stream and return the ID of its new snapshot."""
-        stream, snapshot = iter_coroutine(self._core.export(path=path, since=since))
+        self._state.check()
+        stream, snapshot = iter_coroutine(self._core.export(path=resolve_path(path), since=since))
         return DriveFsExport(stream=SyncDriveReadStream(stream), snapshot_id=snapshot)
 
     def import_archive(
         self, content: SyncByteSource, *, path: RemotePath = "/", if_revision: str | None = None
     ) -> DriveFsFlushResult:
-        """Import a tar archive and flush it; failures may leave partial changes."""
         stream = (
             bytes(content)
             if isinstance(content, (bytes, bytearray, memoryview))
             else SyncByteStreamRuntime.reader(content)
         )
-        return iter_coroutine(self._core.import_archive(stream, path=path, if_revision=if_revision))
+        target = resolve_path(path)
+        self._state.attempted()
+        try:
+            return iter_coroutine(
+                self._core.import_archive(stream, path=target, if_revision=if_revision)
+            )
+        finally:
+            self._state.completed()

@@ -45,14 +45,14 @@ async def test_filesystem_reads_and_paginated_listing(api: DriveApi) -> None:
     read = respx.get(f"{FS_URL}/read").mock(return_value=httpx.Response(200, content=b"hi\xc3\xa9"))
     async with api.session():
         drive = await api.call("get_drive", name_or_id="cache")
-        fs = drive.fs
+        fs = drive.fs()
         cap = await api.call(fs.capabilities, ref="snap")
         info = await api.call(fs.stat, path=PurePosixPath("/link"), ref="snap")
         entries = await api.call(fs.listdir, path="/", recursive=True, page_size=1, ref="snap")
         text = await api.call(fs.read_text, path="/file", ref="snap")
     assert (cap.writable, cap.max_file_size) == (False, 123)
     assert (info.type, info.link_target) == ("symlink", "/file")
-    assert [item.path for item in entries] == ["/a", "/b"]
+    assert [item.path for item in entries] == ["a", "b"]
     assert text == "hié"
     assert dict(capabilities.calls.last.request.url.params) == {**SCOPE, "ref": "snap"}
     assert dict(stat.calls.last.request.url.params) == {**SCOPE, "path": "/link", "ref": "snap"}
@@ -83,21 +83,21 @@ async def test_filesystem_mutations_and_revision(api: DriveApi) -> None:
         return_value=httpx.Response(200, json={"revision": "rev1"})
     )
     async with api.session():
-        fs = (await api.call("get_drive", name_or_id="cache")).fs
-        n = await api.call(fs.write_text, path="/a", data="hé", mode=0o600, if_revision="prev")
+        fs = (await api.call("get_drive", name_or_id="cache")).fs()
+        n = await api.call(fs.write_text, path="/a", text="hé", mode=0o600, if_revision="prev")
         await api.call(fs.mkdir, path="/dir", recursive=True, mode=0o755)
-        result = await api.call(
-            fs.batch,
-            ops=[
-                {"op": "write", "path": "/dir/a", "data": b"abc"},
-                {"op": "rename", "old_path": "/dir/a", "new_path": "/b"},
-            ],
-            flush=True,
-        )
+        if api.sync:
+            with fs.batch() as b:
+                b.write_bytes("/dir/a", b"abc")
+                b.rename("/dir/a", "/b")
+        else:
+            async with fs.batch() as b:
+                b.write_bytes("/dir/a", b"abc")
+                b.rename("/dir/a", "/b")
         await api.call(fs.remove, path="/dir", recursive=True)
-        await api.call(fs.rename, old_path="/a", new_path="/c", if_revision="rev1")
+        await api.call(fs.rename, source="/a", destination="/c", if_revision="rev1")
         revision = await api.call(fs.flush)
-    assert n == 2 and write.calls.last.request.content == "hé".encode()
+    assert n is None and write.calls.last.request.content == "hé".encode()
     assert dict(write.calls.last.request.url.params) == {
         **SCOPE,
         "path": "/a",
@@ -113,9 +113,9 @@ async def test_filesystem_mutations_and_revision(api: DriveApi) -> None:
             {"op": "write", "path": "/dir/a", "content": "YWJj"},
             {"op": "rename", "from": "/dir/a", "to": "/b"},
         ],
-        "flush": True,
+        "flush": False,
     }
-    assert result.revision == "rev2" and revision.revision == "rev1"
+    assert revision.revision == "rev1"
     assert json.loads(remove.calls.last.request.content) == {"path": "/dir", "recursive": True}
     assert json.loads(rename.calls.last.request.content) == {
         "from": "/a",
@@ -136,7 +136,7 @@ async def test_streaming_read_export_import(api: DriveApi) -> None:
         return_value=httpx.Response(200, json={"revision": "rev"})
     )
     async with api.session():
-        fs = (await api.call("get_drive", name_or_id="cache")).fs
+        fs = (await api.call("get_drive", name_or_id="cache")).fs()
         stream = fs.open_read("/a", start=2, end=5)
         assert read.call_count == 0
         if api.sync:
@@ -185,9 +185,14 @@ async def test_partial_errors_and_malformed_responses(api: DriveApi) -> None:
     )
     respx.get(f"{FS_URL}/export").mock(return_value=httpx.Response(200, content=b"tar"))
     async with api.session():
-        fs = (await api.call("get_drive", name_or_id="cache")).fs
+        fs = (await api.call("get_drive", name_or_id="cache")).fs()
         with pytest.raises(DriveFsError) as error:
-            await api.call(fs.batch, ops=[{"op": "rm", "path": "/a"}])
+            if api.sync:
+                with fs.batch() as b:
+                    b.remove("/a")
+            else:
+                async with fs.batch() as b:
+                    b.remove("/a")
         assert (error.value.code, error.value.op_index, error.value.applied_ops) == ("ENOSPC", 1, 1)
         with pytest.raises(DriveResponseError):
             await api.call(fs.stat, path="/broken")
@@ -232,13 +237,12 @@ async def test_invalid_inputs_and_repeated_cursor(api: DriveApi) -> None:
     )
     write = respx.post(f"{FS_URL}/write").mock(return_value=httpx.Response(200, json={}))
     async with api.session():
-        fs = (await api.call("get_drive", name_or_id="cache")).fs
-        with pytest.raises(ValueError, match="absolute"):
-            await api.call(fs.write_bytes, path="relative", data=b"abc")
+        fs = (await api.call("get_drive", name_or_id="cache")).fs()
+        with pytest.raises(ValueError, match="components"):
+            await api.call(fs.write_bytes, path="../outside", data=b"abc")
         with pytest.raises(ValueError, match="mode"):
             await api.call(fs.write_bytes, path="/a", data=b"abc", mode=0o1000)
-        with pytest.raises(ValueError, match="between 1 and 50"):
-            await api.call(fs.batch, ops=[])
+
         with pytest.raises(ValueError, match="end"):
             fs.open_read("/a", start=4, end=2)
         with pytest.raises(DriveResponseError, match="cursor"):
