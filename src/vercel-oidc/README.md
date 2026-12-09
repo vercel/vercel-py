@@ -22,7 +22,8 @@ Token lookup prefers the `x-vercel-oidc-token` request header registered with
 lookup and surrounding whitespace is stripped. When a file path is configured,
 a missing or unreadable file raises its filesystem error; an empty file raises
 `VercelOidcTokenError`. These errors do not fall back to the environment token
-or local CLI refresh. An expired file token can still trigger local CLI refresh.
+or local CLI refresh. The mounted token is used until it expires; only then can
+it trigger refresh in a linked local project.
 The compatibility
 alias `vercel.oidc.set_headers()` updates the same header context. In local development,
 you can load a short-lived token dynamically:

@@ -15,7 +15,6 @@ def get_credentials(
     if token and project_id and team_id:
         return Credentials(token=token, project_id=project_id, team_id=team_id)
 
-    # Resolve OIDC token from request headers (set by the runtime) or env var.
     oidc: str | None = None
     try:
         oidc = get_vercel_oidc_token_from_context()

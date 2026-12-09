@@ -215,8 +215,9 @@ def get_vercel_oidc_token() -> str:
         token = token_from_file if token_from_file is not None else _get_ambient_oidc_token()
     except Exception as e:
         err = e
+    is_token_expired = _is_past_expiration if token_from_file is not None else is_expired
     try:
-        if not token or is_expired(get_token_payload(token)):
+        if not token or is_token_expired(get_token_payload(token)):
             # Only attempt refresh in environments that look like local dev with a .vercel folder
             try:
                 _ = find_project_info()
@@ -229,7 +230,7 @@ def get_vercel_oidc_token() -> str:
                     e,
                 ) from e
             refresh_token()
-            token = _get_ambient_oidc_token()
+            token = os.environ["VERCEL_OIDC_TOKEN"]
     except Exception as e:
         if err and isinstance(e, Exception) and getattr(err, "message", None):
             e.args = (f"{err}\n{e}",)
@@ -245,8 +246,9 @@ async def get_vercel_oidc_token_async() -> str:
         token = token_from_file if token_from_file is not None else _get_ambient_oidc_token()
     except Exception as e:
         err = e
+    is_token_expired = _is_past_expiration if token_from_file is not None else is_expired
     try:
-        if not token or is_expired(get_token_payload(token)):
+        if not token or is_token_expired(get_token_payload(token)):
             # Only attempt refresh in environments that look like local dev with a .vercel folder
             try:
                 _ = find_project_info()
@@ -258,7 +260,7 @@ async def get_vercel_oidc_token_async() -> str:
                     e,
                 ) from e
             await refresh_token_async()
-            token = _get_ambient_oidc_token()
+            token = os.environ["VERCEL_OIDC_TOKEN"]
     except Exception as e:
         if err and isinstance(e, Exception) and getattr(err, "message", None):
             e.args = (f"{err}\n{e}",)
