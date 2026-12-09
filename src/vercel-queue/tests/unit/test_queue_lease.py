@@ -20,8 +20,6 @@ from anyio import to_thread
 from anyio.lowlevel import current_token
 
 from vercel.headers import get_headers, set_headers
-from vercel.oidc import get_vercel_oidc_token_sync
-from vercel.oidc.token import _clear_cached_oidc_token
 from vercel.queue import (
     ALL_DEPLOYMENTS,
     CommunicationError,
@@ -36,6 +34,7 @@ from vercel.queue import (
     ThrottledError,
 )
 from vercel.queue._internal.client import _AsyncMessageLifecycle
+from vercel.queue._internal.http import AsyncQueueRuntime
 from vercel.queue._internal.lease import (
     _ensure_lease_renewal_thread,
     _handle_lease_extension_stop,
@@ -206,27 +205,32 @@ async def test_lease_extension_does_not_install_captured_headers_context() -> No
     assert get_headers() == {"x-vercel-oidc-token": "worker-token"}
 
 
-def test_lease_start_primes_oidc_cache_from_ambient_headers(
-    monkeypatch: pytest.MonkeyPatch,
+def test_lease_worker_authenticates_with_queue_cache_outside_request(
+    eqs: EmbeddedQueueDevServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    calls: list[object] = []
-    message = Message(payload=None, metadata=make_leased_metadata("emails"))
-    renewal = _sync_test_client().run_lease_renewal(message, lease_duration=30)
-
-    monkeypatch.setattr(
-        "vercel.queue._internal.lease._ensure_lease_renewal_thread",
-        lambda: None,
+    for name in ("VERCEL_QUEUE_TOKEN", "VERCEL_OIDC_TOKEN_FILE", "VERCEL_OIDC_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    message = _sync_leased_message(
+        eqs.get_sync_client(), visibility_deadline=datetime.now(UTC) - timedelta(seconds=1)
     )
-    monkeypatch.setattr("vercel.queue._internal.lease._send_lease_extension_start", calls.append)
-
-    _clear_cached_oidc_token()
+    client = eqs.get_sync_client(token=None)
     token = "header.eyJleHAiOjk5OTk5OTk5OTl9.signature"
-    set_headers({"x-vercel-oidc-token": token})
-    renewal.start()
-    set_headers(None)
+    worker_headers = []
+    resolve = AsyncQueueRuntime.token
 
-    assert len(calls) == 1
-    assert get_vercel_oidc_token_sync() == token
+    async def record_headers(runtime: AsyncQueueRuntime, explicit: str | None) -> str:
+        worker_headers.append(get_headers())
+        return await resolve(runtime, explicit)
+
+    monkeypatch.setattr(AsyncQueueRuntime, "token", record_headers)
+    set_headers({"x-vercel-oidc-token": token})
+    with client.run_lease_renewal(message, lease_duration=30):
+        set_headers(None)
+        _wait_for_sync_lease_deadline(eqs, "msg_1", "c", 30)
+
+    assert worker_headers == [None]
+    patches = [request for request in eqs.state.requests if request.method == "PATCH"]
+    assert [patch.headers["Authorization"] for patch in patches] == [f"Bearer {token}"]
 
 
 def test_lease_debug_logs_worker_start_extension_success_and_stop(

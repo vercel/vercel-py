@@ -26,14 +26,12 @@ def _token(*, lifetime: float = 3600, subject: str = "file") -> str:
 def token_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     monkeypatch.delenv("VERCEL_OIDC_TOKEN", raising=False)
     set_headers(None)
-    oidc._clear_cached_oidc_token()
     path = tmp_path / "token"
     monkeypatch.setenv("VERCEL_OIDC_TOKEN_FILE", str(path))
     monkeypatch.chdir(tmp_path)
     (tmp_path / ".vercel").mkdir()
     yield path
     set_headers(None)
-    oidc._clear_cached_oidc_token()
 
 
 @pytest.fixture(params=["context", "sync", "async"])
@@ -82,16 +80,35 @@ async def test_request_header_precedes_missing_file(
     read.assert_not_called()
 
 
-async def test_file_precedes_remembered_header_without_live_request(
-    token_file: Path, lookup: Callable[[], Awaitable[str]]
+async def test_live_header_is_never_replaced_by_another_requests_token(
+    token_file: Path, lookup: Callable[[], Awaitable[str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    header = _token(subject="request")
-    set_headers({"x-vercel-oidc-token": header})
-    assert await lookup() == header
-    set_headers(None)
-    current = _token()
-    token_file.write_text(current, encoding="utf-8")
+    fresher = _token(lifetime=7200, subject="first")
+    current = _token(subject="current")
+    env = _token(subject="env")
+    monkeypatch.setenv("VERCEL_OIDC_TOKEN", env)
+    token_file.write_text(_token(subject="file"), encoding="utf-8")
+
+    set_headers({"x-vercel-oidc-token": fresher})
+    assert await lookup() == fresher
+    set_headers({"X-Vercel-OIDC-Token": current})
     assert await lookup() == current
+    set_headers(None)
+    monkeypatch.delenv("VERCEL_OIDC_TOKEN_FILE")
+    assert await lookup() == env
+    monkeypatch.delenv("VERCEL_OIDC_TOKEN")
+    with pytest.raises(oidc.VercelOidcTokenError):
+        await lookup()
+
+
+def test_context_returns_current_header_without_expiry_validation(
+    token_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    expired = _token(lifetime=-10, subject="request")
+    token_file.write_text(_token(), encoding="utf-8")
+    monkeypatch.setenv("VERCEL_OIDC_TOKEN", _token(subject="environment"))
+    set_headers({"x-vercel-oidc-token": expired})
+    assert oidc.get_vercel_oidc_token_sync() == expired
 
 
 async def test_missing_file_never_falls_back_and_is_retried_next_call(
@@ -152,7 +169,7 @@ async def test_unconfigured_file_uses_environment_without_reading(
 
 
 @pytest.mark.parametrize("async_lookup", [False, True])
-async def test_expired_file_uses_cli_token_instead_of_remembered_header(
+async def test_expired_file_uses_cli_token(
     token_file: Path, monkeypatch: pytest.MonkeyPatch, async_lookup: bool
 ) -> None:
     project_dir = token_file.parent / ".vercel"
@@ -162,10 +179,6 @@ async def test_expired_file_uses_cli_token_instead_of_remembered_header(
     cli_token = _token(subject="cli")
     save_token(VercelTokenResponse(token=cli_token), "prj_test")
 
-    header = _token(subject="request")
-    set_headers({"x-vercel-oidc-token": header})
-    assert oidc.get_vercel_oidc_token_sync() == header
-    set_headers(None)
     token_file.write_text(_token(lifetime=-1), encoding="utf-8")
 
     actual = (

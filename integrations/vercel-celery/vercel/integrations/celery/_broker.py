@@ -9,8 +9,9 @@ import os
 import threading
 import time
 from collections.abc import Iterator, Mapping
+from contextvars import Context
 from dataclasses import dataclass
-from functools import wraps
+from functools import partial, wraps
 from urllib.parse import urlparse
 from weakref import WeakKeyDictionary
 
@@ -846,7 +847,7 @@ def _start_embedded_worker(app: Celery) -> None:
             without_mingle=True,
         )
         thread = threading.Thread(
-            target=worker.start,
+            target=partial(Context().run, worker.start),
             name="vercel-celery-embedded-worker",
             daemon=True,
         )

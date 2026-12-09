@@ -38,6 +38,7 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Coroutine, Iterator, MutableMapping
+from contextvars import Context
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from types import TracebackType
@@ -49,11 +50,10 @@ from anyio.abc import ObjectReceiveStream, ObjectSendStream, TaskGroup
 from anyio.lowlevel import EventLoopToken, current_token
 from anyio.streams.memory import MemoryObjectSendStream
 
-from vercel.oidc import get_vercel_oidc_token_sync
-
 from .asynctools import iter_coroutine
 from .errors import MessageNotFoundError, QueueError, ThrottledError
 from .log import debug_log
+from .oidc import remember_request_token
 from .retry import retry_async_follow_up, retry_sync_follow_up
 from .streams import (
     AsyncStreamPayload,
@@ -280,7 +280,7 @@ class LeaseRenewal:
         if self._message.metadata.receipt_handle is None:
             return None
         self._entered = True
-        _prime_oidc_token_cache()
+        remember_request_token()
         _ensure_lease_renewal_thread()
         self._token = _LeaseRenewalToken(object())
         return _LeaseExtensionRequest(
@@ -421,17 +421,6 @@ class LeaseRenewal:
             lambda message, duration: iter_coroutine(
                 self._client._extend_lease(message, duration)  # noqa: SLF001
             ),
-        )
-
-
-def _prime_oidc_token_cache() -> None:
-    try:
-        get_vercel_oidc_token_sync()
-    except Exception as exc:  # noqa: BLE001
-        debug_log(
-            "lease.oidc_cache_prime_failed",
-            exception_class=exc.__class__.__name__,
-            exception_message=str(exc),
         )
 
 
@@ -620,7 +609,8 @@ def _ensure_lease_renewal_thread() -> None:
             _lease_worker_ready.clear()
             _lease_worker_state.startup_error = None
             thread = threading.Thread(
-                target=_lease_renewal_worker_thread,
+                target=Context().run,
+                args=(_lease_renewal_worker_thread,),
                 name="vercel-queue-lease-renewal",
                 daemon=True,
             )

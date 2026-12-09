@@ -81,7 +81,6 @@ def test_broker_refreshes_mounted_token_without_recreation(
     monkeypatch.delenv("VERCEL_QUEUE_TOKEN", raising=False)
     monkeypatch.delenv("VERCEL_OIDC_TOKEN", raising=False)
     set_headers(None)
-    oidc._clear_cached_oidc_token()
     path = tmp_path / "token"
     now = time.time()
     monkeypatch.setenv("VERCEL_OIDC_TOKEN_FILE", str(path))
@@ -125,7 +124,6 @@ def test_broker_refreshes_mounted_token_without_recreation(
         assert requests[-1].headers["Authorization"] == f"Bearer {third}"
     finally:
         broker.close()
-        oidc._clear_cached_oidc_token()
 
 
 def _wait_for(predicate: Callable[[], bool]) -> None:

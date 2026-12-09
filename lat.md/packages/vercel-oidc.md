@@ -2,15 +2,15 @@
 
 Resolves the Vercel OIDC token for outbound calls, combines it into credentials, and verifies inbound OIDC tokens.
 
-Lives in [[src/vercel-oidc]] and is exposed as [[src/vercel-oidc/vercel/oidc/__init__.py|vercel.oidc]], with async twins in [[src/vercel-oidc/vercel/oidc/aio.py|vercel.oidc.aio]]. The resolution order shared by every service is summarized in [[runtime#OIDC credentials]].
+Lives in [[src/vercel-oidc]] and is exposed as [[src/vercel-oidc/vercel/oidc/__init__.py|vercel.oidc]], with async twins in [[src/vercel-oidc/vercel/oidc/aio.py|vercel.oidc.aio]]. The default resolution order is summarized in [[runtime#OIDC credentials]].
 
 ## Token resolution
 
 Lookup honors request headers first and re-reads the configured token file without caching it. CLI refresh is available only in a linked local project.
 
-[[src/vercel-oidc/vercel/oidc/token.py#get_vercel_oidc_token_from_context]] checks the request header, then the file named by `VERCEL_OIDC_TOKEN_FILE`, then the cached request token or `VERCEL_OIDC_TOKEN`. An unreadable or empty configured file does not fall back to the environment token.
+[[src/vercel-oidc/vercel/oidc/token.py#get_vercel_oidc_token_from_context]] checks the request header, then the file named by `VERCEL_OIDC_TOKEN_FILE`, then `VERCEL_OIDC_TOKEN`. This getter returns the selected token without checking its expiry or retaining request headers after the request. An unreadable or empty configured file does not fall back to the environment token.
 
-[[src/vercel-oidc/vercel/oidc/token.py#get_vercel_oidc_token]] goes further when the ambient token is missing or expired. If a `.vercel` project link exists, it exchanges the CLI's login token for a fresh OIDC token, caches it on disk per project, and exports it as `VERCEL_OIDC_TOKEN`. Without a project link it fails with an actionable error instead of guessing.
+[[src/vercel-oidc/vercel/oidc/token.py#get_vercel_oidc_token]] goes further when the selected token is missing or expired. A mounted token is usable until its actual expiry; headers and environment tokens have a 15-minute refresh buffer. If a `.vercel` project link exists, it exchanges the CLI's login token for a fresh OIDC token, caches it on disk per project, and exports it as `VERCEL_OIDC_TOKEN`. Without a project link it fails with an actionable error instead of guessing.
 
 ## Credentials
 

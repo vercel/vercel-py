@@ -6,7 +6,7 @@ import os
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from celery import Celery
@@ -15,8 +15,11 @@ from kombu import Queue
 
 import vercel.integrations.celery as public_vqs_celery
 import vercel.integrations.celery._broker as vqs_celery
+from vercel.headers import HeadersContext
 from vercel.queue import ALL_DEPLOYMENTS, sanitize_name
+from vercel.queue._internal.constants import CLOUD_EVENT_HEADER_VQS_VISIBILITY_DEADLINE
 from vercel.queue._internal.embedded import ManualEmbeddedQueueClock
+from vercel.queue._internal.oidc import reset_oidc_cache_for_tests
 from vercel.queue.devserver import EmbeddedQueueDevServer, embedded_queue_dev_server
 from vercel.queue.sync import QueueClient as SyncQueueClient
 from vercel.queue.testing import (
@@ -260,8 +263,9 @@ def test_auto_worker_uses_push_on_vercel(
         _clear_celery_broker_state()
 
 
+@pytest.mark.parametrize("use_oidc", [False, True])
 def test_embedded_worker_settles_push_delivery_inline(
-    eqs: EmbeddedQueueDevServer,
+    eqs: EmbeddedQueueDevServer, monkeypatch: pytest.MonkeyPatch, *, use_oidc: bool
 ) -> None:
     queue_name = "embedded-push-emails"
     _clear_celery_broker_state()
@@ -273,8 +277,25 @@ def test_embedded_worker_settles_push_delivery_inline(
         queue_name=queue_name,
     )
 
+    oidc_token = "header.eyJleHAiOjk5OTk5OTk5OTl9.signature" if use_oidc else None
+    if oidc_token is not None:
+        for name in ("VERCEL_QUEUE_TOKEN", "VERCEL_OIDC_TOKEN_FILE", "VERCEL_OIDC_TOKEN"):
+            monkeypatch.delenv(name, raising=False)
+        app.conf.broker_transport_options["token"] = None
+        app.conf.task_acks_late = True
+        reset_oidc_cache_for_tests()
+
     @app.task(name="embedded-push-worker.add")
     def add(left: int, right: int) -> int:
+        if oidc_token is not None:
+            deadline = time.monotonic() + 5
+            while not any(
+                req.method == "PATCH" and req.headers["Authorization"] == f"Bearer {oidc_token}"
+                for req in eqs.state.requests
+            ):
+                if time.monotonic() >= deadline:
+                    raise AssertionError("Celery's lease worker did not authenticate with OIDC")
+                time.sleep(0.01)
         return left + right
 
     app.finalize(auto=True)
@@ -287,14 +308,17 @@ def test_embedded_worker_settles_push_delivery_inline(
         embedded = vqs_celery._embedded_workers.get(app)
         assert embedded is not None
 
-        result = add.apply_async((2, 40), queue=queue_name)
+        headers = {"x-vercel-oidc-token": oidc_token} if oidc_token is not None else None
+        with HeadersContext(headers).use():
+            result = add.apply_async((2, 40), queue=queue_name)
+        reset_oidc_cache_for_tests()
         worker_app = WorkerApp(
             app=app,
             add=add,
             worker=embedded.worker,
             push_channels=tuple(vqs_celery._push_channels),
         )
-        _deliver_push(eqs, worker_app, queue=queue_name)
+        _deliver_push(eqs, worker_app, queue=queue_name, oidc_token=oidc_token)
 
         # Settlement must complete inside the push delivery itself: no
         # perform_pending_operations pumping happens after this point.
@@ -305,6 +329,7 @@ def test_embedded_worker_settles_push_delivery_inline(
         if embedded is not None:
             embedded.worker.stop()
             embedded.thread.join(timeout=10)
+        reset_oidc_cache_for_tests()
         eqs.reset()
         _clear_celery_broker_state()
 
@@ -370,12 +395,16 @@ def _deliver_push(
     worker_app: WorkerApp,
     *,
     queue: str = "emails",
+    oidc_token: str | None = None,
 ) -> None:
     delivery = next(
         vqs_server.iter_push_deliveries(_vqs_topic(worker_app, queue), "celery", lease_seconds=30),
         None,
     )
     assert delivery is not None
+    if oidc_token is not None:
+        delivery.headers["x-vercel-oidc-token"] = oidc_token
+        delivery.headers[CLOUD_EVENT_HEADER_VQS_VISIBILITY_DEADLINE] = datetime.now(UTC).isoformat()
     client = SyncQueueClient(
         token="token",
         region="iad1",
