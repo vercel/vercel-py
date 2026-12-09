@@ -30,7 +30,6 @@ def sandbox_error(status: int) -> sandbox.SandboxApiError:
 
 @pytest.fixture
 def example(monkeypatch: pytest.MonkeyPatch, mock_env_clear: None):
-    monkeypatch.setattr("dotenv.load_dotenv", lambda: None)
     spec = importlib.util.spec_from_file_location("drive_pipeline_example", EXAMPLE)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -499,3 +498,44 @@ async def test_poll_timeout_bounds_a_hung_read_and_cleans_up(
     with pytest.raises(TimeoutError, match="Timed out waiting"):
         await example.run_pipeline()
     harness.drive.delete.assert_awaited_once()
+
+
+def test_example_import_does_not_require_python_dotenv(monkeypatch: pytest.MonkeyPatch) -> None:
+    import builtins
+
+    original_import = builtins.__import__
+
+    def without_dotenv(name: str, *args: Any, **kwargs: Any) -> Any:
+        if name == "dotenv":
+            raise ModuleNotFoundError("No module named 'dotenv'", name="dotenv")
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", without_dotenv)
+    spec = importlib.util.spec_from_file_location("drive_pipeline_no_dotenv", EXAMPLE)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert callable(module.run_pipeline)
+
+
+@pytest.mark.asyncio
+async def test_main_works_without_optional_python_dotenv(example, monkeypatch: pytest.MonkeyPatch):
+    import builtins
+
+    original_import = builtins.__import__
+
+    def without_dotenv(name: str, *args: Any, **kwargs: Any) -> Any:
+        if name == "dotenv":
+            raise ModuleNotFoundError("No module named 'dotenv'", name="dotenv")
+        return original_import(name, *args, **kwargs)
+
+    @asynccontextmanager
+    async def fake_session():
+        yield
+
+    run = AsyncMock()
+    monkeypatch.setattr(builtins, "__import__", without_dotenv)
+    monkeypatch.setattr(example, "session", fake_session)
+    monkeypatch.setattr(example, "run_pipeline", run)
+    await example.main()
+    run.assert_awaited_once()
