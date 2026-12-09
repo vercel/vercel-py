@@ -1067,7 +1067,7 @@ class SandboxManagedCredentials(_InputModel):
         ),
     )
     github: list[SandboxGitHubCredential] | None = Field(
-        default=None, description="Experimental managed GitHub grants for enabled projects."
+        default=None, description="Experimental managed GitHub grants."
     )
 
 
