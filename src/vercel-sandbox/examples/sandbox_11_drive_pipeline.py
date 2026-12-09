@@ -10,12 +10,8 @@ import asyncio
 from datetime import timedelta
 from uuid import uuid4
 
-from dotenv import load_dotenv
-
 from vercel import drives, sandbox
 from vercel.api import session
-
-load_dotenv()
 
 INPUT_HEADER = "sku,quantity,unit_price_cents\n"
 INPUT_ROWS = "notebook,3,500\npen,4,125\n"
@@ -43,6 +39,13 @@ CLEANUP_TIMEOUT_SECONDS = 10
 
 
 async def main() -> None:
+    try:
+        from dotenv import load_dotenv
+    except ModuleNotFoundError as error:
+        if error.name != "dotenv":
+            raise
+    else:
+        load_dotenv()
     async with session():
         await run_pipeline()
 
