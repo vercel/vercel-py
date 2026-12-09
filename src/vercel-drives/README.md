@@ -42,6 +42,60 @@ Pass `CURRENT_REGION` to use the current Vercel Function's region.
 A missing Drive raises `DriveApiError` with `status_code == 404`. A Drive must
 be unmounted before it can be deleted.
 
+## Read and write files without a sandbox
+
+Each Drive handle has a filesystem API. Paths are absolute within the Drive.
+Writes are pending until `flush()`; `read_text` and `read_bytes` read the
+whole file, while `open_read` streams it. Individual writes are limited to
+3.5 MiB. The filesystem API requires the corresponding Drive feature flag and
+project permissions.
+
+```python
+import asyncio
+
+from vercel import drives
+
+
+async def main() -> None:
+    drive, _ = await drives.get_or_create_drive(name="files")
+    await drive.fs.write_text("/hello.txt", "Hello from Python!\n")
+    revision = await drive.fs.flush()
+    print(revision.revision)
+
+    async with drive.fs.open_read("/hello.txt") as file:
+        async for chunk in file:
+            print(chunk)
+
+
+asyncio.run(main())
+```
+
+The synchronous API has the same operations:
+
+```python
+from vercel.drives import sync as drives
+
+drive, _ = drives.get_or_create_drive(name="files")
+drive.fs.write_bytes("/data.bin", b"some bytes")
+drive.fs.flush()
+with drive.fs.open_read("/data.bin") as file:
+    data = file.read()
+```
+
+Head reads can lag writes by about a minute, even after a flush; pages of a
+listing can come from different versions. For a stable view, pass a snapshot
+ID as `ref` to read operations. `stat` describes a symlink itself; file reads
+follow symlinks within the Drive. `listdir` follows all pages and returns stat
+records. `mkdir`, `remove`, `rename`, and `batch` change head; batches are
+ordered but not atomic. On failure, `DriveFsError` can report partial progress.
+
+`export()` streams a tar archive and returns its `snapshot_id` for incremental
+exports. Flush first to include pending changes. `import_archive()` accepts
+bytes or a readable byte stream, merges the tar into head, and flushes it.
+An import failure can leave partial changes. Pass an asynchronous reader to the
+async API and a blocking reader to the sync API; close input streams yourself.
+Exports create and prune snapshots and require additional permissions.
+
 ## Fork a Drive
 
 A fork copies a Drive's committed data into an independent Drive, inheriting

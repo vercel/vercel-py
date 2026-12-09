@@ -19,6 +19,7 @@ from vercel.drives._internal.models import (
     QueryDrivesParams,
 )
 from vercel.drives._internal.service import DriveService
+from vercel.drives._internal.sync_filesystem import SyncDriveFilesystem
 
 
 class SyncDriveSnapshot(DriveSnapshotHandleBase):
@@ -50,6 +51,11 @@ class SyncDrive(DriveHandleBase):
     """Operate synchronously on a project-local persistent Drive."""
 
     __slots__ = ()
+
+    @property
+    def fs(self) -> SyncDriveFilesystem:
+        """Filesystem operations for this Drive."""
+        return SyncDriveFilesystem(self._service.filesystem(self.name))
 
     def fork(self, *, name: str) -> "SyncDrive":
         """Fork this Drive's committed data, inheriting its region and maximum size.
