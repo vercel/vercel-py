@@ -16,6 +16,7 @@ _EXAMPLES_DIR = Path(__file__).resolve().parents[2] / "examples"
 _EXAMPLE_ARGUMENTS = {
     "sandbox_04_dev_server.py": ("--destroy",),
 }
+_DRIVE_FILESYSTEM_EXAMPLES = {"sandbox_11_drive_pipeline.py"}
 
 
 def _discover_examples(directory: Path) -> list[Path]:
@@ -58,6 +59,8 @@ _EXAMPLE_FILES = _discover_examples(_EXAMPLES_DIR)
 @pytest.mark.parametrize("script_path", _EXAMPLE_FILES, ids=lambda path: path.name)
 def test_example(script_path: Path) -> None:
     """Run one standalone Sandbox example and verify it succeeds."""
+    if script_path.name in _DRIVE_FILESYSTEM_EXAMPLES and os.getenv("VERCEL_DRIVE_FS_LIVE") != "1":
+        pytest.skip("Set VERCEL_DRIVE_FS_LIVE=1 for a project with Drive filesystem access")
     _run_example(script_path)
 
 
