@@ -20,6 +20,7 @@ from .constants import (
     VQS_HEADER_VISIBILITY_TIMEOUT_SECONDS,
 )
 from .errors import DeploymentResolutionError, TokenResolutionError
+from .oidc import get_cached_background_token, remember_request_token
 
 DeploymentID: TypeAlias = str
 BaseUrl: TypeAlias = str | Callable[[str], str]
@@ -114,12 +115,23 @@ def resolve_deployment(deployment: DeploymentOption = CURRENT_DEPLOYMENT) -> str
     )
 
 
+def _queue_token_override(token: str | None) -> str | None:
+    explicit = token or os.environ.get("VERCEL_QUEUE_TOKEN")
+    if explicit:
+        return explicit
+    if (
+        remember_request_token()
+        or os.getenv("VERCEL_OIDC_TOKEN_FILE")
+        or os.getenv("VERCEL_OIDC_TOKEN")
+    ):
+        return None
+    return get_cached_background_token()
+
+
 def resolve_token(token: str | None = None) -> str:
-    if token:
-        return token
-    env_token = os.environ.get("VERCEL_QUEUE_TOKEN")
-    if env_token:
-        return env_token
+    override = _queue_token_override(token)
+    if override:
+        return override
     try:
         resolved = get_vercel_oidc_token()
     except Exception as exc:
@@ -133,11 +145,9 @@ def resolve_token(token: str | None = None) -> str:
 
 
 async def resolve_token_async(token: str | None = None) -> str:
-    if token:
-        return token
-    env_token = os.environ.get("VERCEL_QUEUE_TOKEN")
-    if env_token:
-        return env_token
+    override = _queue_token_override(token)
+    if override:
+        return override
     try:
         resolved = await get_vercel_oidc_token_async()
     except Exception as exc:

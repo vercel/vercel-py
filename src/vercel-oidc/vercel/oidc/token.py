@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-import threading
 import time
 from collections.abc import Mapping
 from pathlib import Path
@@ -23,9 +22,6 @@ from .utils import (
 )
 
 BASE_URL = "https://api.vercel.com/v1"
-_cached_oidc_token_lock = threading.Lock()
-_cached_oidc_token: str | None = None
-_cached_oidc_payload: dict[str, Any] | None = None
 
 
 class VercelOidcTokenError(Exception):
@@ -37,30 +33,17 @@ class VercelOidcTokenError(Exception):
 
 
 def get_vercel_oidc_token_from_context() -> str:
-    token = _get_file_oidc_token()
-    return token if token is not None else _get_ambient_oidc_token()
-
-
-def _get_ambient_oidc_token() -> str:
-    # Prefer request header registered in the OIDC context,
-    # fall back to environment variable like the TypeScript SDK.
-    token_from_header = _token_from_headers(get_headers())
-    if token_from_header:
-        token = _select_header_or_cached_token(token_from_header)
-        if token is not None:
-            return token
-    else:
-        token_from_cache = _get_cached_unexpired_token()
-        if token_from_cache is not None:
-            return token_from_cache
-
-    token_from_env = os.getenv("VERCEL_OIDC_TOKEN")
-    if not token_from_env:
+    token = _get_header_oidc_token() or _read_file_oidc_token() or os.getenv("VERCEL_OIDC_TOKEN")
+    if not token:
         raise VercelOidcTokenError(
             "The 'x-vercel-oidc-token' header is missing from the request. "
             "Do you have the OIDC option enabled in the Vercel project settings?"
         )
-    return token_from_env
+    return token
+
+
+def _get_header_oidc_token() -> str | None:
+    return _token_from_headers(get_headers()) or None
 
 
 def _read_file_oidc_token() -> str | None:
@@ -71,14 +54,6 @@ def _read_file_oidc_token() -> str | None:
     if not token:
         raise VercelOidcTokenError(f"The Vercel OIDC token file is empty: {path}")
     return token
-
-
-def _get_file_oidc_token() -> str | None:
-    # A live request header takes precedence. File errors must propagate before
-    # the environment/CLI fallback, matching the TypeScript SDK.
-    if _token_from_headers(get_headers()):
-        return None
-    return _read_file_oidc_token()
 
 
 def _token_from_headers(headers: object) -> str | None:
@@ -100,65 +75,11 @@ def _token_from_headers(headers: object) -> str | None:
     return lower_headers.get("x-vercel-oidc-token")
 
 
-def _select_header_or_cached_token(token: str) -> str | None:
-    try:
-        payload = get_token_payload(token)
-    except Exception:
-        return token
-    if _is_past_expiration(payload):
-        return _get_cached_unexpired_token()
-
-    with _cached_oidc_token_lock:
-        global _cached_oidc_payload, _cached_oidc_token
-        if _cached_oidc_token is None or _cached_oidc_payload is None:
-            _cached_oidc_token = token
-            _cached_oidc_payload = payload
-            return token
-        if _is_past_expiration(_cached_oidc_payload):
-            _cached_oidc_token = token
-            _cached_oidc_payload = payload
-            return token
-        if _expires_after(payload, _cached_oidc_payload):
-            _cached_oidc_token = token
-            _cached_oidc_payload = payload
-            return token
-        return _cached_oidc_token
-
-
-def _get_cached_unexpired_token() -> str | None:
-    with _cached_oidc_token_lock:
-        global _cached_oidc_payload, _cached_oidc_token
-        if _cached_oidc_token is None or _cached_oidc_payload is None:
-            return None
-        if _is_past_expiration(_cached_oidc_payload):
-            _cached_oidc_token = None
-            _cached_oidc_payload = None
-            return None
-        return _cached_oidc_token
-
-
 def _is_past_expiration(payload: dict[str, Any]) -> bool:
     exp = payload.get("exp")
     if not isinstance(exp, (int, float)):
         return True
     return exp <= time.time()
-
-
-def _expires_after(left: dict[str, Any], right: dict[str, Any]) -> bool:
-    left_exp = left.get("exp")
-    right_exp = right.get("exp")
-    if not isinstance(left_exp, (int, float)):
-        return False
-    if not isinstance(right_exp, (int, float)):
-        return True
-    return left_exp > right_exp
-
-
-def _clear_cached_oidc_token() -> None:
-    with _cached_oidc_token_lock:
-        global _cached_oidc_payload, _cached_oidc_token
-        _cached_oidc_token = None
-        _cached_oidc_payload = None
 
 
 # for TS parity
@@ -208,64 +129,43 @@ async def refresh_token_async() -> None:
 
 
 def get_vercel_oidc_token() -> str:
-    token_from_file = _get_file_oidc_token()
-    token = ""
-    err: Exception | None = None
-    try:
-        token = token_from_file if token_from_file is not None else _get_ambient_oidc_token()
-    except Exception as e:
-        err = e
+    header = _get_header_oidc_token()
+    token_from_file = _read_file_oidc_token() if header is None else None
+    token = header or token_from_file or os.getenv("VERCEL_OIDC_TOKEN")
     is_token_expired = _is_past_expiration if token_from_file is not None else is_expired
     try:
         if not token or is_token_expired(get_token_payload(token)):
-            # Only attempt refresh in environments that look like local dev with a .vercel folder
-            try:
-                _ = find_project_info()
-            except Exception as e:
-                # Preserve the original context error and surface an actionable message
-                if err and isinstance(err, Exception) and getattr(err, "message", None):
-                    e.args = (f"{err}\n{e}",)
-                raise VercelOidcTokenError(
-                    "Missing OIDC request header and no local project context (.vercel) available",
-                    e,
-                ) from e
+            _require_linked_project()
             refresh_token()
             token = os.environ["VERCEL_OIDC_TOKEN"]
     except Exception as e:
-        if err and isinstance(e, Exception) and getattr(err, "message", None):
-            e.args = (f"{err}\n{e}",)
         raise VercelOidcTokenError("Failed to refresh OIDC token", e) from e
     return token
 
 
 async def get_vercel_oidc_token_async() -> str:
-    token_from_file = await to_thread.run_sync(_get_file_oidc_token)
-    token = ""
-    err: Exception | None = None
-    try:
-        token = token_from_file if token_from_file is not None else _get_ambient_oidc_token()
-    except Exception as e:
-        err = e
+    header = _get_header_oidc_token()
+    token_from_file = await to_thread.run_sync(_read_file_oidc_token) if header is None else None
+    token = header or token_from_file or os.getenv("VERCEL_OIDC_TOKEN")
     is_token_expired = _is_past_expiration if token_from_file is not None else is_expired
     try:
         if not token or is_token_expired(get_token_payload(token)):
-            # Only attempt refresh in environments that look like local dev with a .vercel folder
-            try:
-                _ = find_project_info()
-            except Exception as e:
-                if err and isinstance(err, Exception) and getattr(err, "message", None):
-                    e.args = (f"{err}\n{e}",)
-                raise VercelOidcTokenError(
-                    "Missing OIDC request header and no local project context (.vercel) available",
-                    e,
-                ) from e
+            _require_linked_project()
             await refresh_token_async()
             token = os.environ["VERCEL_OIDC_TOKEN"]
     except Exception as e:
-        if err and isinstance(e, Exception) and getattr(err, "message", None):
-            e.args = (f"{err}\n{e}",)
         raise VercelOidcTokenError("Failed to refresh OIDC token", e) from e
     return token
+
+
+def _require_linked_project() -> None:
+    try:
+        find_project_info()
+    except Exception as e:
+        raise VercelOidcTokenError(
+            "Missing OIDC request header and no local project context (.vercel) available",
+            e,
+        ) from e
 
 
 def fetch_vercel_oidc_token(

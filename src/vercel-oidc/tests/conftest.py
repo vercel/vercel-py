@@ -32,16 +32,13 @@ def mock_env_clear(monkeypatch: pytest.MonkeyPatch) -> Generator[None, None, Non
     ):
         monkeypatch.delenv(name, raising=False)
 
-    from vercel.oidc.token import _clear_cached_oidc_token
     from vercel.oidc.verify import clear_jwks_cache
 
-    _clear_cached_oidc_token()
     try:
         clear_jwks_cache()
     except NotImplementedError:
         pass
     yield
-    _clear_cached_oidc_token()
     try:
         clear_jwks_cache()
     except NotImplementedError:

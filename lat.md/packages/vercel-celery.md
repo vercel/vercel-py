@@ -22,6 +22,8 @@ The `vercel://` transport delivers by push on Vercel and by polling elsewhere; e
 
 [[integrations/vercel-celery/vercel/integrations/celery/__init__.py#VercelQueueTransport]] picks push when `VERCEL` is truthy and polling otherwise. `vercel-push://` ([[integrations/vercel-celery/vercel/integrations/celery/__init__.py#VercelQueuePushTransport]]) and `vercel-poll://` ([[integrations/vercel-celery/vercel/integrations/celery/__init__.py#VercelQueuePollTransport]]) force one mode.
 
+[[integrations/vercel-celery/vercel/integrations/celery/_broker.py#_start_embedded_worker]] starts the embedded worker in a fresh context. It does not retain the request that started it, so background Queue calls can use [[vercel-queue#Lease renewal|Queue’s background token fallback]].
+
 In push mode, a delivery is handed into Kombu, and the handler raises [[vercel-queue#Push delivery|Handoff]] so that Celery, not the queue SDK, owns acknowledgement. Two details matter on Vercel:
 
 - If the embedded worker has no prefetch capacity yet, the handler waits in-request, up to a budget (30 seconds by default), before bouncing the delivery with `RetryAfter`. Server-paced redelivery can take up to the remaining visibility timeout, so waiting is usually cheaper.

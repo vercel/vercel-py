@@ -1,0 +1,1 @@
+Keep the freshest request OIDC token in Queue for background operations such as lease renewal. An active request header, mounted OIDC file, or `VERCEL_OIDC_TOKEN` now takes precedence over that fallback. Other SDKs no longer populate the Queue cache.

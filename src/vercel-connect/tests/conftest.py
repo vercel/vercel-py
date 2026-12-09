@@ -1,7 +1,5 @@
 """Shared fixtures for standalone Connect tests."""
 
-from collections.abc import Generator
-
 import pytest
 
 from vercel.connect import ConnectServiceOptions
@@ -13,25 +11,20 @@ TEST_OIDC_TOKEN = "oidc-token"
 
 
 @pytest.fixture
-def mock_env_clear(monkeypatch: pytest.MonkeyPatch) -> Generator[None, None, None]:
+def mock_env_clear(monkeypatch: pytest.MonkeyPatch) -> None:
     """Prevent tests from resolving credentials from the developer environment."""
     for name in (
         "VERCEL_TOKEN",
         "VERCEL_TEAM_ID",
         "VERCEL_PROJECT_ID",
         "VERCEL_OIDC_TOKEN",
+        "VERCEL_OIDC_TOKEN_FILE",
         "VERCEL_OIDC_TOKEN_HEADER",
         "VERCEL_ENV",
         "VERCEL_TARGET_ENV",
         "VERCEL_CONNECT_INTERACTIVE_AUTH_MODE",
     ):
         monkeypatch.delenv(name, raising=False)
-
-    from vercel.oidc.token import _clear_cached_oidc_token
-
-    _clear_cached_oidc_token()
-    yield
-    _clear_cached_oidc_token()
 
 
 def session_options(

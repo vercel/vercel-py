@@ -8,7 +8,8 @@ import json
 import logging
 import sys
 import threading
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextvars import copy_context
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -25,7 +26,7 @@ from kombu.transport.virtual.base import Empty
 
 import vercel.integrations.celery as public_vqs_celery
 import vercel.integrations.celery._broker as vqs_celery
-from vercel.headers import get_headers, set_headers
+from vercel.headers import HeadersContext, get_headers, set_headers
 from vercel.queue import (
     CommunicationError as QueueCommunicationError,
     Duration,
@@ -38,7 +39,8 @@ from vercel.queue import (
     Topic,
     UnauthorizedError,
 )
-from vercel.queue._internal import subscribers as queue_subscribers
+from vercel.queue._internal import config as queue_config, subscribers as queue_subscribers
+from vercel.queue._internal.oidc import remember_request_token, reset_oidc_cache_for_tests
 
 _REAL_START_EMBEDDED_WORKER = vqs_celery._start_embedded_worker
 
@@ -1078,35 +1080,49 @@ def test_start_embedded_worker_uses_solo_worker_options(
     assert embedded.thread.daemon is True
 
 
-def test_start_embedded_worker_thread_does_not_inherit_header_context(
+def test_start_embedded_worker_uses_queue_cache_instead_of_inheriting_boot_header(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    seen_headers: list[dict[str, str] | None] = []
-    worker_started = threading.Event()
+    cached = "header.eyJleHAiOjk5OTk5OTk5OTl9.signature"
+    boot_headers = {"x-vercel-oidc-token": "header.eyJleHAiOjF9.signature"}
+    seen = []
 
     class FakeWorkController:
-        consumer = object()
-
         def __init__(self, **kwargs: Any) -> None:
             pass
 
         def start(self) -> None:
-            headers = get_headers()
-            seen_headers.append(dict(headers) if headers is not None else None)
-            worker_started.set()
+            seen.append((get_headers(), queue_config.resolve_token()))
 
+    class InheritingThread:
+        def __init__(self, *, target: Callable[[], None], name: str, daemon: bool) -> None:
+            self.target = target
+
+        def start(self) -> None:
+            copy_context().run(self.target)
+
+    def unexpected_oidc_lookup() -> str:
+        raise AssertionError("embedded worker should use the Queue cache without calling OIDC")
+
+    for name in ("VERCEL_QUEUE_TOKEN", "VERCEL_OIDC_TOKEN", "VERCEL_OIDC_TOKEN_FILE"):
+        monkeypatch.delenv(name, raising=False)
     app = CeleryApp("worker-context")
     monkeypatch.setattr(app, "WorkController", FakeWorkController)
+    monkeypatch.setattr(vqs_celery.threading, "Thread", InheritingThread)
     monkeypatch.setattr(vqs_celery, "_wait_for_embedded_worker_channel", lambda worker: None)
+    monkeypatch.setattr(queue_config, "get_vercel_oidc_token", unexpected_oidc_lookup)
 
-    set_headers({"x-vercel-oidc-token": "boot"})
+    reset_oidc_cache_for_tests()
     try:
-        _REAL_START_EMBEDDED_WORKER(app)
+        with HeadersContext({"x-vercel-oidc-token": cached}).use():
+            assert remember_request_token()
+        with HeadersContext(boot_headers).use():
+            _REAL_START_EMBEDDED_WORKER(app)
+            assert get_headers() == boot_headers
     finally:
-        set_headers(None)
+        reset_oidc_cache_for_tests()
 
-    assert worker_started.wait(5)
-    assert seen_headers == [None]
+    assert seen == [(None, cached)]
 
 
 def test_transports_treat_auth_and_network_errors_as_recoverable() -> None:

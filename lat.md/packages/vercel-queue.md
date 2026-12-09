@@ -22,7 +22,7 @@ Configuration resolves from arguments first, then the environment:
 
 - [[src/vercel-queue/vercel/queue/_internal/config.py#resolve_region]] uses `VERCEL_REGION`.
 - [[src/vercel-queue/vercel/queue/_internal/config.py#resolve_base_url]] defaults to `https://<region>.vercel-queue.com/`, and accepts a fixed URL, a `{region}` template, or a callable.
-- [[src/vercel-queue/vercel/queue/_internal/config.py#resolve_token]] takes `VERCEL_QUEUE_TOKEN`, then the [[vercel-oidc]] token.
+- [[src/vercel-queue/vercel/queue/_internal/config.py#resolve_token]] takes an explicit token or `VERCEL_QUEUE_TOKEN` first, then the current request header, mounted file, or `VERCEL_OIDC_TOKEN`. Only when none of those sources is present can a cached Queue request token precede local CLI refresh. A configured file that fails to load is a resolution error, not a cache miss. Queue raises `TokenResolutionError` if the OIDC provider raises or returns an empty token, preserving the provider error as the cause when available.
 - [[src/vercel-queue/vercel/queue/_internal/config.py#resolve_deployment]] pins the current deployment from `VERCEL_DEPLOYMENT_ID`, unless the caller passes `ALL_DEPLOYMENTS` or an explicit ID.
 
 ## Subscriptions
@@ -65,6 +65,8 @@ Handlers steer the outcome with [[src/vercel-queue/vercel/queue/_internal/types.
 Leases are extended in the background while handlers run, through one process-wide worker shared by sync and async callers.
 
 [[src/vercel-queue/vercel/queue/_internal/lease.py#LeaseRenewal]] registers a message with a daemon thread running an AnyIO worker, which runs one renewal task per message. Starting a renewal waits for the worker to schedule it, but not for the first extension, so handler startup never waits on renewal network I/O.
+
+The worker starts without the request's context. [[src/vercel-queue/vercel/queue/_internal/oidc.py#remember_request_token]] records request headers during Queue token lookup and lease start, including starts from [[vercel-celery]]. The process-wide fallback keeps the unexpired header with the latest expiry. [[src/vercel-queue/vercel/queue/_internal/oidc.py#get_cached_background_token]] applies the full getter's 15-minute refresh buffer before reuse. Other OIDC consumers do not populate or read this cache, and one request's token never substitutes for another's live header.
 
 Acknowledgement stops renewal without waiting and cancels any in-flight extension, because a late renewal after acknowledgement is harmless. The `RetryAfter` and `Handoff` paths wait for the stop instead, and a waited stop lets an in-flight extension finish rather than cancelling it: a request the service has already received cannot be retracted, so only its completion guarantees a late renewal cannot overwrite the explicit visibility change. An extension that outlasts the stop timeout is cancelled. Each renewal handle is single-use, and at most one extension per message is in flight.
 

@@ -1,6 +1,5 @@
 """Shared fixtures for Schedules tests."""
 
-from collections.abc import Generator
 from typing import Any
 
 import pytest
@@ -29,13 +28,14 @@ SCHEDULE_JSON: dict[str, Any] = {
 
 
 @pytest.fixture
-def mock_env_clear(monkeypatch: pytest.MonkeyPatch) -> Generator[None, None, None]:
+def mock_env_clear(monkeypatch: pytest.MonkeyPatch) -> None:
     """Prevent tests from resolving credentials from the developer environment."""
     for name in (
         "VERCEL_TOKEN",
         "VERCEL_TEAM_ID",
         "VERCEL_PROJECT_ID",
         "VERCEL_OIDC_TOKEN",
+        "VERCEL_OIDC_TOKEN_FILE",
         "VERCEL_OIDC_TOKEN_HEADER",
         "VERCEL_SCHEDULE_BASE_URL",
         "VERCEL_SCHEDULE_DEV_API_VERSION",
@@ -43,12 +43,6 @@ def mock_env_clear(monkeypatch: pytest.MonkeyPatch) -> Generator[None, None, Non
         "VERCEL_DEPLOYMENT_ID",
     ):
         monkeypatch.delenv(name, raising=False)
-
-    from vercel.oidc.token import _clear_cached_oidc_token
-
-    _clear_cached_oidc_token()
-    yield
-    _clear_cached_oidc_token()
 
 
 def session_options() -> list[SchedulesServiceOptions]:
