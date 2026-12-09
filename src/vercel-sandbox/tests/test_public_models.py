@@ -122,6 +122,37 @@ def test_managed_github_grants() -> None:
         )
 
 
+def test_github_credential_actions_lists_every_supported_action() -> None:
+    actions = sandbox.SANDBOX_GITHUB_CREDENTIAL_ACTIONS
+    assert sandbox.sync.SANDBOX_GITHUB_CREDENTIAL_ACTIONS is actions
+    assert "SANDBOX_GITHUB_CREDENTIAL_ACTIONS" in sandbox.__all__
+    assert "SANDBOX_GITHUB_CREDENTIAL_ACTIONS" in sandbox.sync.__all__
+
+    grant = sandbox.SandboxGitHubCredential(repositories=["acme/web"], actions=list(actions))
+    assert grant.to_api_dict() == {
+        "repositories": ["acme/web"],
+        "actions": [
+            "git:read",
+            "git:write",
+            "git:write-workflows",
+            "git:force-push",
+            "github:pull-request:create",
+            "github:pull-request:get",
+            "github:pull-request:update",
+            "github:pull-request:comment",
+            "github:issues:read",
+            "github:issues:create",
+            "github:issues:update",
+            "github:issues:comment",
+            "github:labels:read",
+            "github:labels:write",
+            "github:ci-status:read",
+            "github:repository:read",
+            "github:repository-permissions:read",
+        ],
+    }
+
+
 def test_snapshot_retention_roundtrip_preserves_api_payload() -> None:
     retention = sandbox.SnapshotRetention(
         count=3, expiration=sandbox.SnapshotExpiration(timedelta(days=2))

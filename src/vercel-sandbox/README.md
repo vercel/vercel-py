@@ -66,6 +66,8 @@ async with session():
 
 Managed GitHub grants are experimental and can be combined with `npm=True`. When a user creates the sandbox, for example with `VERCEL_TOKEN`, omit `act_as` to use that user's connected GitHub account. A caller that is not a user, such as one using a project OIDC token (`VERCEL_OIDC_TOKEN`), must pass `act_as` for any action other than `git:read`.
 
+`sandbox.SANDBOX_GITHUB_CREDENTIAL_ACTIONS` lists every supported action. Request only what the task needs: `git:write` lets the sandbox push, but not change GitHub Actions workflow files (`.github/workflows`) and not force-push. Those need `git:write-workflows` and `git:force-push`, each of which includes `git:write`. Every write action includes `git:read`.
+
 When proxy-injected Git read credentials are enabled, the server rejects a **create** requesting Git access with an `execution_time_limit` over one hour (HTTP 400). Exactly one hour is allowed. GitHub API-only grants do not trigger this check. Resuming or extending a session does not trigger it either, but the Git credential can expire. The SDK imposes no timeout cap.
 
 When no image is provided, the Sandbox API uses

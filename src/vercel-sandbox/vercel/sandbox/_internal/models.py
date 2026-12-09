@@ -15,6 +15,7 @@ from typing import (
     TypeAlias,
     TypeVar,
     cast,
+    get_args,
 )
 
 from pydantic import (
@@ -1039,9 +1040,22 @@ SandboxGitHubCredentialAction: TypeAlias = Literal[
     "github:repository-permissions:read",
 ]
 
+SANDBOX_GITHUB_CREDENTIAL_ACTIONS: Final[tuple[SandboxGitHubCredentialAction, ...]] = get_args(
+    SandboxGitHubCredentialAction
+)
+
 
 class SandboxGitHubCredential(_InputModel):
-    """Grant Git or GitHub API actions on the listed owner/repository names."""
+    """Grant Git or GitHub API actions on the listed owner/repository names.
+
+    ``SANDBOX_GITHUB_CREDENTIAL_ACTIONS`` lists every supported action.
+
+    The Git actions build on each other. ``git:write`` lets the sandbox push,
+    but not change GitHub Actions workflow files (``.github/workflows``) and
+    not force-push. Those need ``git:write-workflows`` and ``git:force-push``,
+    each of which includes ``git:write``. Every write action includes
+    ``git:read``.
+    """
 
     repositories: list[str]
     actions: list[SandboxGitHubCredentialAction]
