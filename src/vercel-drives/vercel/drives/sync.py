@@ -20,6 +20,13 @@ from vercel.drives._internal.errors import (
     DriveError,
     DriveResponseError,
 )
+from vercel.drives._internal.filesystem import (
+    DriveFsCapabilities,
+    DriveFsExport,
+    DriveFsFlushResult,
+    DriveFsStat,
+)
+from vercel.drives._internal.fs_api import DriveFsError
 from vercel.drives._internal.models import (
     MAX_QUERY_DRIVES_PAGE_SIZE,
     DriveHandle,
@@ -228,6 +235,11 @@ __all__ = [
     "DriveCredentials",
     "DriveCredentialsError",
     "DriveError",
+    "DriveFsCapabilities",
+    "DriveFsError",
+    "DriveFsExport",
+    "DriveFsFlushResult",
+    "DriveFsStat",
     "DriveHandle",
     "DriveMount",
     "DriveMountMode",
