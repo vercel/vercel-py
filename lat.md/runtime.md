@@ -65,8 +65,8 @@ Services authenticate with a Vercel OIDC token when one is available and fall ba
 [[src/vercel-oidc/vercel/oidc/token.py#get_vercel_oidc_token]] resolves a token in this order:
 
 1. The `x-vercel-oidc-token` request header from [[runtime#Request headers]].
-2. The `VERCEL_OIDC_TOKEN` environment variable.
-3. A token file named by `VERCEL_OIDC_TOKEN_FILE`, re-read shortly before it expires.
+2. A token file named by `VERCEL_OIDC_TOKEN_FILE`, re-read on every lookup without a request header.
+3. The cached request token or `VERCEL_OIDC_TOKEN` environment variable.
 4. In local development with a linked `.vercel` project, a token refreshed through the Vercel CLI login and cached on disk.
 
 [[src/vercel-oidc/vercel/oidc/credentials.py#get_credentials]] combines that token with project and team IDs, taken from the environment or decoded from the token's claims. Without an OIDC token it requires `VERCEL_TOKEN`, `VERCEL_PROJECT_ID`, and either `VERCEL_ORG_ID` (preferred) or `VERCEL_TEAM_ID`.
