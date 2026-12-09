@@ -354,18 +354,9 @@ and each Drive must use the sandbox region. The API defaults new Drives to
 To fork a Drive, mount the source read-write and stop its session to commit
 data first. See [the Drive fork example](examples/sandbox_10_drive_fork.py).
 
-The [Drive data pipeline example](examples/sandbox_11_drive_pipeline.py) streams
-CSV input directly to a Drive, processes it in a Sandbox, and reads the result
-back from the Drive after the Sandbox stops. In a checkout, run its opt-in live
-test with credentials for a project enabled for the Drive filesystem API:
-
-```sh
-VERCEL_DRIVE_FS_LIVE=1 uv run poe test-examples vercel-sandbox -- -k sandbox_11_drive_pipeline
-```
-
-The example creates live resources and attempts to clean them up; if creation
-or cleanup is uncertain, its error identifies resources for reconciliation.
-Head reads may lag.
+The [Drive data pipeline example](examples/sandbox_11_drive_pipeline.py) writes
+input directly to a Drive, processes it in a Sandbox, and reads the result back
+from the Drive after the Sandbox stops.
 
 `vercel.sandbox` also exposes `get_drive`, `get_or_create_drive`, `fork_drive`,
 `delete_drive`, and `query_drives`, on both APIs and the standalone clients.
