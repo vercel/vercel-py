@@ -4,6 +4,7 @@ from collections.abc import AsyncIterator
 from typing import Self
 
 from vercel._internal.core.region import RegionInput, resolve_region
+from vercel.drives._internal.async_filesystem import DriveFilesystem
 from vercel.drives._internal.handle import DriveHandleBase, DriveSnapshotHandleBase
 from vercel.drives._internal.models import (
     DriveQuery,
@@ -45,6 +46,11 @@ class Drive(DriveHandleBase):
     """Operate on a project-local persistent Drive."""
 
     __slots__ = ()
+
+    @property
+    def fs(self) -> DriveFilesystem:
+        """Filesystem operations for this Drive."""
+        return DriveFilesystem(self._service.filesystem(self.name))
 
     async def fork(self, *, name: str) -> "Drive":
         """Fork this Drive's committed data, inheriting its region and maximum size.
