@@ -5,6 +5,7 @@ A returned streaming response belongs to the caller, who must consume or close i
 """
 
 from collections.abc import Awaitable, Callable, Mapping
+from contextlib import AbstractAsyncContextManager
 from typing import Any, TypeVar, cast
 
 from httpx2 import Response
@@ -16,6 +17,7 @@ from vercel._internal.core.http import (
     JSONBody,
     ReadResponsePolicy,
     RequestBody,
+    StreamingRequest,
     StreamingResponse,
     extract_structured_error,
 )
@@ -202,6 +204,22 @@ class DriveFilesystemAPI:
             return stream
 
         return await self._retry(send) if operation == "read" else await send()
+
+    async def open_write_stream(
+        self, *, params: Mapping[str, Any] | None = None
+    ) -> AbstractAsyncContextManager[StreamingRequest]:
+        """Prepare a direct, unretried streaming write. Caller owns its scope."""
+        self._ensure_open()
+        credentials = await self._client._credentials_factory()
+        return self._client._transport.request_stream(
+            "POST",
+            self._url("write"),
+            token=credentials.token,
+            params=self._query(credentials, params),
+            headers={"user-agent": _user_agent(), "content-type": "application/octet-stream"},
+            timeout=self._client._request_timeout,
+            read_response=ReadResponsePolicy.ALWAYS,
+        )
 
     async def import_archive(
         self,

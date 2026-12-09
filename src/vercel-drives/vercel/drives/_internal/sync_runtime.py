@@ -52,7 +52,6 @@ class SyncDrive(DriveHandleBase):
 
     __slots__ = ()
 
-    @property
     def fs(self) -> SyncDriveFilesystem:
         """Filesystem operations for this Drive."""
         return SyncDriveFilesystem(self._service.filesystem(self.name))

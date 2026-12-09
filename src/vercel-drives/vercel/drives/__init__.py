@@ -61,6 +61,7 @@ from vercel.drives._internal.options import (
     DriveCredentialsFactory,
     DriveServiceOptions,
 )
+from vercel.drives._internal.scope import DriveDirectoryEntry
 from vercel.drives._internal.service import DriveService, get_drive_service
 from vercel.drives.version import __version__
 
@@ -240,6 +241,7 @@ __all__ = [
     "DriveCredentialsError",
     "DriveCredentialsFactory",
     "DriveError",
+    "DriveDirectoryEntry",
     "DriveFsCapabilities",
     "DriveFsError",
     "DriveFsExport",
