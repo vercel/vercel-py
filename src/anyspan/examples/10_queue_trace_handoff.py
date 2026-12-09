@@ -1,0 +1,58 @@
+"""Shows: A queued JSON record links an async producer to a blocking process.
+World: async producer and blocking consumer
+Run: uv run --frozen python examples/10_queue_trace_handoff.py
+"""
+
+import asyncio
+import json
+import multiprocessing
+import anyspan as aio
+from anyspan import sync
+
+
+async def produce(queue):
+    async with aio.use_sink(aio.DictSink()), aio.span("enqueue") as parent:
+        parent.trace_attrs["order_id"] = "order_42"
+        message = {
+            "span": parent.model_dump(mode="json"),
+            "order_id": "order_42",
+        }
+        queue.put_nowait(json.dumps(message))
+        print(f"producer trace={parent.trace_id}, span={parent.id}", flush=True)
+
+
+def consume(queue):
+    message = json.loads(queue.get(timeout=10))
+    parent = sync.Span.model_validate(message["span"])
+    sink = sync.DictSink()
+    assert sync.current_span() is None
+    with sync.use_sink(sink), sync.use_span(parent):
+        with sync.span("ship order") as child:
+            child.set_attrs(order_id=message["order_id"])
+            assert child.parent_id == parent.id
+            assert child.trace_id == parent.trace_id
+            assert child.trace_attrs == {"order_id": "order_42"}
+    finished = sink.finished_spans[0]
+    print(
+        f"consumer trace={finished.trace_id}, child.parent={finished.parent_id}"
+    )
+    print(
+        f"different process={multiprocessing.current_process().name}; ended={finished.ended_at is not None}"
+    )
+
+
+if __name__ == "__main__":
+    context = multiprocessing.get_context("spawn")
+    queue = context.Queue()
+    process = context.Process(
+        target=consume, args=(queue,), name="shipping-worker"
+    )
+    process.start()
+    asyncio.run(produce(queue))
+    process.join(timeout=15)
+    if process.is_alive():
+        process.terminate()
+        process.join()
+        raise TimeoutError("consumer did not finish")
+    queue.close()
+    assert process.exitcode == 0, process.exitcode

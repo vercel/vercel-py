@@ -1,0 +1,53 @@
+from __future__ import annotations
+
+from collections.abc import Iterator
+
+import pytest
+
+import anyspan as telemetry
+
+
+@pytest.fixture(params=["asyncio", "trio"])
+def anyio_backend(request: pytest.FixtureRequest) -> str:
+    return str(request.param)
+
+
+class Recorder:
+    """Telemetry adapter that records every span start/end it sees."""
+
+    def __init__(self) -> None:
+        self.started: list[telemetry.Span] = []
+        self.ended: list[telemetry.Span] = []
+
+    async def on_span_start(self, span: telemetry.Span) -> None:
+        self.started.append(span)
+
+    async def on_span_event(
+        self,
+        span: telemetry.Span,
+        event: telemetry.SpanEvent,
+    ) -> None:
+        pass
+
+    async def on_span_end(self, span: telemetry.Span) -> None:
+        self.ended.append(span)
+
+
+@pytest.fixture
+def recorder() -> Iterator[Recorder]:
+    r = Recorder()
+    telemetry.register(r)
+    yield r
+    telemetry.unregister(r)
+
+
+@pytest.fixture(autouse=True)
+def span_data_registry() -> Iterator[None]:
+    from anyspan import data
+
+    models = data._span_data_models.copy()
+    try:
+        yield
+    finally:
+        data._span_data_models.clear()
+        data._span_data_models.update(models)

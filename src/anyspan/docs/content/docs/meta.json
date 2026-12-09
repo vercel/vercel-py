@@ -1,0 +1,11 @@
+{
+  "title": "anyspan",
+  "pages": [
+    "index",
+    "two-apis",
+    "when-spans-record",
+    "write-an-adapter",
+    "opentelemetry",
+    "reference"
+  ]
+}
