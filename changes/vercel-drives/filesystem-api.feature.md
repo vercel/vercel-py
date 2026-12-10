@@ -1,1 +1,1 @@
-Add synchronous and asynchronous filesystem operations on Drive handles, including direct file transfers without starting a sandbox.
+Add synchronous and asynchronous Drive filesystem operations for direct file transfers, including managed scopes, conditional batches, and typed API errors.
