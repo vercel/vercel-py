@@ -46,12 +46,8 @@ A Drive must be unmounted before it can be deleted.
 
 ## Read and write files without a sandbox
 
-Use a Drive filesystem scope to access files without a sandbox. A filesystem
-handle accepts refreshed credentials for the same project, but raises
-`DriveCredentialsError` before sending a request if credentials target another
-project.
-
-On a clean exit, the scope flushes confirmed successful writes that have not
+Use a Drive filesystem scope to access files without a sandbox. On a clean
+exit, the scope flushes confirmed successful writes that have not
 already been flushed. It does not automatically flush when the block raises or
 when operations are still running. A failed flush is raised to the caller and
 is not retried automatically: the server may already have committed the changes.
