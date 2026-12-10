@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import itertools
 import os
@@ -576,3 +577,37 @@ def test_a_queue_sink_of_your_own_delivers_on_its_thread() -> None:
     assert sink.close(5)
     assert [name for name, _ in received][2:] == ["again", "again"]
     assert received[-1][1] is not thread
+
+
+def test_the_three_ways_to_open_a_span_all_end_it(recorder: Recorder) -> None:
+    with anyspan.span("with"):
+        pass
+
+    stack = contextlib.ExitStack()
+    stack.enter_context(anyspan.span("stack-outer"))
+    stack.enter_context(anyspan.span("stack-inner"))
+    stack.close()
+
+    manual = anyspan.create_span("manual")
+    manual.stamp_start().push()
+    error: BaseException | None = None
+    try:
+        with anyspan.use_span(manual), anyspan.span("manual-child"):
+            raise ValueError("boom")
+    except ValueError as exc:
+        error = exc
+    finally:
+        manual.stamp_end(error=error).push()
+
+    assert anyspan.flush(5)
+    ended = [name for what, name in recorder.calls if what == "end"]
+    assert ended == [
+        "with",
+        "stack-inner",
+        "stack-outer",
+        "manual-child",
+        "manual",
+    ]
+    # Every span gave its place in the sink back.
+    assert delivery._spans == {}
+    assert anyspan.current_span() is None

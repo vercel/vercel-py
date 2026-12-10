@@ -10,27 +10,62 @@ work-specific data::
 
 Nesting is automatic: the current span is tracked using a context var.
 
-In cases where the high-level API doesn't work (e.g. durable execution),
-selectively using low-level API may be a better fit.
+Every span that starts must also end, in the same process: a span that
+is started and never ended keeps its place in the sink for the life of the
+process (see :class:`QueueSink`).  There are three ways to open a span.
+Use the first one that fits.
 
-1. make a span using `create_span`
-2. set `.started_at`, `ended_at`, and necessary data fields
-3. push updates to the sink one or more times
+1. ``with``, when the work is one block of code.  The span ends when the
+   block does, also when it raises::
 
-:meth:`Span.push` delivers a snapshot of the span to the current *sink*.
-The default sink is the adapter registry, meaning on push all registered
-adapters will get the updated version of the span::
+    with anyspan.span("retrieval") as sp:
+        ...
 
-    sp = create_span("turn")                 # identity only, reports nothing
+2. :class:`contextlib.ExitStack`, when the span must outlive the block
+   that opens it, for example a span that one method opens and another
+   closes, or a number of spans that is not known in advance.  The stack
+   ends the spans in the right order, also when one of them raises::
+
+    class Session:
+        def open(self) -> None:
+            self._stack = contextlib.ExitStack()
+            self._span = self._stack.enter_context(anyspan.span("session"))
+
+        def close(self) -> None:
+            self._stack.close()
+
+   Open and close such a span in the same task.  If other spans run
+   beside it rather than inside it, pass ``set_as_current=False``.
+
+3. The manual API, when you need to set fields before the span starts or
+   to control each push.  :func:`create_span` makes the span,
+   :meth:`Span.push` delivers a snapshot of it to the current *sink*, and
+   ``try``/``finally`` makes sure that the span ends::
+
+    sp = anyspan.create_span("turn")         # identity only, reports nothing
     sp.set_attrs(session=sid)
-    sp.stamp_start()                         # writes started_at
-    sp.push()                          # visible to sinks/adapters
-    ...                                      # possibly elsewhere, later:
-    sp.stamp_end().push()              # complete
+    sp.stamp_start().push()                  # visible to sinks/adapters
+    error = None
+    try:
+        with anyspan.use_span(sp):           # children parent under it
+            ...
+    except BaseException as exc:
+        error = exc
+        raise
+    finally:
+        sp.stamp_end(error=error).push()     # complete
 
 Because ``Span`` is a pydantic model it crosses process boundaries like
 any other data (``model_dump`` / ``model_validate``); you can restore it
 and set it as current using :func:`use_span` or pass to a child span explicity.
+For a span that starts in one process and ends in another, do not push its
+start.  Carry the span as data, and push it once, complete, where it ends::
+
+    sp = anyspan.create_span("turn").stamp_start()
+    payload = sp.model_dump(mode="json")     # nothing pushed here
+    ...                                      # elsewhere, later:
+    sp = anyspan.Span.model_validate(payload)
+    sp.stamp_end().push()                    # delivered whole
 
 The same API serves blocking and async code: nothing here awaits, so use
 a plain ``with`` inside ``async def`` too.  Opening, pushing and closing a

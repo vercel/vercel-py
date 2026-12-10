@@ -90,13 +90,13 @@ Opens a span for the block. On entry, it sets `started_at` and pushes. On exit, 
 - `replay`: marks work that runs again, for example after a resume.
 - `set_as_current`: with `False`, the span does not become the current span. Use it for a span that stays open while other work runs beside it.
 
-Close each span with `set_as_current=True` in the reverse order of opening, in the task that opened it. Otherwise the exit raises `RuntimeError`. `span` also works as a decorator on a `def` or an `async def` function. While recording is off, the span gets no IDs and no timestamps, and nothing is pushed. The same applies while the adapters are over capacity. See [Limits](./delivery.mdx#limits). Trace attributes that you set inside the block are not there at `on_span_start`. See [Get trace attributes at span start](./write-an-adapter.mdx#get-trace-attributes-at-span-start).
+Close each span with `set_as_current=True` in the reverse order of opening, in the task that opened it. Otherwise the exit raises `RuntimeError`. `span` also works as a decorator on a `def` or an `async def` function. For a span that must outlive the block that opens it, see [Open a span that outlives a block](./when-spans-record.mdx#open-a-span-that-outlives-a-block). While recording is off, the span gets no IDs and no timestamps, and nothing is pushed. The same applies while the adapters are over capacity. See [Limits](./delivery.mdx#limits). Trace attributes that you set inside the block are not there at `on_span_start`. See [Get trace attributes at span start](./write-an-adapter.mdx#get-trace-attributes-at-span-start).
 
 ### `create_span`
 
 - `anyspan.create_span(name_or_data, *, parent=None, replay=False, set_as_current=True) -> Span`
 
-Makes a span with IDs, a parent, and a copy of the parent's `trace_attrs`. It sets no timestamps, pushes nothing, and does not make the span current. Use it for a span whose start and end happen in different places. The arguments are the same as for `span`. While recording is off, it returns a no-op span with an empty `id`.
+Makes a span with IDs, a parent, and a copy of the parent's `trace_attrs`. It sets no timestamps, pushes nothing, and does not make the span current. Use it when you must set fields before the span starts or control each push. End each span that you start, with `try` and `finally`. See [Open a span that outlives a block](./when-spans-record.mdx#open-a-span-that-outlives-a-block). The arguments are the same as for `span`. While recording is off, it returns a no-op span with an empty `id`.
 
 ### `current_span`
 
