@@ -515,6 +515,54 @@ async def test_async_idempotency_window_ends_when_original_expires(
 
 
 @pytest.mark.anyio
+async def test_async_idempotency_records_are_pruned_when_original_expires(
+    eqs: EmbeddedQueueDevServer,
+) -> None:
+    original_id = await eqs.client.send(
+        "ids", {"value": "short"}, idempotency_key="short", retention=60
+    )
+    await eqs.client.send("ids", {"value": "long"}, idempotency_key="long", retention=120)
+    duplicate_id = await eqs.client.send("ids", {"value": "duplicate"}, idempotency_key="short")
+    assert original_id is not None
+    assert duplicate_id is not None
+    assert eqs.state.by_id[duplicate_id].duplicate_of == original_id
+    assert {key.idempotency_key for key in eqs.state.idempotency} == {"short", "long"}
+
+    eqs.state.shift(61)
+    await collect_messages(eqs.client.poll("ids", "test-group", limit=10))
+    assert {key.idempotency_key for key in eqs.state.idempotency} == {"long"}
+
+
+@pytest.mark.anyio
+async def test_async_idempotency_key_is_scoped_to_topic_and_deployment(
+    eqs: EmbeddedQueueDevServer,
+) -> None:
+    client_a = eqs.get_async_client(token="token", base_url="http://vqs.test", deployment="dpl_a")
+    client_b = eqs.get_async_client(token="token", base_url="http://vqs.test", deployment="dpl_b")
+    message_ids = [
+        await eqs.client.send("ids", {"value": "default"}, idempotency_key="same"),
+        await eqs.client.send("other-ids", {"value": "other"}, idempotency_key="same"),
+        await client_a.send("ids", {"value": "a"}, idempotency_key="same"),
+        await client_b.send("ids", {"value": "b"}, idempotency_key="same"),
+    ]
+    assert all(message_id is not None for message_id in message_ids)
+    assert all(
+        eqs.state.by_id[message_id].duplicate_of is None
+        for message_id in message_ids
+        if message_id is not None
+    )
+
+    messages: list[Message[Any]] = await collect_messages(
+        eqs.client.poll("ids", "test-group", limit=10)
+    )
+    other_messages: list[Message[Any]] = await collect_messages(
+        eqs.client.poll("other-ids", "test-group", limit=10)
+    )
+    assert payloads(messages) == [{"value": "default"}, {"value": "a"}, {"value": "b"}]
+    assert payloads(other_messages) == [{"value": "other"}]
+
+
+@pytest.mark.anyio
 async def test_async_receive_by_id_duplicate_redirect_loop_is_rejected(
     eqs: EmbeddedQueueDevServer,
 ) -> None:
