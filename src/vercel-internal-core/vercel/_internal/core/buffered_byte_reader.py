@@ -2,27 +2,16 @@ from collections import deque
 from collections.abc import Awaitable, Callable, Iterator
 from typing import Protocol, TypeAlias, cast
 
-import anyio
-
 from vercel._internal.core.polyfills import Buffer
 
 
-class _ByteSource(Protocol):
+class ByteChunkSource(Protocol):
     async def __anext__(self) -> bytes: ...
 
     async def aclose(self) -> None: ...
 
 
-CloseByteSource: TypeAlias = Callable[[_ByteSource], Awaitable[None]]
-
-
-async def close_byte_source_inline(source: _ByteSource) -> None:
-    await source.aclose()
-
-
-async def close_byte_source_shielded(source: _ByteSource) -> None:
-    with anyio.CancelScope(shield=True):
-        await source.aclose()
+_CloseByteSource: TypeAlias = Callable[[ByteChunkSource], Awaitable[None]]
 
 
 def validate_read_size(size: int) -> None:
@@ -40,8 +29,8 @@ class BufferedByteReader:
     and close capability that don't suspend or require an async runtime.
     """
 
-    def __init__(self, source: _ByteSource, *, close_source: CloseByteSource) -> None:
-        self._source: _ByteSource | None = source
+    def __init__(self, source: ByteChunkSource, *, close_source: _CloseByteSource) -> None:
+        self._source: ByteChunkSource | None = source
         self._close_source = close_source
         self._chunks: deque[bytes] = deque()
         self._head = 0

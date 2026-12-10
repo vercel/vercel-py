@@ -3,10 +3,10 @@ import io
 import json
 import tarfile
 from collections.abc import AsyncIterator, Iterator
-from contextlib import AsyncExitStack
 from pathlib import PurePosixPath
 from typing import Any, cast
 
+import anyio
 import httpx2 as httpx
 import pytest
 from hypothesis import HealthCheck, given, settings, strategies as st
@@ -1359,7 +1359,7 @@ def test_sync_binary_reader_mixed_operations_and_lifecycle(mock_env_clear: None)
 
 @pytest.mark.parametrize("sync", [False, True], ids=["async", "sync"])
 @respx.mock
-async def test_user_binary_reader_uses_user_scoped_stream(mock_env_clear: None, sync: bool) -> None:
+def test_user_binary_reader_uses_user_scoped_stream(mock_env_clear: None, sync: bool) -> None:
     payload = b"\x00\xffone\nrest"
     encoded = base64.b64encode(payload).decode()
     respx.post("https://sandbox.test/v3/sandboxes").mock(
@@ -1395,28 +1395,30 @@ async def test_user_binary_reader_uses_user_scoped_stream(mock_env_clear: None, 
         return_value=httpx.Response(500)
     )
 
-    async with AsyncExitStack() as stack:
-        options = _session_options(sync=sync)
-        if sync:
-            stack.enter_context(session(service_options=options))
-            sync_box = sandbox_sync.create_sandbox(name="preview")
-            sync_reader = stack.enter_context(sync_box.as_user("alice").fs.open("data.bin", "rb"))
-            assert sync_reader.read(2) == payload[:2]
-            assert sync_reader.readline() == payload[2:6]
-            target = bytearray(4)
-            assert sync_reader.readinto(target) == 4
-            assert target == payload[6:]
-            assert sync_reader.read() == b""
-        else:
-            await stack.enter_async_context(session(service_options=options))
-            box = await sandbox.create_sandbox(name="preview")
-            reader = await stack.enter_async_context(box.as_user("alice").fs.open("data.bin", "rb"))
-            assert await reader.read(2) == payload[:2]
-            assert await reader.readline() == payload[2:6]
-            target = bytearray(4)
-            assert await reader.readinto(target) == 4
-            assert target == payload[6:]
-            assert await reader.read() == b""
+    if sync:
+        with session(service_options=_session_options(sync=True)):
+            box = sandbox_sync.create_sandbox(name="preview")
+            with box.as_user("alice").fs.open("data.bin", "rb") as reader:
+                assert reader.read(2) == payload[:2]
+                assert reader.readline() == payload[2:6]
+                target = bytearray(4)
+                assert reader.readinto(target) == 4
+                assert target == payload[6:]
+                assert reader.read() == b""
+    else:
+
+        async def read_async() -> None:
+            async with session(service_options=_session_options(sync=False)):
+                box = await sandbox.create_sandbox(name="preview")
+                async with box.as_user("alice").fs.open("data.bin", "rb") as reader:
+                    assert await reader.read(2) == payload[:2]
+                    assert await reader.readline() == payload[2:6]
+                    target = bytearray(4)
+                    assert await reader.readinto(target) == 4
+                    assert target == payload[6:]
+                    assert await reader.read() == b""
+
+        anyio.run(read_async)
 
     assert not direct.called
     assert len(commands) == 2

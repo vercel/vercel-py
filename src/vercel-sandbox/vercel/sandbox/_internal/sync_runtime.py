@@ -11,7 +11,6 @@ from threading import Condition
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, BinaryIO, Literal, Self, overload
 
-from vercel._internal.core.buffered_byte_reader import close_byte_source_inline
 from vercel._internal.core.byte_stream import SyncByteStreamRuntime
 from vercel._internal.core.iter_coroutine import iter_coroutine
 from vercel._internal.core.region import RegionInput, resolve_region
@@ -558,8 +557,6 @@ class SyncSandboxFilesystem:
         normalized_cwd = None if cwd is None else _coerce_remote_path(cwd)
         binding = FilesystemHandleBinding(
             service=self._service,
-            runtime=self._service.staging_file_runtime,
-            close_source=close_byte_source_inline,
             execution=self._execution,
             write_files_cwd=self._write_files_cwd,
             path=path,

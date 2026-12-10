@@ -12,7 +12,6 @@ from typing import TYPE_CHECKING, Any, BinaryIO, Literal, Self, overload
 import anyio
 from pydantic import Field, SkipValidation, field_validator
 
-from vercel._internal.core.buffered_byte_reader import close_byte_source_shielded
 from vercel._internal.core.byte_stream import AsyncByteStreamRuntime
 from vercel._internal.core.region import RegionInput, ResolvedRegion, resolve_region
 from vercel._internal.core.time import parse_duration_seconds, parse_required_duration_seconds
@@ -536,8 +535,6 @@ class SandboxFilesystem:
         normalized_cwd = None if cwd is None else _coerce_remote_path(cwd)
         binding = FilesystemHandleBinding(
             service=self._service,
-            runtime=self._service.staging_file_runtime,
-            close_source=close_byte_source_shielded,
             execution=self._execution,
             write_files_cwd=self._write_files_cwd,
             path=path,

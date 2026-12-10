@@ -7,11 +7,7 @@ import anyio
 import pytest
 from hypothesis import given, strategies as st
 
-from vercel._internal.core.buffered_byte_reader import (
-    BufferedByteReader,
-    close_byte_source_inline,
-    close_byte_source_shielded,
-)
+from vercel._internal.core.byte_stream import AsyncByteStreamRuntime, SyncByteStreamRuntime
 from vercel._internal.core.iter_coroutine import iter_coroutine
 
 
@@ -53,8 +49,8 @@ class _Source:
 
 async def _assert_mixed_reads(*, suspend: bool) -> None:
     source = _Source([b"", b"abc\r", b"\n123\nxy", b"", b"z"], suspend=suspend)
-    close_source = close_byte_source_shielded if suspend else close_byte_source_inline
-    reader = BufferedByteReader(source, close_source=close_source)
+    runtime = AsyncByteStreamRuntime() if suspend else SyncByteStreamRuntime()
+    reader = runtime.buffered_reader(source)
     assert await reader.read(0) == b""
     assert await reader.readline(0) == b""
     assert await reader.readinto(bytearray()) == 0
@@ -95,7 +91,7 @@ async def test_mixed_reads_with_a_suspending_source() -> None:
 
 def test_validates_sizes_without_pulling_or_consuming() -> None:
     source = _Source([b"abc"])
-    reader = BufferedByteReader(source, close_source=close_byte_source_inline)
+    reader = SyncByteStreamRuntime().buffered_reader(source)
     for operation in (reader.read, reader.readline):
         with pytest.raises(TypeError, match="size must be an integer"):
             iter_coroutine(operation(cast(int, 1.5)))
@@ -110,7 +106,7 @@ def test_validates_sizes_without_pulling_or_consuming() -> None:
 
 def test_validates_readinto_destinations_before_pulling_or_consuming() -> None:
     source = _Source([b"0123456789"])
-    reader = BufferedByteReader(source, close_source=close_byte_source_inline)
+    reader = SyncByteStreamRuntime().buffered_reader(source)
     released = memoryview(bytearray(1))
     released.release()
     backing = bytearray(b"????")
@@ -141,7 +137,7 @@ def test_validates_readinto_destinations_before_pulling_or_consuming() -> None:
 def test_readline_handles_a_long_fragmented_line_without_reading_ahead() -> None:
     count = 4096
     source = _Source([b"x"] * count + [b"\nlast", b" line"])
-    reader = BufferedByteReader(source, close_source=close_byte_source_inline)
+    reader = SyncByteStreamRuntime().buffered_reader(source)
     assert iter_coroutine(reader.readline()) == b"x" * count + b"\n"
     assert source.pulls == count + 1
     assert iter_coroutine(reader.readline(2)) == b"la"
@@ -154,7 +150,7 @@ def test_readline_handles_a_long_fragmented_line_without_reading_ahead() -> None
 def test_early_close_releases_source_once_even_if_close_raises() -> None:
     cleanup = OSError("close failed")
     source = _Source([b"abc"], close_error=cleanup)
-    reader = BufferedByteReader(source, close_source=close_byte_source_inline)
+    reader = SyncByteStreamRuntime().buffered_reader(source)
     with pytest.raises(OSError) as exc:
         iter_coroutine(reader.aclose())
     assert exc.value is cleanup
@@ -166,7 +162,7 @@ def test_early_close_releases_source_once_even_if_close_raises() -> None:
 def test_pull_failure_keeps_buffered_bytes_and_preserves_original_exception() -> None:
     failure = OSError("pull failed")
     source = _Source([b"abc", b"", failure], close_error=ValueError("close failed"))
-    reader = BufferedByteReader(source, close_source=close_byte_source_inline)
+    reader = SyncByteStreamRuntime().buffered_reader(source)
     destination = bytearray(b"????")
     with pytest.raises(OSError) as exc:
         iter_coroutine(reader.readinto(destination))
@@ -183,7 +179,7 @@ def test_pull_failure_keeps_buffered_bytes_and_preserves_original_exception() ->
 def test_close_failure_at_eof_is_reported_and_does_not_discard_tail() -> None:
     failure = OSError("close failed")
     source = _Source([b"abc"], close_error=failure)
-    reader = BufferedByteReader(source, close_source=close_byte_source_inline)
+    reader = SyncByteStreamRuntime().buffered_reader(source)
     with pytest.raises(OSError) as exc:
         iter_coroutine(reader.readline())
     assert exc.value is failure
@@ -205,7 +201,7 @@ async def test_cancelled_pull_waits_for_checkpointing_cleanup() -> None:
             raise AssertionError("unreachable")
 
     source = _BlockedSource([], suspend=True)
-    reader = BufferedByteReader(source, close_source=close_byte_source_shielded)
+    reader = AsyncByteStreamRuntime().buffered_reader(source)
     observed_cancellation = anyio.Event()
 
     async def read() -> None:
@@ -228,7 +224,7 @@ async def test_cancelled_pull_waits_for_checkpointing_cleanup() -> None:
 @pytest.mark.anyio
 async def test_close_runs_under_an_already_cancelled_scope() -> None:
     source = _Source([], suspend=True)
-    reader = BufferedByteReader(source, close_source=close_byte_source_shielded)
+    reader = AsyncByteStreamRuntime().buffered_reader(source)
     with anyio.CancelScope() as scope:
         scope.cancel()
         await reader.aclose()
@@ -248,7 +244,7 @@ def test_chunk_partitions_and_operations_match_bytes_io(
 ) -> None:
     source = _Source(chunks)
     expected = io.BytesIO(b"".join(chunks))
-    reader = BufferedByteReader(source, close_source=close_byte_source_inline)
+    reader = SyncByteStreamRuntime().buffered_reader(source)
     for operation, size in operations:
         if operation == "read":
             assert iter_coroutine(reader.read(size)) == expected.read(size)

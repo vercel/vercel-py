@@ -4,12 +4,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Any, TypeVar, cast
 
-from vercel._internal.core.buffered_byte_reader import (
-    BufferedByteReader,
-    CloseByteSource,
-    validate_read_size,
-)
-from vercel._internal.core.byte_stream import StagingFileRuntime
+from vercel._internal.core.buffered_byte_reader import BufferedByteReader, validate_read_size
 from vercel._internal.core.http import StreamingResponse
 from vercel.sandbox._internal.filesystem_handle_common import (
     _HandleInfo,
@@ -72,16 +67,12 @@ class FilesystemHandleBinding:
         self,
         *,
         service: SandboxService,
-        runtime: StagingFileRuntime,
-        close_source: CloseByteSource,
         execution: FilesystemOperationBinding,
         write_files_cwd: Callable[[RemotePath | None], str],
         path: str,
         cwd: RemotePath | None,
     ) -> None:
         self.service = service
-        self.runtime = runtime
-        self.close_source = close_source
         self._execution = execution
         self._write_files_cwd = write_files_cwd
         self.path = path
@@ -113,7 +104,7 @@ class FilesystemHandleBinding:
         if size is None:
             return _SpooledWriteTargetSource(
                 name=self.path,
-                runtime=self.runtime,
+                runtime=self.service.byte_stream_runtime,
                 execution=self._execution.execute,
                 bound_write=self.bound_write,
                 permissions=permissions,
@@ -140,7 +131,7 @@ class BinaryReaderCore(_HandleInfo):
         self._enter()
         try:
             source = await self._binding.open_response()
-            self._reader = BufferedByteReader(source, close_source=self._binding.close_source)
+            self._reader = self._binding.service.byte_stream_runtime.buffered_reader(source)
         except BaseException:
             self._mark_closed()
             raise
