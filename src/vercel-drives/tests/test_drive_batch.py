@@ -1,5 +1,6 @@
 """Isolated staging contexts shared by the sync and async Drive facades."""
 
+import asyncio
 import inspect
 import json
 import posixpath
@@ -14,7 +15,7 @@ import pytest
 from vercel.drives._internal.async_batch import DriveBatch
 from vercel.drives._internal.batch import BatchCore
 from vercel.drives._internal.errors import DriveResponseError
-from vercel.drives._internal.filesystem import FilesystemCore, RemotePath
+from vercel.drives._internal.filesystem import DriveFsFlushResult, FilesystemCore, RemotePath
 from vercel.drives._internal.fs_api import DriveFilesystemAPI, DriveFsError
 from vercel.drives._internal.sync_batch import SyncDriveBatch
 
@@ -23,6 +24,9 @@ class FakeAPI:
     def __init__(self) -> None:
         self.requests: list[httpx.Request] = []
         self.fail = False
+        self.conflict = False
+        self.malformed = False
+        self.revision: str | None = "new-revision"
 
     async def request(self, method: str, operation: str, *, json: object) -> httpx.Response:
         request = httpx.Request(method, f"https://example.test/{operation}", json=json)
@@ -35,21 +39,38 @@ class FakeAPI:
                     json={"error": {"code": "ENOSPC", "opIndex": 1, "appliedOps": 1}},
                 )
             )
-        return httpx.Response(200, request=request, json={})
+        if self.conflict:
+            raise DriveFsError(
+                httpx.Response(
+                    409,
+                    request=request,
+                    json={"error": {"code": "revision_conflict", "pending": True}},
+                )
+            )
+        payload = (
+            {"revision": self.revision}
+            if cast(dict[str, Any], json)["flush"] and not self.malformed
+            else {}
+        )
+        return httpx.Response(200, request=request, json=payload)
 
 
 def resolve_path(path: RemotePath) -> str:
     return posixpath.normpath(posixpath.join("/cwd", str(path)))
 
 
-def create_batch(sync: bool, api: FakeAPI) -> DriveBatch | SyncDriveBatch:
+def create_batch(
+    sync: bool, api: FakeAPI, *, flush: bool = False, if_revision: str | None = None
+) -> DriveBatch | SyncDriveBatch:
     core = FilesystemCore(cast(DriveFilesystemAPI, api), DriveResponseError)
 
-    async def submit(ops: Sequence[Mapping[str, Any]]) -> None:
-        await core.batch(ops)
+    async def submit(
+        ops: Sequence[Mapping[str, Any]], *, flush: bool, if_revision: str | None
+    ) -> DriveFsFlushResult | None:
+        return await core.batch(ops, flush=flush, if_revision=if_revision)
 
     cls = SyncDriveBatch if sync else DriveBatch
-    return cls(submit=submit, resolve_path=resolve_path)
+    return cls(submit=submit, resolve_path=resolve_path, flush=flush, if_revision=if_revision)
 
 
 @asynccontextmanager
@@ -70,6 +91,7 @@ def sync(request: pytest.FixtureRequest) -> bool:
 async def test_ordered_single_request_with_synchronous_staging(sync: bool) -> None:
     api = FakeAPI()
     batch = create_batch(sync, api)
+    assert batch.last_flush is None
     async with context(batch) as staged:
         dynamic = cast(Any, staged)
         assert dynamic.mkdir("dir", mode=0o755) is None
@@ -97,13 +119,104 @@ async def test_ordered_single_request_with_synchronous_staging(sync: bool) -> No
         ],
         "flush": False,
     }
+    assert batch.last_flush is None
+
+
+@pytest.mark.parametrize("revision", ["new-revision", None], ids=["revision", "null-revision"])
+async def test_requested_flush_exposes_result(sync: bool, revision: str | None) -> None:
+    api = FakeAPI()
+    api.revision = revision
+    batch = create_batch(sync, api, flush=True, if_revision='old-é"')
+    assert batch.last_flush is None
+    async with context(batch) as staged:
+        staged.write_text("one", "1")
+        assert batch.last_flush is None
+    assert len(api.requests) == 1
+    assert json.loads(api.requests[0].content) == {
+        "ops": [{"op": "write", "path": "/cwd/one", "content": "MQ=="}],
+        "flush": True,
+        "ifRevision": 'old-é"',
+    }
+    assert batch.last_flush is not None
+    assert batch.last_flush.revision == revision
+
+
+@pytest.mark.parametrize("revision", ["old", ""], ids=["revision", "empty-revision"])
+async def test_revision_guard_without_flush(sync: bool, revision: str) -> None:
+    api = FakeAPI()
+    batch = create_batch(sync, api, if_revision=revision)
+    async with context(batch) as staged:
+        staged.remove("x")
+    assert len(api.requests) == 1
+    assert json.loads(api.requests[0].content) == {
+        "ops": [{"op": "rm", "path": "/cwd/x", "recursive": False}],
+        "flush": False,
+        "ifRevision": revision,
+    }
+    assert batch.last_flush is None
+
+
+async def test_malformed_flush_response_does_not_set_last_flush(sync: bool) -> None:
+    api = FakeAPI()
+    api.malformed = True
+    batch = create_batch(sync, api, flush=True)
+    with pytest.raises(DriveResponseError, match="expected shape"):
+        async with context(batch) as staged:
+            staged.remove("x")
+    assert len(api.requests) == 1
+    assert batch.last_flush is None
+
+
+async def test_revision_conflict_propagates_without_retry_or_flush_result(sync: bool) -> None:
+    api = FakeAPI()
+    api.conflict = True
+    batch = create_batch(sync, api, flush=True, if_revision="stale")
+    with pytest.raises(DriveFsError) as error:
+        async with context(batch) as staged:
+            staged.remove("x")
+    assert error.value.status == 409
+    assert error.value.code == "revision_conflict"
+    assert error.value.pending is True
+    assert len(api.requests) == 1
+    assert batch.last_flush is None
+
+
+async def test_invalid_batch_flags_rejected(sync: bool) -> None:
+    api = FakeAPI()
+    for invalid in (None, 0, 1, "true"):
+        with pytest.raises(TypeError, match="flush must be a bool"):
+            create_batch(sync, api, flush=invalid)  # type: ignore[arg-type]
+    for invalid_revision in (True, 1, b"revision"):
+        with pytest.raises(TypeError, match="if_revision must be a str or None"):
+            create_batch(sync, api, if_revision=invalid_revision)  # type: ignore[arg-type]
+    assert api.requests == []
+
+
+async def test_empty_and_cancelled_batches_do_not_submit_flush(sync: bool) -> None:
+    api = FakeAPI()
+    empty = create_batch(sync, api, flush=True, if_revision="old")
+    async with context(empty):
+        pass
+    assert empty.last_flush is None
+    cancelled = create_batch(sync, api, flush=True, if_revision="old")
+    with pytest.raises(asyncio.CancelledError):
+        async with context(cancelled) as staged:
+            staged.remove("x")
+            raise asyncio.CancelledError()
+    assert cancelled.last_flush is None
+    assert api.requests == []
 
 
 async def test_rename_mapping_uses_internal_path_keys(sync: bool) -> None:
     submitted: list[Sequence[Mapping[str, Any]]] = []
 
-    async def submit(ops: Sequence[Mapping[str, Any]]) -> None:
+    async def submit(
+        ops: Sequence[Mapping[str, Any]], *, flush: bool, if_revision: str | None
+    ) -> DriveFsFlushResult | None:
+        assert flush is False
+        assert if_revision is None
         submitted.append(ops)
+        return None
 
     cls = SyncDriveBatch if sync else DriveBatch
     async with context(cls(submit=submit, resolve_path=resolve_path)) as batch:
@@ -202,16 +315,45 @@ async def test_exact_json_size_boundary(sync: bool, monkeypatch: pytest.MonkeyPa
     assert len(api.requests) == 1
 
 
+async def test_json_size_boundary_includes_optional_fields(
+    sync: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api = FakeAPI()
+    revision = 'rév"\\\n'
+    payload = {
+        "ops": [{"op": "rm", "path": '/cwd/é"', "recursive": False}],
+        "flush": True,
+        "ifRevision": revision,
+    }
+    wire_size = len(httpx.Request("POST", "https://example.test", json=payload).content)
+    monkeypatch.setattr("vercel.drives._internal.batch._MAX_BODY_BYTES", wire_size)
+    batch = create_batch(sync, api, flush=True, if_revision=revision)
+    async with context(batch) as staged:
+        staged.remove('é"')
+    assert len(api.requests[0].content) == wire_size
+    assert json.loads(api.requests[0].content) == payload
+    monkeypatch.setattr("vercel.drives._internal.batch._MAX_BODY_BYTES", wire_size - 1)
+    batch = create_batch(sync, api, flush=True, if_revision=revision)
+    with pytest.raises(ValueError, match="16 MiB"):
+        async with context(batch) as staged:
+            staged.remove('é"')
+    assert len(api.requests) == 1
+    assert batch.last_flush is None
+
+
 async def test_partial_server_error_propagates_without_retry(sync: bool) -> None:
     api = FakeAPI()
     api.fail = True
-    batch = create_batch(sync, api)
+    batch = create_batch(sync, api, flush=True, if_revision="expected")
     with pytest.raises(DriveFsError) as error:
         async with context(batch) as staged:
             staged.write_text("one", "1")
             staged.write_text("two", "2")
     assert (error.value.code, error.value.op_index, error.value.applied_ops) == ("ENOSPC", 1, 1)
     assert len(api.requests) == 1
+    assert batch.last_flush is None
+    assert json.loads(api.requests[0].content)["ifRevision"] == "expected"
+    assert json.loads(api.requests[0].content)["flush"] is True
     with pytest.raises(RuntimeError, match="only be entered once"):
         async with context(batch):
             pass

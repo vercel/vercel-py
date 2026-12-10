@@ -299,6 +299,20 @@ dependencies = ["vercel-internal-core>=0.1.0,<0.2.0"]
     assert metadata["dependencies"] == ["vercel-internal-core>=0.1.7,<0.2.0"]
 
 
+def test_unpacked_sandbox_source_accepts_compatible_drive_versions(tmp_path: Path) -> None:
+    """An sdist rebuilt outside the workspace allows both supported Drive minors."""
+    from packaging.requirements import Requirement
+
+    shutil.copy2("src/vercel-sandbox/pyproject.toml", tmp_path / "pyproject.toml")
+    metadata: dict[str, object] = {}
+    hatch_build.WorkspaceDependenciesMetadataHook(str(tmp_path), {}).update(metadata)
+    dependencies = cast(list[str], metadata["dependencies"])
+    drive = next(Requirement(value) for value in dependencies if value.startswith("vercel-drives"))
+    assert "0.2.0" in drive.specifier
+    assert "0.3.0" in drive.specifier
+    assert "0.4.0" not in drive.specifier
+
+
 def _workspace_with_bound(root: Path, *, declared: str, sibling_version: str) -> Path:
     """A two-package workspace whose dependent declares *declared* on the sibling."""
     core_root = root / "src/vercel-internal-core"

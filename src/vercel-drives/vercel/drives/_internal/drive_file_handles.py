@@ -16,7 +16,7 @@ import anyio
 
 from vercel._internal.core.http import StreamingRequest, StreamingResponse
 from vercel.drives._internal.filesystem import _ChangeResponse, _mode, _parse, _path
-from vercel.drives._internal.fs_api import DriveFilesystemAPI, DriveFsError
+from vercel.drives._internal.fs_api import DriveFilesystemAPI, drive_fs_error
 
 MAX_FILE_SIZE = 3_670_016  # 3.5 MiB
 CHUNK_SIZE = 64 * 1024
@@ -227,6 +227,7 @@ class WriterCore(HandleCore):
         self._params = {"path": path, "mode": _mode(permissions), "ifRevision": if_revision}
         self._size = size
         self._written = 0
+        self.succeeded: bool = False
         self._on_write_attempt = on_write_attempt
         self._on_open = on_open
         self._on_close = on_close
@@ -269,11 +270,13 @@ class WriterCore(HandleCore):
             if self._on_close is not None:
                 self._on_close(self)
 
-    async def _response(self, response: StreamingResponse) -> None:
+    async def _response(self, response: StreamingResponse, *, confirm_write: bool = True) -> None:
         try:
             if not response.response.is_success:
-                raise DriveFsError(response.response)
+                raise drive_fs_error(response.response)
             _parse(response.response, _ChangeResponse, self._api._client.response_error)
+            if confirm_write:
+                self.succeeded = True
         finally:
             await response.aclose()
 
@@ -289,7 +292,7 @@ class WriterCore(HandleCore):
                 # finish exposes a buffered non-success response if the server
                 # rejected the body before consuming it.
                 response = await self._request.finish()
-                await self._response(response)
+                await self._response(response, confirm_write=False)
                 raise
         self._written = total
 

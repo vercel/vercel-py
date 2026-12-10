@@ -20,7 +20,7 @@ from vercel.drives._internal.drive_file_handles import (
     WriterCore,
 )
 from vercel.drives._internal.filesystem import _ChangeResponse, _mode, _parse
-from vercel.drives._internal.fs_api import DriveFilesystemAPI, DriveFsError
+from vercel.drives._internal.fs_api import DriveFilesystemAPI, drive_fs_error
 
 _CLEANUP_TIMEOUT = 15
 
@@ -62,6 +62,7 @@ class AsyncWriteOwner(HandleCore):
         self._params = {"path": path, "mode": _mode(permissions), "ifRevision": if_revision}
         self._size = size
         self._written = 0
+        self.succeeded: bool = False
         self._encoder: Any = codecs.getincrementalencoder(encoding)(errors) if mode == "w" else None
         self._newline = os.linesep if newline is None else newline
         self._on_write_attempt = on_write_attempt
@@ -200,11 +201,13 @@ class AsyncWriteOwner(HandleCore):
             self._ready.set()
             self._done.set()
 
-    async def _response(self, response: StreamingResponse) -> None:
+    async def _response(self, response: StreamingResponse, *, confirm_write: bool = True) -> None:
         try:
             if not response.response.is_success:
-                raise DriveFsError(response.response)
+                raise drive_fs_error(response.response)
             _parse(response.response, _ChangeResponse, self._api._client.response_error)
+            if confirm_write:
+                self.succeeded = True
         finally:
             await response.aclose()
 
@@ -216,7 +219,7 @@ class AsyncWriteOwner(HandleCore):
             try:
                 await request.write(data[offset : offset + CHUNK_SIZE])
             except (anyio.BrokenResourceError, anyio.ClosedResourceError):
-                await self._response(await request.finish())
+                await self._response(await request.finish(), confirm_write=False)
                 raise
         self._written = total
 
