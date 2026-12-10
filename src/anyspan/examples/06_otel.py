@@ -29,8 +29,6 @@ async def main():
     try:
         work("async")
         await asyncio.to_thread(work, "blocking")
-        # The adapter exports on anyspan's delivery thread: wait for it.
-        await asyncio.to_thread(adapter.flush)
         spans = {span.name: span for span in exporter.get_finished_spans()}
         for label in ("async", "blocking"):
             parent, child = spans[f"{label} parent"], spans[f"{label} child"]

@@ -3,7 +3,7 @@ title: "When spans record"
 description: "Control recording with adapters and sinks, and preserve context across threads."
 ---
 
-A span records only if there is a registered adapter or a routed sink at the moment the span is made. Otherwise recording is off, and the span is a no-op: its `id` and `trace_id` are empty strings, it gets no timestamps, and its pushes deliver nothing. `is_enabled()` tells you which state applies in the current context. A span is also a no-op while the adapters are too far behind. See [Limits](./delivery.mdx#limits).
+A span records only if there is a registered adapter or a routed sink at the moment the span is made. Otherwise recording is off, and the span is a no-op: its `id` and `trace_id` are empty strings, it gets no timestamps, and its pushes deliver nothing. `is_enabled()` tells you which state applies in the current context.
 
 ## Why recording is off by default
 
@@ -67,7 +67,7 @@ child with a sink: trace_1 span_1
 
 ## A sink replaces the adapters
 
-Inside `use_sink(sink)`, each push goes to that sink only. The registered adapters get nothing from the spans in the block. A sink does not add to the adapters. `Span.push` calls the sink in your thread and does not use the [delivery thread](delivery.mdx).
+Inside `use_sink(sink)`, each push goes to that sink only. The registered adapters get nothing from the spans in the block. A sink does not add to the adapters.
 
 Use this to hold spans back. A `DictSink` keeps the latest copy of each span. After the block, push the stored spans with `push_all`, and the adapters get them. [`examples/09_temporal_workflow.py`](https://github.com/anbuzin/anyspan/blob/main/examples/09_temporal_workflow.py) collects spans in a workflow and pushes them from an activity.
 
@@ -81,7 +81,7 @@ anyspan.push_all(sink.finished_spans)
 
 ## Open a span that outlives a block
 
-Each span that starts must also end, in the same process. A span that starts and never ends holds its place in the delivery queue for the life of the process. See [Limits](./delivery.mdx#limits). There are three ways to open a span. Use the first one that fits.
+Each span that starts must also end, in the same process. A span that starts and never ends is never reported as finished, and the adapters keep what they hold for it for the life of the process. See [Limits](./slow-adapters.mdx#limits). There are three ways to open a span. Use the first one that fits.
 
 ### Use `with` for one block of code
 

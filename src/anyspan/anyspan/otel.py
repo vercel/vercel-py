@@ -14,12 +14,10 @@ https://opentelemetry.io/docs/languages/python/exporters/#otlp
 Exports generic span names, attributes, events, errors, and stable IDs.
 Subclass the span_name, span_attrs, and span_kind hooks for domain mappings.
 
-An otel span is filled in and ended on anyspan's delivery thread, so a
-span processor that exports in ``on_end`` does not block the code that
-opened the span.  For a span opened with ``anyspan.span``, the otel span is
-started, in memory, in that code's own thread and made current there
-(:meth:`OtelAdapter.on_span_enter`), so raw otel spans nest under it and
-it nests under them.
+The adapter starts and ends otel spans in the thread that pushes the
+anyspan span, and does no I/O of its own.  A span processor that exports
+in ``on_end`` then does so in that thread: use ``BatchSpanProcessor``,
+which exports on a thread of its own.
 """
 
 from __future__ import annotations
@@ -33,7 +31,7 @@ from typing import Any, Protocol, runtime_checkable
 
 from . import data as telemetry
 from . import errors
-from ._core import AdapterMixin, Span, current_span, flush
+from ._core import AdapterMixin, Span, current_span
 from .data import SpanEvent  # noqa: TC001 - runtime type hints
 
 try:
@@ -124,7 +122,7 @@ class _SmugglingIdGenerator(
 class _Flushable(Protocol):
     """Duck type whether tracer provider can flush."""
 
-    def force_flush(self) -> bool: ...
+    def force_flush(self, timeout_millis: int = 30000) -> bool: ...
     def shutdown(self) -> None: ...
 
 
@@ -144,9 +142,6 @@ class OtelAdapter(AdapterMixin):
     ) -> None:
         provider = tracer_provider or opentelemetry.trace.get_tracer_provider()
         self._provider = provider
-        # The otel spans that are open, by our span id.  The thread that
-        # opens a span adds its entry; the delivery thread adds the rest
-        # and removes each entry at span end.
         self._live: dict[str, opentelemetry.trace.Span] = {}
 
         self._is_smuggling_ids = False
@@ -177,86 +172,39 @@ class OtelAdapter(AdapterMixin):
         """
         return _attributes(span)
 
-    def flush(self) -> None:
-        """Deliver the queued spans, then flush the provider's exporters."""
-        flush()
+    def flush(self, timeout: float | None = None) -> bool:
+        """Flush the provider's exporters; ``False`` if it timed out."""
         # otel *api protocol* doesn't assume the tracer provider would have
         # a buffer, so it doesn't declare a flush method.
         # otel *sdk's* tracer provider DOES have a buffer, and therefore needs
         # to flush. users may also pass their own tracer providers modelled
         # after the stock one.
-        if isinstance(self._provider, _Flushable):
-            self._provider.force_flush()
+        if not isinstance(self._provider, _Flushable):
+            return True
+        if timeout is None:
+            return self._provider.force_flush()
+        return self._provider.force_flush(int(timeout * 1000))
 
     def shutdown(self) -> None:
         """Flush and stop the provider; spans pushed after this are lost."""
-        flush()
         if isinstance(self._provider, _Flushable):
             self._provider.shutdown()
 
-    def on_span_enter(
-        self, span: Span, /
-    ) -> contextlib.AbstractContextManager[Any] | None:
-        """Start the otel span of ``span`` in the thread that opens it.
-
-        Starting a span is in-memory work; the export happens when the
-        delivery thread ends it.  Starting it here lets it take the
-        ambient otel span as its parent, and makes it current, so raw otel
-        spans opened inside nest under it.
-        """
-        current = current_span()
-        # The ambient otel span is the parent of a root span, and of a span
-        # that parents under the current span when that one has an otel
-        # span here.  An explicit ``parent=`` and a parent restored from
-        # another process are linked by their ids instead.
-        ambient = span.parent_id is None or (
-            span.parent_id in self._live
-            and current is not None
-            and current.id == span.parent_id
-        )
-        otel_span = self._start(span, use_ambient=ambient)
-        self._live[span.id] = otel_span
-        if not span.set_as_current:
-            return None
-        return opentelemetry.trace.use_span(
-            otel_span,
-            end_on_exit=False,  # the delivery thread ends it
-            # errors come in via span.error, not via raising, because
-            # we need them to serialize
-            record_exception=False,
-            set_status_on_exception=False,
-        )
-
-    def _start(
-        self, span: Span, *, use_ambient: bool
-    ) -> opentelemetry.trace.Span:
-        # convert framework's span ids into otel's and prepare for smuggling
-        smuggled_token = _smuggled_ids.set(
-            (_derive_trace_id(span.trace_id), _derive_span_id(span.id))
-        )
-        try:
-            return self._tracer.start_span(
-                self.span_name(span),
-                # ``None`` means the ambient otel context
-                context=None if use_ambient else self._parent_context(span),
-                kind=self.span_kind(span),
-                start_time=span.started_at,
-            )
-        finally:
-            _smuggled_ids.reset(smuggled_token)
-
-    def _parent_context(self, span: Span) -> opentelemetry.context.Context:
-        # An explicit context, never the ambient one: the parent was named,
-        # or this is the delivery thread, whose ambient context means
-        # nothing.
-        empty = opentelemetry.context.Context()
+    def _parent_context(
+        self, span: Span
+    ) -> opentelemetry.context.Context | None:
+        # sometimes we need to set a parent span that isn't currently live.
         if span.parent_id is None:
-            return empty
+            return None
         if parent := self._live.get(span.parent_id):
-            return opentelemetry.trace.set_span_in_context(parent, empty)
+            current = current_span()
+            if current is not None and current.id == span.parent_id:
+                # Keep ambient otel context, including raw spans under parent.
+                return None
+            # The parent is live, not current.
+            return opentelemetry.trace.set_span_in_context(parent)
 
-        # the parent is not live here: it lives in another process, or it
-        # has ended already.
+        # parent is indeed not live
         # opentelemetry.io/docs/languages/python/cookbook/
         # 1. wrap the ids in a ``SpanContext``
         # 2. wrap that in a ``NonRecordingSpan``
@@ -282,22 +230,47 @@ class OtelAdapter(AdapterMixin):
                     ),
                 )
             ),
-            empty,
+            opentelemetry.context.Context(),
         )
 
     @contextlib.contextmanager
     def _span_context(
         self, span: Span
     ) -> Generator[opentelemetry.trace.Span, None, None]:
-        # Runs on the delivery thread.  A span opened with ``anyspan.span``
-        # was started by ``on_span_enter``; one that arrives another way
-        # (``create_span``, ``push_all``) starts here.
-        otel_span = self._live.get(span.id)
-        if otel_span is None:
-            otel_span = self._start(span, use_ambient=False)
-            self._live[span.id] = otel_span
+        parent_context = self._parent_context(span)
+
+        # convert framework's span ids into otel's and prepare for smuggling
+        smuggled_token = _smuggled_ids.set(
+            (_derive_trace_id(span.trace_id), _derive_span_id(span.id))
+        )
         try:
-            yield otel_span
+            otel_span = self._tracer.start_span(
+                self.span_name(span),
+                context=parent_context,
+                kind=self.span_kind(span),
+                start_time=span.started_at,
+            )
+        finally:
+            _smuggled_ids.reset(smuggled_token)
+
+        self._live[span.id] = otel_span
+
+        try:
+            # set live span as otel's current, so raw spans user opens in their
+            # code can nest under it.
+            with (
+                opentelemetry.trace.use_span(
+                    otel_span,
+                    end_on_exit=False,  # we end it ourselves below
+                    # errors come it via span.error, not via raising, because
+                    # we need them to serialize
+                    record_exception=False,
+                    set_status_on_exception=False,
+                )
+                if span.set_as_current
+                else contextlib.nullcontext()
+            ):
+                yield otel_span
         finally:
             self._live.pop(span.id, None)
             for key, value in self.span_attrs(span).items():

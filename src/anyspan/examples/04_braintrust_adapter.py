@@ -32,8 +32,7 @@ async def main(logger: braintrust.Logger):
         search("async")
         await asyncio.to_thread(search, "blocking")
     finally:
-        # Waits for the adapter to receive both spans, off the event loop.
-        await asyncio.to_thread(anyspan.unregister, to_braintrust)
+        anyspan.unregister(to_braintrust)
 
 
 # --- stand-in so the file runs without a Braintrust API key ---

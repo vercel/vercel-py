@@ -18,23 +18,21 @@ This page lists each public name of `anyspan`, and the console and OpenTelemetry
 
 - `anyspan.register(adapter)`
 
-Adds an adapter. Recording is then on for all code. The delivery thread calls the adapter. Raises `TypeError` if a callback is missing or is an `async def`.
+Adds an adapter. Recording is then on for all code. Each push calls the adapter, in the pushing thread. Raises `TypeError` if a callback is missing or is an `async def`.
 
 ### `unregister`
 
 - `anyspan.unregister(adapter)`
 
-Removes an adapter. It first waits, like `flush`, until the adapter has received each push made so far. Raises `ValueError` if the adapter is not registered.
-
-It blocks the calling thread. In async code, await it in a worker thread: `await asyncio.to_thread(anyspan.unregister, adapter)`.
+Removes an adapter. Raises `ValueError` if the adapter is not registered. It does not wait for an adapter that still holds spans. Call `flush` or the adapter's `close` for that.
 
 ### `flush`
 
 - `anyspan.flush(timeout=None) -> bool`
 
-Waits until the adapters have received each push made so far. Returns `False` if `timeout` seconds pass first, or if an adapter calls it.
+Calls `flush(timeout)` of each registered adapter that has this method. `timeout` is in seconds, for all adapters together. Returns `False` if an adapter did not finish in time or raised. Most code does not need it. See [Wait for an adapter with `flush`](./slow-adapters.mdx#wait-for-an-adapter-with-flush).
 
-It blocks the calling thread. In async code, await it in a worker thread: `await asyncio.to_thread(anyspan.flush)`, or `await asyncio.to_thread(anyspan.flush, 5.0)` with a timeout. See [Await `flush` and `unregister` in async code](./delivery.mdx#await-flush-and-unregister-in-async-code).
+It blocks the calling thread. In async code, await it in a worker thread: `await asyncio.to_thread(anyspan.flush)`, or `await asyncio.to_thread(anyspan.flush, 5.0)` with a timeout.
 
 ### `is_enabled`
 
@@ -50,26 +48,13 @@ Sends each push inside the block to `sink` in place of the registered adapters. 
 
 ### `Sink`
 
-The protocol of a sink. A sink has one method, `on_push(span)`, written with `def`. `Span.push` calls it in the pushing thread. The sink gets a deep copy of the span at each push. If `on_push` raises, `Span.push` logs the exception and returns.
+The protocol of a sink. A sink has one method, `on_push(span)`, written with `def`. `Span.push` calls it in the pushing thread. The sink gets the span itself at each push. Copy the span with `span.model_copy(deep=True)` if you keep it. If `on_push` raises, `Span.push` logs the exception and returns.
 
 ### `DictSink`
 
 - `anyspan.DictSink()`
 
-A sink in memory. `spans` maps each span ID to the latest copy of that span, in the order of the first push. `finished_spans` lists the spans that have `ended_at` set, in the order of their first push with `ended_at` set. For nested spans from `span`, children come before their parent.
-
-### `QueueSink`
-
-- `anyspan.QueueSink(target, *, limit=10000)`
-
-A sink that puts each push on a queue and pushes it to the sink `target` from a thread of its own. Outside `use_sink`, anyspan uses one `QueueSink` around the registered adapters. Make your own to put a slow sink behind a thread, and route it with `use_sink`.
-
-- `flush(timeout=None) -> bool` waits until `target` has received each push made so far.
-- `close(timeout=None) -> bool` does the same and then stops the thread. A later push starts a new thread.
-- `limit` is the number of spans that can be in progress. `rejected` counts the spans that were not recorded at the limit, and `dropped` counts the copies that were dropped. See [Limits](./delivery.mdx#limits).
-- `admit(span_id) -> bool` takes a place for a new span, or returns `False` at the limit. `span` calls it on the current sink if the sink has this method.
-
-`anyspan.flush()` waits for the default sink only. Interpreter exit flushes each `QueueSink`.
+A sink in memory. It keeps a copy of the span at each push. `spans` maps each span ID to the latest copy of that span, in the order of the first push. `finished_spans` lists the spans that have `ended_at` set, in the order of their first push with `ended_at` set. For nested spans from `span`, children come before their parent.
 
 ### `push_all`
 
@@ -90,7 +75,7 @@ Opens a span for the block. On entry, it sets `started_at` and pushes. On exit, 
 - `replay`: marks work that runs again, for example after a resume.
 - `set_as_current`: with `False`, the span does not become the current span. Use it for a span that stays open while other work runs beside it.
 
-Close each span with `set_as_current=True` in the reverse order of opening, in the task that opened it. Otherwise the exit raises `RuntimeError`. `span` also works as a decorator on a `def` or an `async def` function. For a span that must outlive the block that opens it, see [Open a span that outlives a block](./when-spans-record.mdx#open-a-span-that-outlives-a-block). While recording is off, the span gets no IDs and no timestamps, and nothing is pushed. The same applies while the adapters are over capacity. See [Limits](./delivery.mdx#limits). Trace attributes that you set inside the block are not there at `on_span_start`. See [Get trace attributes at span start](./write-an-adapter.mdx#get-trace-attributes-at-span-start).
+Close each span with `set_as_current=True` in the reverse order of opening, in the task that opened it. Otherwise the exit raises `RuntimeError`. `span` also works as a decorator on a `def` or an `async def` function. For a span that must outlive the block that opens it, see [Open a span that outlives a block](./when-spans-record.mdx#open-a-span-that-outlives-a-block). While recording is off, the span gets no IDs and no timestamps, and nothing is pushed. Trace attributes that you set inside the block are not there at `on_span_start`. See [Get trace attributes at span start](./write-an-adapter.mdx#get-trace-attributes-at-span-start).
 
 ### `create_span`
 
@@ -127,7 +112,7 @@ A Pydantic model of one unit of work, with these fields:
 
 Methods:
 
-- `span.push()`. Makes a copy of the span and queues it for the adapters, or passes it to the sink of `use_sink`. It does not wait for the adapters. A no-op span delivers nothing.
+- `span.push()`. Passes the span to the registered adapters, or to the sink of `use_sink`, before it returns. A no-op span delivers nothing.
 - `span.set_attrs(attrs=None, /, **kwargs)`. Adds attributes to a span with `CustomSpanData`. Use the mapping for names that are not Python identifiers, such as `"output.value"`. Raises `TypeError` for typed span data.
 - `span.add_event(name, attrs=None, /, **kwargs) -> SpanEvent`. Appends an event with the time of `now_ns()`. The next push delivers it.
 - `span.stamp_start() -> Span`. Sets `started_at`.
@@ -181,7 +166,7 @@ Five string constants for common event names: `FIRST_TOKEN` (`"first_token"`), `
 
 ### `AdapterProtocol`
 
-The protocol of an adapter. An adapter has three callbacks, `on_span_start(span)`, `on_span_event(span, event)`, and `on_span_end(span)`. Write them with `def`. The delivery thread calls them, one at a time, in push order. The pushes of a span become callbacks:
+The protocol of an adapter. An adapter has three callbacks, `on_span_start(span)`, `on_span_event(span, event)`, and `on_span_end(span)`. Write them with `def`. A push calls them in the pushing thread, before it returns, so they must not block. They get the span itself. The pushes of a span become callbacks:
 
 - `on_span_start` runs at the first push that has `started_at` set.
 - `on_span_event` runs one time for each new event, in list order.
@@ -189,7 +174,7 @@ The protocol of an adapter. An adapter has three callbacks, `on_span_start(span)
 - A span that arrives already finished, for example from `push_all`, gets all three callbacks one after the other.
 - A finished span that you push again is delivered again, from `on_span_start`.
 
-An adapter can also have `on_span_enter(span)`. See [Reach the code that opens the span](./write-an-adapter.mdx#reach-the-code-that-opens-the-span).
+An adapter can also have `flush(timeout=None)`, which `anyspan.flush` calls. For an adapter that blocks, see [`threaded`](#threaded).
 
 ### `adapter`
 
@@ -205,6 +190,17 @@ The class that `adapter` adds to a decorated class. It turns the three callbacks
 
 The type of a class that `adapter` decorated. Its `__call__(span)` returns a generator or `None`. `register` accepts it, so a type checker accepts an instance of a decorated class.
 
+### `threaded`
+
+- `anyspan.threaded(adapter, *, limit=10000) -> ThreadedAdapter`
+
+Wraps an adapter that blocks. The wrapper is an adapter that copies and queues in its callbacks, and calls `adapter` in the same order from one thread of its own. Register the wrapper. See [Run a blocking adapter on a thread](./slow-adapters.mdx#run-a-blocking-adapter-on-a-thread).
+
+- `flush(timeout=None) -> bool` waits until `adapter` has received all that is queued, then calls `adapter.flush(timeout)` if `adapter` has this method.
+- `close(timeout=None) -> bool` waits in the same way and then stops the thread. A later span starts a new thread.
+- `limit` is the number of spans that can be in progress. `rejected` counts the spans that the wrapper ignored at the limit, and `dropped` counts the starts and events that it dropped. See [Limits](./slow-adapters.mdx#limits).
+- `target` is the wrapped adapter.
+
 ### `ConsoleAdapter`
 
 - `anyspan.utils.console.ConsoleAdapter(*, out=None)`
@@ -215,12 +211,12 @@ Prints a line when a span starts and a line for each event. When a root span end
 
 - `anyspan.otel.OtelAdapter(*, tracer_provider=None)`
 
-Exports spans to an OTel tracer provider. The default provider is the global one. Override `span_name(span)`, `span_attrs(span)`, or `span_kind(span)` to change the export. `flush()` waits for the delivery thread and exports the buffered spans, and `shutdown()` flushes and stops the provider. Needs the `otel` extra. See [Export to OpenTelemetry](opentelemetry.mdx).
+Exports spans to an OTel tracer provider. The default provider is the global one. Override `span_name(span)`, `span_attrs(span)`, or `span_kind(span)` to change the export. `flush(timeout=None)` exports the buffered spans and returns `False` if the time passes first, and `shutdown()` flushes and stops the provider. Needs the `otel` extra. See [Export to OpenTelemetry](opentelemetry.mdx).
 
 - The adapter derives span IDs from anyspan span IDs with SHA-256. Without a current OTel parent, it also derives the trace ID from the anyspan trace ID. A current OTel parent supplies its trace ID instead. Cross-process linking requires the same trace ID in both processes.
 - For this, the adapter replaces the `id_generator` of an SDK `TracerProvider` with its own. Other OTel spans of that provider still get random IDs.
 - With a provider that is not an SDK `TracerProvider`, the adapter cannot set the IDs. A child of a span from another process then does not link to its parent. The adapter logs one warning.
-- For a span from `span`, the adapter starts the OTel span in the opening thread and makes it current there. The delivery thread ends and exports it. See [Mix with raw OpenTelemetry spans](./opentelemetry.mdx#mix-with-raw-opentelemetry-spans).
+- The adapter starts and ends the OTel span in the thread that pushes the anyspan span, and makes it the current OTel span while the anyspan span is current. See [Mix with raw OpenTelemetry spans](./opentelemetry.mdx#mix-with-raw-opentelemetry-spans).
 - The adapter sets the attributes at span end. For a span from `span("name")`, the attributes are the values of `set_attrs` and of `trace_attrs`. For typed span data, the attributes are the `trace_attrs` only. A value that is not a `str`, `bool`, `int`, or `float` becomes its `repr` string.
 - A span with `replay=True` gets the attribute `ai.replay`.
 - A failed span gets the attribute `error.type` and the status `ERROR` with the description `<type>: <message>`.

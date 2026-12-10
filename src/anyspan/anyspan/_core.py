@@ -11,9 +11,9 @@ work-specific data::
 Nesting is automatic: the current span is tracked using a context var.
 
 Every span that starts must also end, in the same process: a span that
-is started and never ended keeps its place in the sink for the life of the
-process (see :class:`QueueSink`).  There are three ways to open a span.
-Use the first one that fits.
+is started and never ended is never reported as finished, and adapters
+keep what they hold for it for the life of the process.  There are three
+ways to open a span.  Use the first one that fits.
 
 1. ``with``, when the work is one block of code.  The span ends when the
    block does, also when it raises::
@@ -39,7 +39,7 @@ Use the first one that fits.
 
 3. The manual API, when you need to set fields before the span starts or
    to control each push.  :func:`create_span` makes the span,
-   :meth:`Span.push` delivers a snapshot of it to the current *sink*, and
+   :meth:`Span.push` hands it to the current *sink*, and
    ``try``/``finally`` makes sure that the span ends::
 
     sp = anyspan.create_span("turn")         # identity only, reports nothing
@@ -68,8 +68,7 @@ start.  Carry the span as data, and push it once, complete, where it ends::
     sp.stamp_end().push()                    # delivered whole
 
 The same API serves blocking and async code: nothing here awaits, so use
-a plain ``with`` inside ``async def`` too.  Opening, pushing and closing a
-span only records it and puts a snapshot on a queue.
+a plain ``with`` inside ``async def`` too.
 
 An adapter processes spans and decides what to do with them::
 
@@ -83,15 +82,17 @@ An adapter processes spans and decides what to do with them::
 Adapters dispatch on the type of ``span.data``.  An adapter that crashes
 is logged and skipped, it never kills the run.
 
-Adapter callbacks run on one background delivery thread, in push order,
-never on the thread that pushed the span.  That is where the I/O to a
-tracing backend belongs.  :func:`flush` waits for the queue to empty; call
-it before a process or a serverless invocation ends.
+Adapter callbacks run in the thread that pushes the span, before the push
+returns, so they must be quick and must not block.  An adapter that talks
+to a tracing backend hands the work to something else: wrap it in
+:func:`threaded` to run it on a thread of its own, or write one that
+queues for a worker task of your event loop.  :func:`flush` waits for the
+adapters that buffer.
 
 :func:`adapter` builds an adapter from a generator function or
 class, using the pytest fixture-style trick.
 
-A :class:`Sink` is what sits *before* the adapters and routes span snapshots.
+A :class:`Sink` is what sits *before* the adapters and routes spans.
 It exists, again, because of the durable execution case: the user can control
 whether spans in the current context get sent to telemetry adapters, collected
 into a list to be pushed later, or discarded.
@@ -115,6 +116,7 @@ from __future__ import annotations
 import contextvars
 import inspect
 import logging
+import time
 from collections.abc import (
     Callable,
     Generator,
@@ -126,7 +128,6 @@ from typing import Any, Protocol, cast, overload, runtime_checkable
 from typing_extensions import TypeVar
 
 from . import data, ids
-from ._queue_sink import QueueSink as QueueSink
 from ._scope import Scope, scope
 from .data import (
     CustomSpanData,
@@ -143,40 +144,37 @@ class Span(data.SpanRecord[data.DataT_co]):
     """A span record that can be pushed to the current sink."""
 
     def push(self) -> None:
-        """Deliver a frozen copy of this span to the current sink.
+        """Hand this span to the current sink.
 
-        The default sink queues the copy for its delivery thread, which
-        drives the registered adapters (see :func:`register`), so this
-        returns without waiting for them.  :func:`use_sink` reroutes
-        pushes within a context to another sink, which is called right
-        here.
-        Each push snapshots the whole span, so keep mutating
-        and push again as the work progresses. The last push with
-        ``ended_at`` set is the complete record.
+        The default sink calls the registered adapters (see
+        :func:`register`) before this returns; :func:`use_sink` reroutes
+        pushes within a context.  The sink gets the span itself, not a
+        copy, so keep mutating and push again as the work progresses. The
+        last push with ``ended_at`` set is the complete record.
 
         Telemetry never kills the run: a sink (or adapter) failure is
         logged and swallowed.
         """
         if not self.id:
             return  # noop: telemetry was off at creation
-        sink = _current_sink.get() or _default_sink
+        sink = _current_sink.get() or _registry_sink
         try:
-            sink.on_push(self.model_copy(deep=True))
+            sink.on_push(self)
         except Exception:
             logger.exception("telemetry sink %r raised in on_push", sink)
 
 
 class Sink(Protocol):
-    """Where :meth:`Span.push` sends span snapshots.
+    """Where :meth:`Span.push` sends spans.
 
-    ``push`` calls the sink in the pushing thread.  When and where the
-    snapshot goes from there is up to the sink: :class:`DictSink` stores
-    it at once, and the default sink queues it for a thread of its own
-    that calls the registered adapters.
+    ``push`` calls the sink in the pushing thread and passes the span
+    itself.  Read what you need before you return, and copy the span
+    (``span.model_copy(deep=True)``) if you keep it: the code that owns
+    it goes on changing it.
     """
 
     def on_push(self, span: Span, /) -> None:
-        """Receive a deep copy of a span at each :meth:`Span.push`.
+        """Receive the span at each :meth:`Span.push`.
 
         :meth:`Span.push` logs an exception that this method raises and
         does not raise it again.
@@ -188,14 +186,14 @@ class Sink(Protocol):
 class AdapterProtocol(Protocol):
     """The callbacks implemented by a telemetry adapter.
 
-    The delivery thread calls them, one at a time and in push order, so
-    they can block on I/O without holding up the code that opened the span.
+    They are called in the thread that pushes the span, before the push
+    returns, and from several threads at once if several push.  They get
+    the span itself: read it, do not change it, and copy it if you keep
+    it.  They must not block.  Wrap an adapter that does I/O in
+    :func:`threaded`.
 
-    An adapter may also define ``on_span_enter(span)``.  :func:`span` calls
-    it in the caller's thread as the span starts, and enters the context
-    manager it returns for as long as the span is open.  Use it only to
-    make the span visible to another tracing library's ambient context; it
-    must not block.
+    An adapter may also define ``flush(timeout=None)``, which
+    :func:`flush` calls, to wait for what it has buffered.
     """
 
     def on_span_start(self, span: Span, /) -> None:
@@ -253,7 +251,8 @@ class DictSink:
         self._ended: dict[str, None] = {}
 
     def on_push(self, span: Span, /) -> None:
-        """Keep ``span`` as the latest snapshot for its id."""
+        """Keep a copy of ``span`` as the latest snapshot for its id."""
+        span = span.model_copy(deep=True)
         self.spans[span.id] = span
         if span.ended_at is not None:
             self._ended.setdefault(span.id)
@@ -283,7 +282,7 @@ def current_span() -> Span | None:
 
 
 def register(adapter: AdapterProtocol | AdapterCallable) -> None:
-    """Add an adapter; the delivery thread calls it for each span."""
+    """Add an adapter; each push calls it, in the pushing thread."""
     for name in ("on_span_start", "on_span_event", "on_span_end"):
         method = getattr(adapter, name, None)
         if (
@@ -300,15 +299,7 @@ def register(adapter: AdapterProtocol | AdapterCallable) -> None:
 
 
 def unregister(adapter: AdapterProtocol | AdapterCallable) -> None:
-    """Remove a previously registered adapter.
-
-    Waits first until the adapter has received every push made so far,
-    like :func:`flush`, so it blocks the calling thread.  In async code,
-    await it in a worker thread so the event loop keeps running::
-
-        await asyncio.to_thread(anyspan.unregister, adapter)
-    """
-    _default_sink.flush()
+    """Remove a previously registered adapter."""
     _adapters.remove(cast("AdapterProtocol", adapter))
 
 
@@ -365,27 +356,6 @@ def create_span(
     While telemetry is off (see :func:`is_enabled`) this returns a noop
     span instead.
     """
-    return _new_span(
-        name_or_data,
-        parent=parent,
-        replay=replay,
-        set_as_current=set_as_current,
-        reserve=False,
-    )
-
-
-def _new_span(
-    name_or_data: str | SpanData,
-    *,
-    parent: Span | None,
-    replay: bool,
-    set_as_current: bool,
-    reserve: bool,
-) -> Span[Any]:
-    # ``reserve`` asks the current sink for room first, and makes a noop
-    # span when it has none.  :func:`span` does that, because its span is
-    # sure to end.  A bare :func:`create_span` may never be pushed here, so
-    # it takes no room until it is.
     if parent is not None and not isinstance(parent, Span):
         raise TypeError("anyspan.create_span parent must be an anyspan.Span")
     if isinstance(name_or_data, str):
@@ -394,17 +364,16 @@ def _new_span(
     else:
         name = name_or_data.kind
         data = name_or_data
-    noop = Span(
-        name=name,
-        data=data,
-        id="",
-        trace_id="",
-        parent_id=None,
-        replay=replay,
-        set_as_current=False,
-    )
     if not is_enabled():
-        return noop
+        return Span(
+            name=name,
+            data=data,
+            id="",
+            trace_id="",
+            parent_id=None,
+            replay=replay,
+            set_as_current=False,
+        )
     parent_record = parent if parent is not None else _current.get()
     if parent_record is None:
         trace_id, parent_id = ids.generate_id("trace"), None
@@ -412,15 +381,10 @@ def _new_span(
     else:
         trace_id, parent_id = parent_record.trace_id, parent_record.id
         trace_attrs = dict(parent_record.trace_attrs)
-    span_id = ids.generate_id("span")
-    if reserve:
-        admit = getattr(_current_sink.get() or _default_sink, "admit", None)
-        if admit is not None and not admit(span_id):
-            return noop
     return Span(
         name=name,
         data=data,
-        id=span_id,
+        id=ids.generate_id("span"),
         trace_id=trace_id,
         parent_id=parent_id,
         replay=replay,
@@ -545,12 +509,14 @@ def push_all(spans: Iterable[Span | Mapping[str, Any]]) -> None:
 
 
 def flush(timeout: float | None = None) -> bool:
-    """Wait until the adapters have received every push made so far.
+    """Wait for the adapters that buffer to deliver what they hold.
 
-    Pushes are queued and the adapters run on a background thread, so
-    spans can still be on their way when your code moves on.  Call this
-    before a process exits, before a serverless invocation returns, or in
-    a test before reading what an adapter recorded.
+    Adapters are called before a push returns, so most code never needs
+    this.  It matters for an adapter that hands spans on to something
+    else, such as :func:`threaded` or an OpenTelemetry batch processor:
+    call it before a serverless invocation returns, or in a test before
+    reading what such an adapter recorded.  It calls ``flush(timeout)``
+    on each registered adapter that has one.
 
     It blocks the calling thread.  In async code, await it in a worker
     thread so the event loop keeps running::
@@ -558,13 +524,25 @@ def flush(timeout: float | None = None) -> bool:
         await asyncio.to_thread(anyspan.flush)
         delivered = await asyncio.to_thread(anyspan.flush, 5.0)  # timeout
 
-    It waits for anyspan's own queue only.  An adapter that buffers, such
-    as an OpenTelemetry batch processor, has its own flush.
-
-    Returns ``False`` if ``timeout`` seconds passed first.  Interpreter
-    exit flushes with a timeout on its own.
+    ``timeout`` is in seconds, for all adapters together.  Returns
+    ``False`` if an adapter did not finish in time or raised.
     """
-    return _default_sink.flush(timeout)
+    deadline = None if timeout is None else time.monotonic() + timeout
+    flushed = True
+    for entry in list(_adapters):
+        flush_entry = getattr(entry, "flush", None)
+        if flush_entry is None:
+            continue
+        left = (
+            None if deadline is None else max(0.0, deadline - time.monotonic())
+        )
+        try:
+            if flush_entry(left) is False:
+                flushed = False
+        except Exception:
+            logger.exception("telemetry adapter %r raised in flush", entry)
+            flushed = False
+    return flushed
 
 
 class _RegistrySink:
@@ -588,37 +566,31 @@ class _RegistrySink:
     """
 
     def __init__(self) -> None:
-        self._views: dict[str, Span] = {}
+        # The number of events of each open span that adapters have seen.
+        self._seen: dict[str, int] = {}
 
     def on_push(self, span: Span, /) -> None:
         if span.started_at is None:
             return
-        view = self._views.get(span.id)
-        if view is None:
-            view = span
-            self._views[view.id] = view
-            _dispatch(lambda a: a.on_span_start(view))
-            fresh = list(view.events)
-        else:
-            seen = len(view.events)
-            # we need to preserve the view's identity
-            # but update all of the fields
-            view.__dict__.update(span.__dict__)
-            fresh = view.events[seen:]
+        seen = self._seen.get(span.id)
+        fresh = span.events[seen or 0 :]
+        # Recorded before the callbacks run, so that a push made from
+        # inside one of them does not deliver the same thing twice.
+        self._seen[span.id] = len(span.events)
+        if seen is None:
+            _dispatch(lambda a: a.on_span_start(span))
         for event in fresh:
             # the default binds `event` now; a plain lambda would trip B023
             def call(a: AdapterProtocol, ev: SpanEvent = event) -> None:
-                return a.on_span_event(view, ev)
+                return a.on_span_event(span, ev)
 
             _dispatch(call)
-        if view.ended_at is not None:
-            del self._views[view.id]
-            _dispatch(lambda a: a.on_span_end(view))
+        if span.ended_at is not None:
+            self._seen.pop(span.id, None)
+            _dispatch(lambda a: a.on_span_end(span))
 
 
-# Pushes outside ``use_sink`` go here: a queue and a thread in front of the
-# adapter registry.
-_default_sink = QueueSink(_RegistrySink())
+_registry_sink = _RegistrySink()
 
 
 # adapter registry utilities
@@ -703,19 +675,17 @@ def _span_impl(
     replay: bool,
     set_as_current: bool,
 ) -> Generator[Span[Any], None, None]:
-    sp: Span[Any] = _new_span(
+    sp: Span[Any] = create_span(
         name_or_data,
         parent=parent,
         replay=replay,
         set_as_current=set_as_current,
-        reserve=True,
     )
     if not sp.id:
         # noop: no timestamps, no pushes, never current
         yield sp
         return
     sp.stamp_start()
-    exit_hooks = _enter_hooks(sp)
     sp.push()
     token = _current.set(sp) if set_as_current else None
     try:
@@ -740,11 +710,6 @@ def _span_impl(
                     misordered = True
         sp.ended_at = now_ns()
         sp.push()
-        for exit_hook in reversed(exit_hooks):
-            try:
-                exit_hook(None, None, None)
-            except Exception:
-                logger.exception("telemetry on_span_enter exit raised")
         if misordered:
             raise RuntimeError(
                 f"span {sp.name!r} closed out of order: it is not the "
@@ -754,30 +719,6 @@ def _span_impl(
                 "opening task; open overlapping spans with "
                 "set_as_current=False."
             )
-
-
-def _enter_hooks(sp: Span[Any]) -> list[Callable[..., Any]]:
-    """Enter each adapter's optional ``on_span_enter`` context for ``sp``.
-
-    Returns the ``__exit__`` methods to call when the span closes.  A sink
-    routed with :func:`use_sink` replaces the adapters, so then there is
-    nothing to enter.
-    """
-    exits: list[Callable[..., Any]] = []
-    if _current_sink.get() is not None:
-        return exits
-    for entry in list(_adapters):
-        enter = getattr(entry, "on_span_enter", None)
-        if enter is None:
-            continue
-        try:
-            context = enter(sp)
-            if context is not None:
-                context.__enter__()
-                exits.append(context.__exit__)
-        except Exception:
-            logger.exception("telemetry adapter %r raised", entry)
-    return exits
 
 
 class AdapterMixin(AdapterProtocol):
@@ -790,14 +731,7 @@ class AdapterMixin(AdapterProtocol):
     # Name-mangled so the driver's bookkeeping can never collide with
     # an attribute of the class it is mixed into; created lazily so
     # that class keeps its ``__init__`` entirely to itself.
-    #
-    # Each generator runs in a context of its own, copied from its parent
-    # span's.  All generators share the delivery thread, so without this a
-    # vendor SDK that tracks its current span in a context variable would
-    # see the spans of unrelated traces as nested.
-    __live: (
-        dict[str, tuple[Generator[None, Any, None], contextvars.Context]] | None
-    ) = None
+    __live: dict[str, Generator[None, Any, None]] | None = None
 
     # Positional-only params on all overridable methods, so overrides
     # are free to pick their own names.
@@ -816,17 +750,13 @@ class AdapterMixin(AdapterProtocol):
         gen = self(span)
         if gen is None:
             return
-        if self.__live is None:
-            self.__live = {}
-        parent = self.__live.get(span.parent_id or "")
-        context = (
-            parent[1].copy() if parent is not None else contextvars.Context()
-        )
         try:
-            context.run(next, gen)
+            next(gen)
         except StopIteration:
             return  # returned before yielding: opted out of this span
-        self.__live[span.id] = gen, context
+        if self.__live is None:
+            self.__live = {}
+        self.__live[span.id] = gen
 
     def on_span_event(self, span: Span, event: SpanEvent, /) -> None:
         """Send ``event`` to the generator of ``span``.
@@ -835,12 +765,11 @@ class AdapterMixin(AdapterProtocol):
         including its end.
         """
         live = self.__live
-        entry = live.get(span.id) if live is not None else None
-        if live is None or entry is None:
+        gen = live.get(span.id) if live is not None else None
+        if live is None or gen is None:
             return  # opted out, span already ended, or start raised
-        gen, context = entry
         try:
-            context.run(gen.send, event)
+            gen.send(event)
         except StopIteration:
             # Finished mid-span: opted out of the rest of this span,
             # including its end.
@@ -856,15 +785,14 @@ class AdapterMixin(AdapterProtocol):
 
         Raises :class:`RuntimeError` if the generator yields again.
         """
-        entry = self.__live.pop(span.id, None) if self.__live else None
-        if entry is None:  # opted out, or start raised (and was logged)
+        gen = self.__live.pop(span.id, None) if self.__live else None
+        if gen is None:  # opted out, or start raised (and was logged)
             return
-        gen, context = entry
         try:
-            context.run(next, gen)
+            next(gen)
         except StopIteration:
             return
-        context.run(gen.close)
+        gen.close()
         raise RuntimeError("adapter generator yielded again after span end")
 
 

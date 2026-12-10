@@ -1,6 +1,6 @@
 # anyspan
 
-anyspan records spans of work in Python 3.11+ and sends them to adapters that you register. A span is a Pydantic model, so you can store it as JSON and push it again later from another process. Blocking and async code use the same API. Adapters run on a background thread, so a span does not wait for your tracing backend.
+anyspan records spans of work in Python 3.11+ and sends them to adapters that you register. A span is a Pydantic model, so you can store it as JSON and push it again later from another process. Blocking and async code use the same API, and anyspan starts no thread and no task of its own.
 
 ## Install
 
@@ -34,7 +34,6 @@ def search(query: str) -> list[str]:
 anyspan.register(ConsoleAdapter())
 with anyspan.span("answer"):
     search("cities in France")
-anyspan.flush()
 ```
 
 The console adapter prints one line when each span starts, one line for each event, and the tree when the root span ends:
@@ -48,7 +47,7 @@ answer  0.00s
 └─ search (query='cities in France')  0.00s
 ```
 
-Adapters run on a background thread, so opening a span does not wait for them. `anyspan.flush()` waits until they have received the spans. Use the same `with` in async code. Nothing in anyspan needs `await`:
+anyspan calls the adapters before the `with` block returns. Use the same `with` in async code. Nothing in anyspan needs `await`:
 
 ```python
 import asyncio
@@ -68,7 +67,6 @@ async def main() -> None:
     anyspan.register(ConsoleAdapter())
     with anyspan.span("answer"):
         await search("cities in France")
-    await asyncio.to_thread(anyspan.flush)
 
 
 asyncio.run(main())
@@ -78,13 +76,13 @@ Recording is off until you register an adapter or route a sink. A span made whil
 
 ## Documentation
 
-- [Async code and the delivery thread](https://anyspan.vercel.app/docs/delivery) explains what runs in your code, what runs on the background thread, and when to call `flush`.
+- [Async code and slow adapters](https://anyspan.vercel.app/docs/slow-adapters) explains where adapters run and how to send spans to a slow backend.
 - [When spans record](https://anyspan.vercel.app/docs/when-spans-record) explains the off path, sinks, and threads.
 - [Write an adapter](https://anyspan.vercel.app/docs/write-an-adapter) shows how to send spans to your own backend.
 - [Export to OpenTelemetry](https://anyspan.vercel.app/docs/opentelemetry) shows how to send spans to an OTLP endpoint.
 - [API reference](https://anyspan.vercel.app/docs/reference) lists each public name.
 
-The [examples](https://github.com/anbuzin/anyspan/blob/main/examples/README.md) are 12 scripts that run as written. They show typed span data, a JSONL exporter, server-sent events, FastAPI, Temporal, a queue handoff, thread pools, and tests.
+The [examples](https://github.com/anbuzin/anyspan/blob/main/examples/README.md) are 13 scripts that run as written. They show typed span data, a JSONL exporter, server-sent events, FastAPI, Temporal, a queue handoff, thread pools, and tests.
 
 ## Contributing
 
@@ -99,7 +97,7 @@ uv run --frozen ty check
 uv run --frozen pytest -q
 ```
 
-The public API is in `src/anyspan/anyspan/_core.py`. `src/anyspan/anyspan/_queue_sink.py` is the default sink: the queue and the thread that calls the adapters.
+The public API is in `src/anyspan/anyspan/_core.py`. `src/anyspan/anyspan/_threaded.py` is the `threaded` wrapper: a queue and a thread for an adapter that blocks.
 
 ## License
 

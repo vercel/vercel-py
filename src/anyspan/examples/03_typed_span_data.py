@@ -30,7 +30,6 @@ async def main():
     try:
         with telemetry.span(SearchData(query="tracing")) as span:
             span.data.hits = 3
-        telemetry.flush()
         stored = span.model_dump(mode="json")
         typed = telemetry.Span[SearchData].model_validate(stored)
         restored = telemetry.Span.model_validate(stored)

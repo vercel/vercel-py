@@ -47,7 +47,6 @@ async def main():
         assert response.status_code == 200
         assert response.json()["request_id"] == "req_42"
         assert response.json()["trace_id"] == response.headers["x-trace-id"]
-        telemetry.flush()
         print(response.json())
         print("header matches child trace:", response.headers["x-trace-id"])
     finally:

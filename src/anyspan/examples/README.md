@@ -16,5 +16,6 @@ Run these commands from the repository root. Braintrust uses a marked logger sta
 | [10_queue_trace_handoff.py](10_queue_trace_handoff.py) | Both | JSON span handoff to a separate worker process | `uv run --frozen python examples/10_queue_trace_handoff.py` |
 | [11_blocking_thread_pool.py](11_blocking_thread_pool.py) | Blocking | Explicit parent spans for thread-pool work | `uv run --frozen python examples/11_blocking_thread_pool.py` |
 | [12_testing_spans.py](12_testing_spans.py) | Async | Deterministic records and disabled telemetry checks | `uv run --frozen python examples/12_testing_spans.py` |
+| [13_slow_backends.py](13_slow_backends.py) | Both | `threaded` for a blocking backend, and a worker task for an async one | `uv run --frozen python examples/13_slow_backends.py` |
 
 The JSONL example intentionally logs an exporter failure and continues. Replay suppression does not deduplicate activity retries or explicitly repeated exports. The SSE test client buffers the response; it does not prove incremental delivery over a network.

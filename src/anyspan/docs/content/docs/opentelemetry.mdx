@@ -41,14 +41,14 @@ try:
         with anyspan.span("charge") as charge:
             charge.add_event("card_checked")
 finally:
-    adapter.shutdown()
     anyspan.unregister(adapter)
+    adapter.shutdown()
 ```
 
 The script prints nothing. The backend gets a `checkout` span with the attribute `order_id`, and a `charge` child span with the event `card_checked`.
 
-- The adapter makes and ends the OTel spans on anyspan's delivery thread. An export does not block your code or your event loop, also with `SimpleSpanProcessor`. `BatchSpanProcessor` sends fewer requests.
-- Call `adapter.shutdown()` before the process exits. It waits for the delivery thread, then sends the spans that are still in the batch. After shutdown, the provider exports nothing. `adapter.flush()` does the same and keeps the provider running. Both block the calling thread. In async code, call them with `asyncio.to_thread`.
+- Use `BatchSpanProcessor`. It exports in a thread of its own. The adapter starts and ends the OTel spans in your code, and `SimpleSpanProcessor` exports inside that call, which blocks your code and your event loop.
+- Call `adapter.shutdown()` before the process exits. It sends the spans that are still in the batch. After shutdown, the provider exports nothing. `adapter.flush(timeout=None)` sends the batch and keeps the provider running, and `anyspan.flush()` calls it. Both block the calling thread. In async code, call them with `asyncio.to_thread`.
 - Without `tracer_provider`, the adapter uses the global provider of `opentelemetry.trace`.
 
 For how the adapter maps IDs, attributes, events, and errors, see [`OtelAdapter`](./reference.mdx#oteladapter). [`examples/06_otel.py`](https://github.com/anbuzin/anyspan/blob/main/examples/06_otel.py) exports from async code and from a thread to an in-memory exporter and checks the parent IDs.
@@ -57,7 +57,7 @@ For how the adapter maps IDs, attributes, events, and errors, see [`OtelAdapter`
 
 A raw OTel span that you open inside an anyspan span becomes its child. An anyspan span that you open inside a raw OTel span becomes the child of that span and takes its trace ID.
 
-For this, `anyspan.span` starts the OTel span in your thread and makes it the current OTel span. Starting an OTel span is work in memory. The delivery thread sets its attributes and ends it, and the export happens there. Inside the block, `opentelemetry.trace.get_current_span()` returns that span. A span from `create_span` or `push_all` gets its OTel span on the delivery thread and is never the current OTel span.
+The adapter starts the OTel span when the anyspan span starts, and makes it the current OTel span for as long as the anyspan span is the current span. Inside the block, `opentelemetry.trace.get_current_span()` returns that span.
 
 ## Keep sensitive data out of the export
 

@@ -23,7 +23,6 @@ async def main():
                     raise ValueError("upstream unavailable")
             except ValueError:
                 answer.set_attrs(fallback="cached weather")
-        telemetry.flush()  # blocks; fine at the end of a script
         print("User receives the cached answer despite the upstream error.")
     finally:
         telemetry.unregister(adapter)

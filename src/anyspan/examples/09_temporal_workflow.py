@@ -55,7 +55,6 @@ async def main():
             spans = await handle.result()
             history = await handle.fetch_history()
         assert len(batches) == 1 and batches[0] == spans
-        telemetry.flush()
         print(
             "Activity span IDs = returned IDs:", [span["id"] for span in spans]
         )

@@ -3,11 +3,11 @@ title: "Write an adapter"
 description: "Send spans to your backend with a class or generator adapter."
 ---
 
-An adapter sends spans to your backend. Write it as a class with three callbacks, or as a generator with the `adapter` decorator, then pass it to `register`. anyspan calls an adapter on its delivery thread, not in the code that opened the span.
+An adapter sends spans to your backend. Write it as a class with three callbacks, or as a generator with the `adapter` decorator, then pass it to `register`. anyspan calls an adapter in the code that pushes the span, so its callbacks must be quick.
 
 ## Write a class with three callbacks
 
-Give the class `on_span_start`, `on_span_event`, and `on_span_end`. Write each callback with `def`. `register` raises `TypeError` for an `async def` callback.
+Give the class `on_span_start`, `on_span_event`, and `on_span_end`. Write each callback with `def`. `register` raises `TypeError` for an `async def` callback. A callback gets the span itself: read it, do not change it, and copy it if you keep it.
 
 This adapter writes each finished span as one line of JSON to `spans.jsonl`:
 
@@ -35,10 +35,11 @@ class JsonLinesAdapter:
             file.write(json.dumps(record) + "\n")
 
 
-anyspan.register(JsonLinesAdapter("spans.jsonl"))
+adapter = anyspan.threaded(JsonLinesAdapter("spans.jsonl"))
+anyspan.register(adapter)
 with anyspan.span("invoice") as span:
     span.set_attrs(invoice_id="inv_123")
-anyspan.flush()
+adapter.flush()
 with open("spans.jsonl") as file:
     print(json.loads(file.readline())["data"])
 ```
@@ -47,9 +48,9 @@ with open("spans.jsonl") as file:
 {'kind': 'custom', 'attrs': {'invoice_id': 'inv_123'}}
 ```
 
-The callback writes the file directly. The delivery thread calls it, so the write does not block the code that opened the span, and it does not block an event loop. `anyspan.flush()` waits for the adapter before the script reads the file. See [Async code and the delivery thread](delivery.mdx).
+The callback writes a file, which blocks. `anyspan.threaded` moves the adapter to a thread of its own, so the write does not stop the code that opens the span, and it does not stop an event loop. `adapter.flush()` waits for the write before the script reads the file. See [Async code and slow adapters](slow-adapters.mdx).
 
-The delivery thread makes one call at a time. While a callback waits for the network, the other spans wait on the queue. For a slow backend, collect the spans in the callback and send them in batches.
+A callback that only keeps the span in memory needs no wrapper. Several threads can push spans at the same time, so the callbacks of an adapter without a wrapper can run at the same time.
 
 ## Write a generator adapter
 
@@ -79,7 +80,6 @@ try:
         raise ValueError("card declined")
 except ValueError:
     pass
-anyspan.flush()
 ```
 
 ```text
@@ -91,7 +91,6 @@ end charge error: type='ValueError' message='card declined'
 - To skip a span, return before the first `yield`.
 - Loop until the `yield` returns `None`. A single bare `yield` runs your end code at the first event.
 - A failed span ends the loop like any other span. Read `span.error` after the loop.
-- Each generator runs in its own context, copied from the generator of the parent span. A vendor SDK that keeps its current span in a context variable sees the same nesting as your spans.
 
 To keep settings such as an API key, put `@anyspan.adapter` on a class whose `__call__` is the generator. Then register an instance. [`examples/04_braintrust_adapter.py`](https://github.com/anbuzin/anyspan/blob/main/examples/04_braintrust_adapter.py) wraps the spans of a vendor SDK.
 
@@ -137,7 +136,6 @@ try:
         pass
 finally:
     root.stamp_end().push()
-anyspan.flush()
 ```
 
 ```text
@@ -147,13 +145,3 @@ start child {'request_id': 'req_2'}
 ```
 
 To record a failure on the root span, pass the exception: `root.stamp_end(error=exc)`.
-
-## Reach the code that opens the span
-
-The three callbacks run on the delivery thread, so they cannot see the context of the code that opened the span. Some tracing libraries keep a current span in that context. To put your span there, give the adapter an `on_span_enter(span)` method that returns a context manager:
-
-- `span` calls `on_span_enter` in the thread that opens the span, after it sets `started_at` and before the first push.
-- The context manager stays entered until the span ends.
-- A span from `create_span` does not get the call. Inside `use_sink`, no span gets it.
-
-Do no I/O in `on_span_enter`. It runs in the code that you measure. `OtelAdapter` uses it to start the OpenTelemetry span and make it current, so that raw OpenTelemetry spans nest under anyspan spans.

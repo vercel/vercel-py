@@ -2,7 +2,7 @@
   "title": "anyspan",
   "pages": [
     "index",
-    "delivery",
+    "slow-adapters",
     "when-spans-record",
     "write-an-adapter",
     "opentelemetry",

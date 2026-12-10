@@ -6,7 +6,11 @@ import pytest
 
 import anyspan as telemetry
 from anyspan._core import _current
-from anyspan._core import _default_sink as delivery
+
+
+@pytest.fixture(params=["asyncio", "trio"])
+def anyio_backend(request: pytest.FixtureRequest) -> str:
+    return str(request.param)
 
 
 class Recorder:
@@ -59,17 +63,3 @@ def _restore_current_span() -> Iterator[None]:
         yield
     finally:
         _current.set(None)
-
-
-@pytest.fixture(autouse=True)
-def inline_delivery() -> Iterator[None]:
-    """Run adapters in the pushing thread, so a test reads them at once.
-
-    ``tests/test_delivery.py`` turns this off to cover the delivery thread.
-    """
-    delivery.flush(5)
-    delivery.inline = True
-    try:
-        yield
-    finally:
-        delivery.inline = False
