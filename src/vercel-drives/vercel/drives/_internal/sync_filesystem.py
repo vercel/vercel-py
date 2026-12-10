@@ -15,6 +15,7 @@ from vercel.drives._internal.filesystem import (
     RemotePath,
     StreamCore,
 )
+from vercel.drives._internal.fs_api import DriveFsError
 from vercel.drives._internal.scope import (
     DriveDirectoryEntry,
     ScopeState,
@@ -68,7 +69,7 @@ class SyncDriveReadStream:
 
 
 class SyncDriveFilesystem:
-    """Drive filesystem operations; enter to flush attempted writes on exit."""
+    """Drive filesystem operations; clean scope exit flushes confirmed writes."""
 
     def __init__(self, core: FilesystemCore) -> None:
         self._core = core
@@ -100,16 +101,20 @@ class SyncDriveFilesystem:
                 cleanup_error = RuntimeError(
                     "Drive filesystem scope exited with operations still in progress"
                 )
-            try:
+            if exc is None and not unclosed and cleanup_error is None:
                 iter_coroutine(self._state.flush_pending())
-            except BaseException as error:
-                if cleanup_error is not None:
-                    error.__cause__ = cleanup_error
+        except BaseException as error:
+            if cleanup_error is None:
                 cleanup_error = error
+            else:
+                cleanup_error.__cause__ = error
         finally:
             self._state.end_close()
         if exc is not None and cleanup_error is not None:
-            raise exc.with_traceback(traceback) from cleanup_error
+            exc.add_note(
+                f"Drive filesystem cleanup failed: {type(cleanup_error).__name__}: {cleanup_error}"
+            )
+            return
         if exc is None and unclosed:
             unclosed_error = RuntimeError(
                 "Drive filesystem scope exited with an open writable file"
@@ -178,8 +183,11 @@ class SyncDriveFilesystem:
         self._state.attempted()
         try:
             iter_coroutine(self._core.write_bytes(target, data, mode=mode, if_revision=if_revision))
-        finally:
-            self._state.completed()
+        except BaseException:
+            self._state.completed(succeeded=False)
+            raise
+        else:
+            self._state.completed(succeeded=True)
 
     def write_text(
         self,
@@ -213,8 +221,16 @@ class SyncDriveFilesystem:
             iter_coroutine(
                 self._core.mkdir(target, recursive=recursive, mode=mode, if_revision=if_revision)
             )
-        finally:
-            self._state.completed()
+        except DriveFsError as error:
+            self._state.completed(
+                succeeded=error.code != "revision_conflict" and (error.applied_ops or 0) > 0
+            )
+            raise
+        except BaseException:
+            self._state.completed(succeeded=False)
+            raise
+        else:
+            self._state.completed(succeeded=True)
 
     def remove(
         self,
@@ -228,8 +244,11 @@ class SyncDriveFilesystem:
         self._state.attempted()
         try:
             iter_coroutine(self._core.remove(target, recursive=recursive, if_revision=if_revision))
-        finally:
-            self._state.completed()
+        except BaseException:
+            self._state.completed(succeeded=False)
+            raise
+        else:
+            self._state.completed(succeeded=True)
 
     def rename(
         self,
@@ -244,20 +263,58 @@ class SyncDriveFilesystem:
         self._state.attempted()
         try:
             iter_coroutine(self._core.rename(source_path, target, if_revision=if_revision))
-        finally:
-            self._state.completed()
+        except BaseException:
+            self._state.completed(succeeded=False)
+            raise
+        else:
+            self._state.completed(succeeded=True)
 
-    async def _submit_batch(self, ops: Sequence[Mapping[str, Any]]) -> None:
-        self._state.attempted()
+    async def _submit_batch(
+        self, ops: Sequence[Mapping[str, Any]], *, flush: bool, if_revision: str | None
+    ) -> DriveFsFlushResult | None:
+        dirty_before = self._state.attempted(snapshot=flush)
         try:
-            await self._core.batch(ops)
-        finally:
-            self._state.completed()
+            result = await self._core.batch(ops, flush=flush, if_revision=if_revision)
+        except DriveFsError as error:
+            # A batch only reports its completed server flush in an error
+            # after at least one operation has run. A revision in a conflict
+            # response is not a confirmation that anything was flushed.
+            confirmed_flush = (
+                flush
+                and error.code != "revision_conflict"
+                and error.revision_present
+                and (error.applied_ops or 0) > 0
+            )
+            flushed = DriveFsFlushResult(revision=error.revision) if confirmed_flush else None
+            self._state.completed(
+                succeeded=error.code != "revision_conflict" and (error.applied_ops or 0) > 0,
+                flushed=flushed,
+                dirty_before=dirty_before,
+            )
+            raise
+        except BaseException:
+            self._state.completed(succeeded=False)
+            raise
+        else:
+            self._state.completed(succeeded=True, flushed=result, dirty_before=dirty_before)
+            return result
 
-    def batch(self, *, cwd: RemotePath | None = None) -> SyncDriveBatch:
-        """Stage ordered changes, submitted on successful batch exit."""
+    def batch(
+        self, *, cwd: RemotePath | None = None, flush: bool = False, if_revision: str | None = None
+    ) -> SyncDriveBatch:
+        """Stage ordered changes, submitted on successful batch exit.
+
+        `if_revision` checks the Drive revision at batch start. With `flush`,
+        the server flushes after the last operation and `batch.last_flush` holds
+        its result. A batch is not atomic and a failure may leave changes.
+        """
         self._state.check()
-        return SyncDriveBatch(self._submit_batch, lambda path: resolve_path(path, cwd))
+        return SyncDriveBatch(
+            self._submit_batch,
+            lambda path: resolve_path(path, cwd),
+            flush=flush,
+            if_revision=if_revision,
+        )
 
     def flush(self) -> DriveFsFlushResult:
         """Flush all pending Drive writes, including writes by other callers."""
@@ -358,7 +415,7 @@ class SyncDriveFilesystem:
             permissions=permissions,
             ref=ref,
             if_revision=if_revision,
-            on_write_attempt=self._state.attempted,
+            on_write_attempt=self._state.writer_attempted,
             on_open=self._state.writer_opened,
             on_close=self._state.writer_closed,
         )
@@ -392,10 +449,19 @@ class SyncDriveFilesystem:
             else SyncByteStreamRuntime.reader(content)
         )
         target = resolve_path(path)
-        self._state.attempted()
+        dirty_before = self._state.attempted(snapshot=True)
         try:
-            return iter_coroutine(
+            result = iter_coroutine(
                 self._core.import_archive(stream, path=target, if_revision=if_revision)
             )
-        finally:
-            self._state.completed()
+        except DriveFsError as error:
+            self._state.completed(
+                succeeded=error.code != "revision_conflict" and (error.entries_applied or 0) > 0
+            )
+            raise
+        except BaseException:
+            self._state.completed(succeeded=False)
+            raise
+        else:
+            self._state.completed(succeeded=True, flushed=result, dirty_before=dirty_before)
+            return result

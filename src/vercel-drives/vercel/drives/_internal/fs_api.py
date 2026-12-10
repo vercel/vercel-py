@@ -8,6 +8,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager
 from typing import Any, TypeVar, cast
 
+import anyio
 from httpx2 import Response
 from httpx2._types import QueryParamTypes
 
@@ -23,7 +24,7 @@ from vercel._internal.core.http import (
 )
 from vercel._internal.core.url import format_url_path
 from vercel.drives._internal.api_client import DriveApiClient, _user_agent
-from vercel.drives._internal.errors import DriveApiError
+from vercel.drives._internal.errors import DriveApiError, DriveBusyError
 from vercel.drives._internal.options import DriveCredentials
 from vercel.drives._internal.retry import RETRIES, _is_retryable, _retry_delay
 
@@ -44,10 +45,6 @@ class DriveFsError(DriveApiError):
         super().__init__(response, message, data=data)
         self.status = self.status_code
         self.code = self.code or "unknown"
-        retry_after = response.headers.get("retry-after", "").strip()
-        self.retry_after = (
-            int(retry_after) if retry_after.isascii() and retry_after.isdigit() else None
-        )
         error = data.get("error") if isinstance(data, dict) else None
         fields = error if isinstance(error, dict) else {}
         self.pending = fields.get("pending") if self.code == "revision_conflict" else None
@@ -61,6 +58,128 @@ class DriveFsError(DriveApiError):
             revision is None or isinstance(revision, str)
         )
         self.revision = revision if isinstance(revision, str) else None
+
+
+class DriveFileNotFoundError(DriveFsError):
+    """The filesystem API returned ``ENOENT``."""
+
+
+class DriveFileExistsError(DriveFsError):
+    """The filesystem API returned ``EEXIST``."""
+
+
+class DriveNotADirectoryError(DriveFsError):
+    """The filesystem API returned ``ENOTDIR``."""
+
+
+class DriveIsADirectoryError(DriveFsError):
+    """The filesystem API returned ``EISDIR``."""
+
+
+class DriveDirectoryNotEmptyError(DriveFsError):
+    """The filesystem API returned ``ENOTEMPTY``."""
+
+
+class DriveNoSpaceError(DriveFsError):
+    """The filesystem API returned ``ENOSPC``."""
+
+
+class DrivePermissionError(DriveFsError):
+    """The filesystem API returned ``EACCES``."""
+
+
+class DriveReadOnlyError(DriveFsError):
+    """The filesystem API returned ``EROFS``."""
+
+
+class DriveNotSupportedError(DriveFsError):
+    """The filesystem API returned ``ENOTSUP``."""
+
+
+class DriveFileTooLargeError(DriveFsError):
+    """The filesystem API returned ``EFBIG``."""
+
+
+class DriveRevisionConflictError(DriveFsError):
+    """The requested revision does not match, or unflushed writes exist.
+
+    ``pending`` is True for unflushed writes, False for a mismatched
+    revision, and None when the server did not provide a valid value.
+    """
+
+
+class DriveSnapshotDeletedError(DriveFsError):
+    """The filesystem API returned ``snapshot_deleted``."""
+
+
+class _DriveFsBusyError(DriveFsError, DriveBusyError):
+    """A busy error from the filesystem is also a filesystem error."""
+
+
+class DriveNotReadyError(DriveFsError):
+    """The filesystem API returned ``not_ready``."""
+
+
+class DriveUnsupportedFormatError(DriveFsError):
+    """The filesystem API returned ``unsupported_format``."""
+
+
+class DriveRangeNotSatisfiableError(DriveFsError):
+    """The filesystem API returned ``range_not_satisfiable``."""
+
+
+class DriveRequestTimeoutError(DriveFsError):
+    """The filesystem API returned ``request_timeout``."""
+
+
+class DriveBadRequestError(DriveFsError):
+    """The filesystem API returned ``bad_request``."""
+
+
+class DriveForbiddenError(DriveFsError):
+    """The filesystem API returned ``forbidden``."""
+
+
+class DriveRateLimitError(DriveFsError):
+    """The filesystem API returned ``rate_limit_exceeded``."""
+
+
+class DriveThrottledError(DriveFsError):
+    """The drive became too busy; a mutation may have partially succeeded."""
+
+
+_FS_ERROR_TYPES: dict[str, type[DriveFsError]] = {
+    "ENOENT": DriveFileNotFoundError,
+    "EEXIST": DriveFileExistsError,
+    "ENOTDIR": DriveNotADirectoryError,
+    "EISDIR": DriveIsADirectoryError,
+    "ENOTEMPTY": DriveDirectoryNotEmptyError,
+    "ENOSPC": DriveNoSpaceError,
+    "EACCES": DrivePermissionError,
+    "EROFS": DriveReadOnlyError,
+    "ENOTSUP": DriveNotSupportedError,
+    "EFBIG": DriveFileTooLargeError,
+    "revision_conflict": DriveRevisionConflictError,
+    "snapshot_deleted": DriveSnapshotDeletedError,
+    "drive_busy": _DriveFsBusyError,
+    "not_ready": DriveNotReadyError,
+    "unsupported_format": DriveUnsupportedFormatError,
+    "range_not_satisfiable": DriveRangeNotSatisfiableError,
+    "request_timeout": DriveRequestTimeoutError,
+    "bad_request": DriveBadRequestError,
+    "forbidden": DriveForbiddenError,
+    "rate_limit_exceeded": DriveRateLimitError,
+    "throttled": DriveThrottledError,
+}
+
+
+def drive_fs_error(response: Response) -> DriveFsError:
+    """Map the response code, not its HTTP status, to a catchable error."""
+    _, data = extract_structured_error(response)
+    error = data.get("error") if isinstance(data, dict) else None
+    code = error.get("code") if isinstance(error, dict) else None
+    error_type = _FS_ERROR_TYPES.get(code, DriveFsError) if isinstance(code, str) else DriveFsError
+    return error_type(response)
 
 
 def _nonnegative_int(value: object) -> int | None:
@@ -153,7 +272,7 @@ class DriveFilesystemAPI:
                 read_response=ReadResponsePolicy.ALWAYS,
             )
             if not response.is_success:
-                raise DriveFsError(response)
+                raise drive_fs_error(response)
             return response
 
         if (method.upper() == "GET" and operation in _READ_OPS) or (
@@ -198,7 +317,7 @@ class DriveFilesystemAPI:
             )
             if not stream.response.is_success:
                 try:
-                    raise DriveFsError(stream.response)
+                    raise drive_fs_error(stream.response)
                 finally:
                     await stream.aclose()
             return stream
@@ -255,15 +374,54 @@ class DriveFilesystemAPI:
                     raise TypeError("byte stream must return bytes")
                 if not chunk:
                     break
-                await request.write(chunk)
+                try:
+                    await request.write(chunk)
+                except (anyio.BrokenResourceError, anyio.ClosedResourceError) as write_error:
+                    # An early rejection can close the body stream before its
+                    # buffered HTTP error has been exposed by finish().
+                    try:
+                        stream = await request.finish()
+                    except (anyio.BrokenResourceError, anyio.ClosedResourceError) as finish_error:
+                        raise write_error from finish_error
+                    try:
+                        if not stream.response.is_success:
+                            raise drive_fs_error(stream.response)
+                    finally:
+                        await stream.aclose()
+                    raise
             stream = await request.finish()
             try:
                 response = stream.response
                 if not response.is_success:
-                    raise DriveFsError(response)
+                    raise drive_fs_error(response)
                 return response
             finally:
                 await stream.aclose()
 
 
-__all__ = ["DriveFilesystemAPI", "DriveFsError"]
+__all__ = [
+    "DriveFilesystemAPI",
+    "DriveFsError",
+    "drive_fs_error",
+    "DriveFileNotFoundError",
+    "DriveFileExistsError",
+    "DriveNotADirectoryError",
+    "DriveIsADirectoryError",
+    "DriveDirectoryNotEmptyError",
+    "DriveNoSpaceError",
+    "DrivePermissionError",
+    "DriveReadOnlyError",
+    "DriveNotSupportedError",
+    "DriveFileTooLargeError",
+    "DriveRevisionConflictError",
+    "DriveSnapshotDeletedError",
+    "DriveBusyError",
+    "DriveNotReadyError",
+    "DriveUnsupportedFormatError",
+    "DriveRangeNotSatisfiableError",
+    "DriveRequestTimeoutError",
+    "DriveBadRequestError",
+    "DriveForbiddenError",
+    "DriveRateLimitError",
+    "DriveThrottledError",
+]
