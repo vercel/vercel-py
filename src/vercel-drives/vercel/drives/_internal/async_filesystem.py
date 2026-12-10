@@ -22,7 +22,7 @@ from vercel.drives._internal.filesystem import (
     RemotePath,
     StreamCore,
 )
-from vercel.drives._internal.fs_api import DriveFsError
+from vercel.drives._internal.fs_api import DriveFsError, DriveRevisionConflictError
 from vercel.drives._internal.scope import (
     DriveDirectoryEntry,
     ScopeState,
@@ -235,7 +235,8 @@ class DriveFilesystem:
             await self._core.mkdir(target, recursive=recursive, mode=mode, if_revision=if_revision)
         except DriveFsError as error:
             self._state.completed(
-                succeeded=error.code != "revision_conflict" and (error.applied_ops or 0) > 0
+                succeeded=not isinstance(error, DriveRevisionConflictError)
+                and (error.applied_ops or 0) > 0
             )
             raise
         except BaseException:
@@ -293,13 +294,14 @@ class DriveFilesystem:
             # response is not a confirmation that anything was flushed.
             confirmed_flush = (
                 flush
-                and error.code != "revision_conflict"
+                and not isinstance(error, DriveRevisionConflictError)
                 and error.revision_present
                 and (error.applied_ops or 0) > 0
             )
             flushed = DriveFsFlushResult(revision=error.revision) if confirmed_flush else None
             self._state.completed(
-                succeeded=error.code != "revision_conflict" and (error.applied_ops or 0) > 0,
+                succeeded=not isinstance(error, DriveRevisionConflictError)
+                and (error.applied_ops or 0) > 0,
                 flushed=flushed,
                 dirty_before=dirty_before,
             )
@@ -466,7 +468,8 @@ class DriveFilesystem:
             result = await self._core.import_archive(stream, path=target, if_revision=if_revision)
         except DriveFsError as error:
             self._state.completed(
-                succeeded=error.code != "revision_conflict" and (error.entries_applied or 0) > 0
+                succeeded=not isinstance(error, DriveRevisionConflictError)
+                and (error.entries_applied or 0) > 0
             )
             raise
         except BaseException:

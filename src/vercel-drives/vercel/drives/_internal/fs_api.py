@@ -34,10 +34,11 @@ _ResultT = TypeVar("_ResultT")
 
 
 class DriveFsError(DriveApiError):
-    """Filesystem error, including partial mutation progress when supplied.
+    """Filesystem error, including operation progress when supplied.
 
-    ``data`` retains the complete JSON response. Progress fields use Python
-    names and are None if absent or invalid; ``revision`` may also be null.
+    Batch and import progress can accompany different error codes, so these
+    fields are shared. ``data`` retains the complete response; progress fields
+    are None if absent or invalid, and ``revision`` may also be null.
     """
 
     def __init__(self, response: Response) -> None:
@@ -47,9 +48,6 @@ class DriveFsError(DriveApiError):
         self.code = self.code or "unknown"
         error = data.get("error") if isinstance(data, dict) else None
         fields = error if isinstance(error, dict) else {}
-        self.pending = fields.get("pending") if self.code == "revision_conflict" else None
-        if not isinstance(self.pending, bool):
-            self.pending = None
         self.op_index = _nonnegative_int(fields.get("opIndex"))
         self.applied_ops = _nonnegative_int(fields.get("appliedOps"))
         self.entries_applied = _nonnegative_int(fields.get("entriesApplied"))
@@ -106,6 +104,12 @@ class DriveRevisionConflictError(DriveFsError):
     ``pending`` is True for unflushed writes, False for a mismatched
     revision, and None when the server did not provide a valid value.
     """
+
+    def __init__(self, response: Response) -> None:
+        super().__init__(response)
+        error = self.data.get("error") if isinstance(self.data, dict) else None
+        pending = error.get("pending") if isinstance(error, dict) else None
+        self.pending: bool | None = pending if isinstance(pending, bool) else None
 
 
 class DriveSnapshotDeletedError(DriveFsError):
