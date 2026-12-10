@@ -418,6 +418,7 @@ class EmbeddedQueueServer:
         expires_at = created_at + timedelta(seconds=retention_seconds)
         message_id = f"msg_{next(state.ids)}"
         duplicate_of: str | None = None
+        key: _IdempotencyKey | None = None
         if idempotency_key:
             # Like the service, dedupe on the key alone, for as long as the
             # original message lives; the payload is not part of the key.
@@ -426,8 +427,6 @@ class EmbeddedQueueServer:
             record = state.idempotency.get(key)
             if record is not None and record.expires_at > created_at:
                 duplicate_of = record.original_id
-            else:
-                state.idempotency[key] = _IdempotencyRecord(message_id, expires_at)
         message = StoredMessage(
             topic=topic,
             message_id=message_id,
@@ -447,6 +446,8 @@ class EmbeddedQueueServer:
         state.by_id[message_id] = message
         if state.next_expires_at is None or message.expires_at < state.next_expires_at:
             state.next_expires_at = message.expires_at
+        if key is not None and duplicate_of is None:
+            state.idempotency[key] = _IdempotencyRecord(message_id, expires_at)
         self.wake_dispatchers()
         return message
 

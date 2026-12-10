@@ -7,6 +7,7 @@ import json
 import logging
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from urllib.parse import quote
 from uuid import uuid4
 
@@ -489,6 +490,35 @@ async def test_async_poll_dedupes_idempotency_key_with_different_payload(
     assert [message.metadata.message_id for message in messages] == [original_id]
     assert payloads(messages) == [{"requested_at": 1}]
     assert eqs.state.by_id[duplicate_id].duplicate_of == original_id
+
+
+@pytest.mark.anyio
+async def test_async_idempotency_retry_after_payload_write_failure(
+    eqs: EmbeddedQueueDevServer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    write_bytes = Path.write_bytes
+
+    def fail_payload_write(path: Path, data: bytes) -> int:
+        if path.parent == eqs.state.payload_directory:
+            raise OSError("payload write failed")
+        return write_bytes(path, data)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "write_bytes", fail_payload_write)
+        with pytest.raises(OSError, match="payload write failed"):
+            await eqs.client.send(
+                "ids", {"value": "x" * PAYLOAD_SPILL_THRESHOLD_BYTES}, idempotency_key="same"
+            )
+
+    retry_id = await eqs.client.send("ids", {"value": "retry"}, idempotency_key="same")
+    assert retry_id is not None
+    messages: list[Message[Any]] = await collect_messages(
+        eqs.client.poll("ids", "test-group", limit=10)
+    )
+    assert payloads(messages) == [{"value": "retry"}]
+    assert messages[0].metadata.message_id == retry_id
+    assert eqs.state.by_id[retry_id].duplicate_of is None
 
 
 @pytest.mark.anyio
