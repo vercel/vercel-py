@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.13.5 - 2026-12-07
+
+### Internal
+
+- Remove the unused private `vercel._internal.auth`, `vercel._internal.fs`, and `vercel._internal.pagination` modules. (#580)
+
 ## 0.13.4 - 2026-12-03
 
 - Update dependencies.

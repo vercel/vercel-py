@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.1 - 2026-12-07
+
+- Update dependencies.
+
 ## 0.2.0 - 2026-12-03
 
 ### Features

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.13.0 - 2026-12-07
+
+### Features
+
+- Accept `VERCEL_ORG_ID` before `VERCEL_TEAM_ID` when resolving environment-token credentials. (#578)
+
 ## 0.12.0 - 2026-11-12
 
 ### Breaking Changes
