@@ -49,6 +49,7 @@ def _api(transport: BaseTransport, base_url: str = "http://test") -> DriveFilesy
         DriveApiClient(base_url=base_url, credentials_factory=_credentials, transport=transport),
         lambda: None,
         "drive",
+        project_id="project",
     )
 
 

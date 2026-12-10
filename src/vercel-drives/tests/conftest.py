@@ -1,7 +1,7 @@
 """Shared fixtures for Drive tests."""
 
 import inspect
-from collections.abc import AsyncIterator, Generator
+from collections.abc import AsyncIterator, Callable, Generator
 from contextlib import asynccontextmanager
 from types import ModuleType
 from typing import Any
@@ -102,18 +102,27 @@ class DriveApi:
             drives_sync.SyncDriveSnapshot if sync else drives.DriveSnapshot
         )
 
-    def options(self, *, region: RegionInput = None) -> Any:
-        credentials = DriveCredentials(token="token", team_id="team_123", project_id="prj_123")
+    def options(
+        self,
+        *,
+        region: RegionInput = None,
+        credentials_factory: Callable[[], DriveCredentials] | None = None,
+    ) -> Any:
+        def resolve() -> DriveCredentials:
+            if credentials_factory is not None:
+                return credentials_factory()
+            return DriveCredentials(token="token", team_id="team_123", project_id="prj_123")
+
         if self.sync:
             return drives_sync.DriveServiceOptions(
-                base_url=TEST_BASE_URL, credentials_factory=lambda: credentials, region=region
+                base_url=TEST_BASE_URL, credentials_factory=resolve, region=region
             )
 
-        async def credentials_factory() -> DriveCredentials:
-            return credentials
+        async def resolve_async() -> DriveCredentials:
+            return resolve()
 
         return drives.DriveServiceOptions(
-            base_url=TEST_BASE_URL, credentials_factory=credentials_factory, region=region
+            base_url=TEST_BASE_URL, credentials_factory=resolve_async, region=region
         )
 
     @asynccontextmanager

@@ -56,13 +56,18 @@ class DriveService:
         self._ensure_open = ensure_open
         self._region = region
 
-    def filesystem(self, drive: str) -> "FilesystemCore":
+    def filesystem(self, drive: str, *, project_id: str) -> "FilesystemCore":
         """Create filesystem operations bound to a project-local Drive name."""
         from vercel.drives._internal.filesystem import FilesystemCore
         from vercel.drives._internal.fs_api import DriveFilesystemAPI
 
         return FilesystemCore(
-            DriveFilesystemAPI(self._api_client, self._ensure_open, _check_name(drive, "drive")),
+            DriveFilesystemAPI(
+                self._api_client,
+                self._ensure_open,
+                _check_name(drive, "drive"),
+                project_id=project_id,
+            ),
             self.response_error,
         )
 

@@ -174,7 +174,7 @@ def _wire_op(op: Mapping[str, Any]) -> dict[str, Any]:
 
 
 class FilesystemCore:
-    """Neutral operations; changes except flush have no implicit retries."""
+    """Shared filesystem operations over the sync and async transports."""
 
     def __init__(self, api: DriveFilesystemAPI, response_error: type[DriveResponseError]) -> None:
         self.api = api

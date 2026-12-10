@@ -356,6 +356,7 @@ def test_real_http_bytes_arrive_before_close_and_early_403(backend: str) -> None
                 ),
                 lambda: None,
                 "drive",
+                project_id="project",
             )
             handle = open_async_file(fs, "/stream", "wb")
             assert isinstance(handle, AsyncDriveWriter)
@@ -636,6 +637,7 @@ def test_entry_context_propagates_to_credentials_and_transport(backend: str) -> 
                 ),
                 lambda: None,
                 "drive",
+                project_id="project",
             )
             trace.set("construction")
             handle = open_async_file(

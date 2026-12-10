@@ -58,6 +58,7 @@ class Harness:
             ),
             ensure_open,
             "my drive/a?",
+            project_id="project_1",
         )
 
     async def close(self) -> None:
@@ -135,11 +136,8 @@ async def test_scoping_paths_payloads_and_credentials(sync: bool) -> None:
 
 
 @pytest.mark.parametrize("sync", [False, True])
-@pytest.mark.parametrize(
-    "operation,method",
-    [("stat", "GET"), ("list", "GET"), ("read", "GET"), ("capabilities", "GET"), ("flush", "POST")],
-)
-async def test_reads_and_flush_retry(sync: bool, operation: str, method: str) -> None:
+@pytest.mark.parametrize("operation", ["stat", "list", "read", "capabilities"])
+async def test_reads_retry(sync: bool, operation: str) -> None:
     attempts = 0
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -153,7 +151,7 @@ async def test_reads_and_flush_retry(sync: bool, operation: str, method: str) ->
 
     h = Harness(handler, sync=sync)
     try:
-        result = await h.api.request(method, operation)
+        result = await h.api.request("GET", operation)
         assert result.json() == {"revision": "rev"}
         assert attempts == 3
         assert len(h.delays) == 2
@@ -389,7 +387,7 @@ async def test_closed_session_and_invalid_request_do_not_send() -> None:
     "method,operation,retry",
     [
         ("GET", "stat", True),
-        ("POST", "flush", True),
+        ("POST", "flush", False),
         ("POST", "write", False),
         ("GET", "export", False),
     ],
