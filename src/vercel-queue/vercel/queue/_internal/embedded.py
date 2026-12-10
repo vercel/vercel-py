@@ -269,6 +269,17 @@ class _PushIndexKey(NamedTuple):
     deployment: str | None
 
 
+class _IdempotencyKey(NamedTuple):
+    topic: str
+    deployment: str
+    idempotency_key: str
+
+
+class _IdempotencyRecord(NamedTuple):
+    original_id: str
+    expires_at: datetime
+
+
 @dataclass
 class _PushDeliveryIndex:
     cursor: int = 0
@@ -282,7 +293,7 @@ class EmbeddedQueueState:
     messages: list[StoredMessage] = field(default_factory=list)
     by_topic: dict[str, list[StoredMessage]] = field(default_factory=dict)
     by_id: dict[str, StoredMessage] = field(default_factory=dict)
-    idempotency: dict[tuple[str, str, str, bytes], str] = field(default_factory=dict)
+    idempotency: dict[_IdempotencyKey, _IdempotencyRecord] = field(default_factory=dict)
     by_receipt: dict[str, StoredMessage] = field(default_factory=dict)
     push_delivery_indexes: dict[_PushIndexKey, _PushDeliveryIndex] = field(default_factory=dict)
     push_blocked_sequence: count[int] = field(default_factory=count)
@@ -404,12 +415,20 @@ class EmbeddedQueueServer:
             raise ValueError("Vqs-Delay-Seconds cannot exceed retention time")
         state = self.state
         created_at = state.now
+        expires_at = created_at + timedelta(seconds=retention_seconds)
         message_id = f"msg_{next(state.ids)}"
         duplicate_of: str | None = None
         if idempotency_key:
-            key = (topic, deployment, idempotency_key, payload)
-            duplicate_of = state.idempotency.get(key)
-            state.idempotency[key] = duplicate_of or message_id
+            # Like the service, dedupe on the key alone, for as long as the
+            # original message lives; the payload is not part of the key. The
+            # record carries its own expiry, as the service's does, so the
+            # window does not depend on how long the message stays stored.
+            key = _IdempotencyKey(topic, deployment, idempotency_key)
+            record = state.idempotency.get(key)
+            if record is not None and record.expires_at > created_at:
+                duplicate_of = record.original_id
+            else:
+                state.idempotency[key] = _IdempotencyRecord(message_id, expires_at)
         message = StoredMessage(
             topic=topic,
             message_id=message_id,
@@ -421,7 +440,7 @@ class EmbeddedQueueServer:
             delay_seconds=delay_seconds,
             created_at=created_at,
             available_at=created_at + timedelta(seconds=delay_seconds),
-            expires_at=created_at + timedelta(seconds=retention_seconds),
+            expires_at=expires_at,
             duplicate_of=duplicate_of,
         )
         state.messages.append(message)
@@ -668,6 +687,9 @@ class EmbeddedQueueServer:
                 for receipt_handle in message.leases_by_consumer.values():
                     state.by_receipt.pop(receipt_handle, None)
                 message.payload.delete()
+        state.idempotency = {
+            key: record for key, record in state.idempotency.items() if record.expires_at > now
+        }
         state.next_expires_at = min(
             (message.expires_at for message in state.messages),
             default=None,
