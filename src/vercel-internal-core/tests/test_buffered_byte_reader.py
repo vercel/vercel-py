@@ -7,7 +7,7 @@ import anyio
 import pytest
 from hypothesis import given, strategies as st
 
-from vercel._internal.core._buffered_byte_reader import (
+from vercel._internal.core.buffered_byte_reader import (
     BufferedByteReader,
     close_byte_source_inline,
     close_byte_source_shielded,

@@ -11,7 +11,7 @@ from threading import Condition
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, BinaryIO, Literal, Self, overload
 
-from vercel._internal.core._buffered_byte_reader import close_byte_source_inline
+from vercel._internal.core.buffered_byte_reader import close_byte_source_inline
 from vercel._internal.core.byte_stream import SyncByteStreamRuntime
 from vercel._internal.core.iter_coroutine import iter_coroutine
 from vercel._internal.core.region import RegionInput, resolve_region

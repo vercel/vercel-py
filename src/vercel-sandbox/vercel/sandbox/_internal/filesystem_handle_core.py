@@ -4,7 +4,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Any, TypeVar, cast
 
-from vercel._internal.core._buffered_byte_reader import (
+from vercel._internal.core.buffered_byte_reader import (
     BufferedByteReader,
     CloseByteSource,
     validate_read_size,
