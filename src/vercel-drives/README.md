@@ -39,17 +39,20 @@ asyncio.run(main())
 `get_or_create_drive` omits `region` by default, leaving placement to the API.
 Pass `CURRENT_REGION` to use the current Vercel Function's region.
 
-A missing Drive raises `DriveApiError` with `status_code == 404`. A Drive must
-be unmounted before it can be deleted.
+A missing Drive raises `DriveApiError` with `status_code == 404`. Known
+management error codes also have subclasses, including `DriveNotInitializedError`,
+`DriveAttachedError`, and `DriveBusyError`; unknown codes retain `DriveApiError`.
+A Drive must be unmounted before it can be deleted.
 
 ## Read and write files without a sandbox
 
-Use a Drive filesystem scope to access files without a sandbox. On exit, the
-scope flushes the Drive if it attempted a mutation, even if the block raised.
+Use a Drive filesystem scope to access files without a sandbox. On a clean
+exit, the scope flushes if it has confirmed successful writes that have not
+already been flushed. It does not automatically flush when the block raises or
+when operations are still running. A flush failure is raised to the caller.
 The flush is Drive-wide: it may include writes from other callers. A scope is
-not a transaction, and failed or interrupted work is not rolled back. A flush
-failure is raised; if the block also failed, its exception remains primary and
-the flush failure is chained. A read-only scope does not flush.
+not a transaction; skipped flushes do not roll back changes, and failed or
+interrupted requests can leave an uncertain outcome.
 
 ```python
 import asyncio
@@ -87,11 +90,17 @@ with drive.fs() as fs:
 ```
 
 For manual control, use `fs = drive.fs()` without entering it, then call
-`fs.flush()` explicitly. `last_flush` records the last successful explicit or
-scope-exit flush; it is `None` if this handle hasn't flushed. Writable files
-must be closed and concurrent work joined before their enclosing filesystem
-scope exits. An unfinished write is aborted, and a clean scope exit with an
-open writer or an in-flight mutation raises an error.
+`fs.flush()` explicitly. `last_flush` records the last successful explicit,
+batch, import, or scope-exit flush; it is `None` if this handle hasn't flushed.
+Writable files must be closed and concurrent work joined before their enclosing
+filesystem scope exits. An unfinished write is aborted, and a clean scope exit
+with an open writer, in-flight mutation, or in-flight flush raises an error
+without automatically flushing.
+
+A caught error lets the scope exit normally. If no write succeeded, it will not
+flush; if an earlier write succeeded, it will flush that and any other pending
+Drive changes. Catch `DriveRevisionConflictError` to distinguish a conditional
+write conflict without inspecting an error-code string.
 
 Paths may be absolute within the Drive or relative to its root or an explicit
 `cwd`. Parent traversal (`..`) is rejected by the Drive API. `open()` supports
@@ -99,18 +108,45 @@ sequential `r`, `rb`, `w`, and `wb` modes. Writable handles send chunks to the
 direct write API as they are produced; the server buffers the complete body,
 and each write is limited to 3.5 MiB. If the file block raises, its unfinished
 request is aborted. A network failure can leave the write outcome uncertain;
-an early server rejection may surface as a transport error. The write endpoint
-sends success after reading the body and writing the file. An intermediary that
-sends a success response before reading the body cannot reliably be detected by
-the HTTP client.
+an early server rejection may surface as a transport error if the HTTP client
+cannot recover the response.
 
 A batch stages synchronous calls, even in async code, and sends one ordered
 request on successful batch exit. It supports `write_bytes`, `write_text`,
-`mkdir`, `remove`, and `rename`. A batch is not atomic: earlier operations may
-have been applied on failure, and an enclosing filesystem scope will attempt to
-flush them. The limit is 50 operations, 3.5 MiB per file, and 16 MiB per
-encoded request. `DriveFsError` exposes partial progress when provided by the
-API. A batch on a manual filesystem handle does not flush automatically.
+`mkdir`, `remove`, and `rename`. Pass `if_revision=` to check a revision at
+batch start, and `flush=True` to ask the server to flush after the last
+operation; the result is available as `batch.last_flush`. The enclosing scope
+records that flush and does not repeat it unless other writes need flushing.
+A batch is not atomic: earlier operations may have been applied on failure,
+and the server or another caller may flush them. The limit is 50 operations,
+3.5 MiB per file, and 16 MiB per encoded request. `DriveFsError` exposes
+partial progress when provided by the API. A batch on a manual filesystem
+handle does not flush unless explicitly requested.
+
+```python
+from vercel import drives
+
+
+async def publish_report(drive: drives.Drive, revision: str) -> None:
+    async with drive.fs() as fs:
+        try:
+            async with fs.batch(if_revision=revision, flush=True) as batch:
+                batch.write_text("report.txt", "updated report\n")
+        except drives.DriveRevisionConflictError as error:
+            # pending=True means the Drive has unflushed writes; don't flush them
+            # without deciding how to handle the conflict.
+            print(f"Revision conflict (pending={error.pending})")
+        else:
+            print(f"Committed: {batch.last_flush}")
+```
+
+Filesystem API codes also map to specific catchable types, such as
+`DriveFileNotFoundError`, `DrivePermissionError`, `DriveBusyError`, and
+`DriveRateLimitError`. All filesystem responses remain catchable as
+`DriveFsError`; `DriveBusyError` also covers Drive management operations. Errors
+keep the server's status, code, response, and any partial-progress details.
+Unknown or ambiguous codes fall back to `DriveFsError`; transport errors remain
+distinct when no response is available.
 
 Head reads can lag writes by about a minute, even after a flush; pages of a
 listing can come from different versions. Pass a snapshot ID as `ref` to read

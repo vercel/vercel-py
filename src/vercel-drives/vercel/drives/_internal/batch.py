@@ -1,11 +1,11 @@
 """Shared staging and validation for Drive filesystem batches."""
 
 import json
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from enum import Enum, auto
-from typing import Any
+from typing import Any, Protocol
 
-from vercel.drives._internal.filesystem import RemotePath, _path, _wire_op
+from vercel.drives._internal.filesystem import DriveFsFlushResult, RemotePath, _path, _wire_op
 
 _MAX_OPS = 50
 _MAX_BODY_BYTES = 16 * 1024 * 1024
@@ -27,24 +27,48 @@ def _json_size(value: object) -> int:
     )
 
 
+class _SubmitBatch(Protocol):
+    async def __call__(
+        self,
+        ops: Sequence[Mapping[str, Any]],
+        *,
+        flush: bool,
+        if_revision: str | None,
+    ) -> DriveFsFlushResult | None: ...
+
+
 class BatchCore:
     """Stage operations for a single, non-atomic server batch.
 
-    ``resolve_path`` resolves each path at staging time. ``submit`` must call
-    ``FilesystemCore.batch(ops)`` without extra request fields; no flush, retry,
-    or rollback is performed here. A server failure can leave partial changes.
+    Paths are resolved at staging time. The optional revision is checked by the
+    server at the start, and flush is performed after the operations. A server
+    failure can leave partial changes; no retry or rollback is performed here.
+    ``last_flush`` is set only after a successful requested flush.
     """
 
     def __init__(
         self,
-        submit: Callable[[Sequence[Mapping[str, Any]]], Awaitable[object]],
+        submit: _SubmitBatch,
         resolve_path: Callable[[RemotePath], str],
+        *,
+        flush: bool = False,
+        if_revision: str | None = None,
     ) -> None:
+        if not isinstance(flush, bool):
+            raise TypeError("flush must be a bool")
+        if if_revision is not None and not isinstance(if_revision, str):
+            raise TypeError("if_revision must be a str or None")
         self._submit = submit
         self._resolve_path = resolve_path
+        self._flush = flush
+        self._if_revision = if_revision
         self._state = _State.CREATED
         self._ops: list[Mapping[str, Any]] = []
-        self._body_size = _json_size({"ops": [], "flush": False})
+        self.last_flush: DriveFsFlushResult | None = None
+        body: dict[str, Any] = {"ops": [], "flush": flush}
+        if if_revision is not None:
+            body["ifRevision"] = if_revision
+        self._body_size = _json_size(body)
 
     def _ensure_active(self) -> None:
         if self._state is not _State.ACTIVE:
@@ -130,4 +154,6 @@ class BatchCore:
         self._state = _State.CLOSED
         ops, self._ops = self._ops, []
         if exc_type is None and ops:
-            await self._submit(ops)
+            result = await self._submit(ops, flush=self._flush, if_revision=self._if_revision)
+            if self._flush:
+                self.last_flush = result

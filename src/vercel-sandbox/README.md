@@ -362,7 +362,9 @@ from the Drive after the Sandbox stops.
 `delete_drive`, and `query_drives`, on both APIs and the standalone clients.
 They return the same `Drive` and `SyncDrive` handles as `vercel.drives`, use the
 project resolved by the configured Sandbox credentials, and raise
-`SandboxApiError`.
+`SandboxApiError`. With `vercel-drives` 0.3 or newer, known Drive management
+error codes can also be caught using the corresponding `vercel.drives` error
+subclass.
 
 ## Interactive PTY sessions
 

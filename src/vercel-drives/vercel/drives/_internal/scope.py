@@ -63,6 +63,8 @@ def directory_entries(
 
 
 class _Abortable(Protocol):
+    succeeded: bool
+
     async def abort(self) -> None: ...
 
 
@@ -72,8 +74,8 @@ class ScopeState:
     def __init__(self, core: FilesystemCore) -> None:
         self.core = core
         self._phase = "fresh"
-        self._generation = 0
-        self._flushed_generation = 0
+        self._next_success = 0
+        self._dirty: set[int] = set()
         self._inflight = 0
         self.last_flush: DriveFsFlushResult | None = None
         self._writers: list[_Abortable] = []
@@ -87,19 +89,35 @@ class ScopeState:
             raise RuntimeError("Drive filesystem scopes can only be entered once")
         self._phase = "active"
 
-    def attempted(self) -> None:
+    def attempted(self, *, snapshot: bool = False) -> frozenset[int] | None:
+        """Track an in-flight mutation and optionally snapshot confirmed changes."""
         self.check()
-        self._generation += 1
         self._inflight += 1
+        return frozenset(self._dirty) if snapshot else None
+
+    def writer_attempted(self) -> None:
+        self.attempted()
 
     def writer_opened(self, writer: _Abortable) -> None:
         self.check()
         self._writers.append(writer)
 
-    def completed(self) -> None:
-        # A flush racing an in-flight mutation cannot cover its later completion.
-        self._generation += 1
+    def completed(
+        self,
+        *,
+        succeeded: bool,
+        flushed: DriveFsFlushResult | None = None,
+        dirty_before: frozenset[int] | None = None,
+    ) -> None:
+        """Record confirmed changes and only flush coverage that is certain."""
         self._inflight -= 1
+        if flushed is not None:
+            self.last_flush = flushed
+            if dirty_before is not None:
+                self._dirty.difference_update(dirty_before)
+        elif succeeded:
+            self._next_success += 1
+            self._dirty.add(self._next_success)
 
     @property
     def has_inflight(self) -> bool:
@@ -108,17 +126,21 @@ class ScopeState:
     def writer_closed(self, writer: _Abortable) -> None:
         if writer in self._writers:
             self._writers.remove(writer)
-            self.completed()
+            self.completed(succeeded=writer.succeeded)
 
     async def flush(self) -> DriveFsFlushResult:
         self.check()
-        return await self._flush()
+        self._inflight += 1
+        try:
+            return await self._flush()
+        finally:
+            self._inflight -= 1
 
     async def _flush(self) -> DriveFsFlushResult:
-        generation = self._generation
+        dirty_before = frozenset(self._dirty)
         result = await self.core.flush()
         self.last_flush = result
-        self._flushed_generation = max(self._flushed_generation, generation)
+        self._dirty.difference_update(dirty_before)
         return result
 
     def begin_close(self) -> bool:
@@ -128,8 +150,7 @@ class ScopeState:
         return bool(self._writers)
 
     async def abort_writers(self) -> None:
-        # Each writer owns a nested AnyIO task group. Close in reverse order
-        # without introducing a new cancel scope around those task groups.
+        # Release the most recently opened writers first.
         error: BaseException | None = None
         for writer in reversed(self._writers.copy()):
             try:
@@ -141,7 +162,7 @@ class ScopeState:
             raise error
 
     async def flush_pending(self) -> None:
-        if self._generation != self._flushed_generation:
+        if self._dirty:
             await self._flush()
 
     def end_close(self) -> None:
