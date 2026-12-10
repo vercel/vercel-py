@@ -73,6 +73,7 @@ def api(transport: BaseTransport) -> DriveFilesystemAPI:
         ),
         lambda: None,
         "drive",
+        project_id="project",
     )
 
 
@@ -377,7 +378,7 @@ def test_real_http_upload_starts_before_close(backend: str) -> None:
                 credentials_factory=credentials,
                 transport=AsyncTransport(client),
             )
-            fs = DriveFilesystemAPI(client_api, lambda: None, "drive")
+            fs = DriveFilesystemAPI(client_api, lambda: None, "drive", project_id="project")
             handle = open_async_file(fs, "/test", "wb")
             assert isinstance(handle, AsyncDriveWriter)
             async with handle as writer:
@@ -394,7 +395,7 @@ def test_real_http_upload_starts_before_close(backend: str) -> None:
                 credentials_factory=credentials,
                 transport=SyncTransport(sync_client),
             )
-            sync_fs = DriveFilesystemAPI(sync_api, lambda: None, "drive")
+            sync_fs = DriveFilesystemAPI(sync_api, lambda: None, "drive", project_id="project")
             sync_handle = open_sync_file(sync_fs, "/test", "wb")
             assert isinstance(sync_handle, SyncDriveWriter)
             with sync_handle as sync_writer:

@@ -49,7 +49,7 @@ class Drive(DriveHandleBase):
 
     def fs(self) -> DriveFilesystem:
         """Filesystem operations for this Drive."""
-        return DriveFilesystem(self._service.filesystem(self.name))
+        return DriveFilesystem(self._service.filesystem(self.name, project_id=self.project_id))
 
     async def fork(self, *, name: str) -> "Drive":
         """Fork this Drive's committed data, inheriting its region and maximum size.

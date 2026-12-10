@@ -54,7 +54,7 @@ class SyncDrive(DriveHandleBase):
 
     def fs(self) -> SyncDriveFilesystem:
         """Filesystem operations for this Drive."""
-        return SyncDriveFilesystem(self._service.filesystem(self.name))
+        return SyncDriveFilesystem(self._service.filesystem(self.name, project_id=self.project_id))
 
     def fork(self, *, name: str) -> "SyncDrive":
         """Fork this Drive's committed data, inheriting its region and maximum size.

@@ -24,7 +24,7 @@ from vercel._internal.core.http import (
 )
 from vercel._internal.core.url import format_url_path
 from vercel.drives._internal.api_client import DriveApiClient, _user_agent
-from vercel.drives._internal.errors import DriveApiError, DriveBusyError
+from vercel.drives._internal.errors import DriveApiError, DriveBusyError, DriveCredentialsError
 from vercel.drives._internal.options import DriveCredentials
 from vercel.drives._internal.retry import RETRIES, _is_retryable, _retry_delay
 
@@ -193,10 +193,18 @@ def _nonnegative_int(value: object) -> int | None:
 class DriveFilesystemAPI:
     """Authenticated filesystem requests over an existing Drive API client."""
 
-    def __init__(self, client: DriveApiClient, ensure_open: Callable[[], None], drive: str) -> None:
+    def __init__(
+        self,
+        client: DriveApiClient,
+        ensure_open: Callable[[], None],
+        drive: str,
+        *,
+        project_id: str,
+    ) -> None:
         self._client = client
         self._ensure_open = ensure_open
         self._drive = drive
+        self._project_id = project_id
 
     def _url(self, operation: str) -> str:
         if operation not in _OPERATIONS:
@@ -206,10 +214,18 @@ class DriveFilesystemAPI:
         )
         return f"{self._client._base_url}{path}"
 
+    async def _resolve_credentials(self) -> DriveCredentials:
+        credentials = await self._client._credentials_factory()
+        if credentials.project_id != self._project_id:
+            raise DriveCredentialsError(
+                f"Drive {self._drive!r} belongs to project {self._project_id!r}, "
+                f"but the credentials target project {credentials.project_id!r}"
+            )
+        return credentials
+
     @staticmethod
     def _query(credentials: DriveCredentials, params: Mapping[str, Any] | None) -> QueryParamTypes:
         query = {key: value for key, value in (params or {}).items() if value is not None}
-        # Scope always comes from the current credentials, not caller-supplied query values.
         query.update(teamId=credentials.team_id, projectId=credentials.project_id)
         return cast(QueryParamTypes, query)
 
@@ -248,7 +264,7 @@ class DriveFilesystemAPI:
         url = self._url(operation)
         if json is not None and content is not None:
             raise ValueError("json and content cannot both be provided")
-        credentials = await self._client._credentials_factory()
+        credentials = await self._resolve_credentials()
         query_params = dict(params or {})
         if operation == "export":
             query_params["format"] = "tar"
@@ -279,9 +295,7 @@ class DriveFilesystemAPI:
                 raise drive_fs_error(response)
             return response
 
-        if (method.upper() == "GET" and operation in _READ_OPS) or (
-            method.upper() == "POST" and operation == "flush"
-        ):
+        if method.upper() == "GET" and operation in _READ_OPS:
             return await self._retry(send)
         return await send()
 
@@ -301,7 +315,7 @@ class DriveFilesystemAPI:
         if operation not in {"read", "export"}:
             raise ValueError("only read and export support streaming responses")
         url = self._url(operation)
-        credentials = await self._client._credentials_factory()
+        credentials = await self._resolve_credentials()
         query_params = dict(params or {})
         if operation == "export":
             query_params["format"] = "tar"
@@ -333,7 +347,7 @@ class DriveFilesystemAPI:
     ) -> AbstractAsyncContextManager[StreamingRequest]:
         """Prepare a direct, unretried streaming write. Caller owns its scope."""
         self._ensure_open()
-        credentials = await self._client._credentials_factory()
+        credentials = await self._resolve_credentials()
         return self._client._transport.request_stream(
             "POST",
             self._url("write"),
@@ -360,7 +374,7 @@ class DriveFilesystemAPI:
             return await self.request("POST", "import", params=params, content=content)
         self._ensure_open()
         url = self._url("import")
-        credentials = await self._client._credentials_factory()
+        credentials = await self._resolve_credentials()
         query = self._query(credentials, params)
         headers = {"user-agent": _user_agent(), "content-type": "application/x-tar"}
         async with self._client._transport.request_stream(
