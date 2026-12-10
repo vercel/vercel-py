@@ -1,10 +1,12 @@
-import contextlib
 import contextvars
 import functools
+import os
 import random
-from collections.abc import AsyncGenerator, Callable, Generator
+from collections.abc import Callable, Generator
 
 from typing_extensions import TypeAliasType as _TypeAliasType
+
+from ._scope import scope
 
 RandomSource = _TypeAliasType(
     "RandomSource", random.Random | Callable[[], random.Random]
@@ -20,6 +22,12 @@ def _default_random() -> random.Random:
     # We use a fresh construction and not just random.getrandbits() because
     # we don't want to rely on a fixed seed having been set.
     return random.Random()
+
+
+if hasattr(os, "register_at_fork"):
+    # A forked child inherits the parent's generator state and would
+    # repeat the parent's ids: give the child a generator of its own.
+    os.register_at_fork(after_in_child=_default_random.cache_clear)
 
 
 _id_random: contextvars.ContextVar[random.Random | None] = (
@@ -44,18 +52,8 @@ def _resolve_random(source: RandomSource) -> random.Random:
     return source if isinstance(source, random.Random) else source()
 
 
-@contextlib.contextmanager
-def _random_scope(source: RandomSource) -> Generator[None, None, None]:
-    # shared by the async and the blocking ``use_random``
-    token = _id_random.set(_resolve_random(source))
-    try:
-        yield
-    finally:
-        _id_random.reset(token)
-
-
-@contextlib.asynccontextmanager
-async def use_random(source: RandomSource) -> AsyncGenerator[None, None]:
+@scope
+def use_random(source: RandomSource) -> Generator[None, None, None]:
     """Draw span and trace IDs from ``source`` within this context.
 
     ``source`` is a ``Random`` or a zero-arg factory returning one. A
@@ -64,14 +62,17 @@ async def use_random(source: RandomSource) -> AsyncGenerator[None, None]:
     there. The override is scoped to the calling task and tasks spawned
     from it, and restored on exit::
 
-        async with anyspan.use_random(rng):
+        with anyspan.use_random(rng):
             ...  # ids built here are drawn from rng
 
-    This can also be used as a decorator on async functions::
+    This can also be used as a decorator, on ``def`` and ``async def``::
 
         @anyspan.use_random(workflow.random)
         async def run(...):
             ...
     """
-    with _random_scope(source):
+    token = _id_random.set(_resolve_random(source))
+    try:
         yield
+    finally:
+        _id_random.reset(token)

@@ -80,21 +80,19 @@ include = "../../scripts/poe/poe.toml"
 verbosity = -1
 
 [tool.poe.tasks.typecheck-mypy]
-cmd = "$MYPY --strict --exclude tests/fixtures/mixes.py anyspan tests"
+cmd = "$MYPY --strict anyspan tests"
 
 [tool.poe.tasks.test-examples]
 cmd = "$PYTEST -m examples tests/test_examples.py"
 
 [tool.ty.src]
 include = ["anyspan", "tests"]
-exclude = ["tests/fixtures/mixes.py"]
 
 [tool.ruff]
 line-length = 80
 indent-width = 4
 target-version = "py311"
 src = ["."]
-extend-exclude = ["tests/fixtures/mixes.py"]
 exclude = [
     ".git",
     "build",
@@ -148,9 +146,6 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"anyspan/sync/__init__.py" = [
-    "RUF067",  # blocking API intentionally lives in anyspan.sync.__init__ (rule added after ruff 0.8)
-]
 "tests/**/*.py" = [
     "D",       # docstrings not required in tests
     "FBT",     # tests intentionally cover boolean-typed tool parameters

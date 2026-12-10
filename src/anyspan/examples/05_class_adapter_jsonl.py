@@ -1,11 +1,11 @@
-"""Shows: A blocking JSONL adapter and failure isolation between adapters.
-World: blocking
+"""Shows: A JSONL adapter and failure isolation between adapters.
+Code: blocking
 Run: uv run --frozen python examples/05_class_adapter_jsonl.py
 """
 
 import logging
 import sys
-from anyspan import sync as telemetry
+import anyspan as telemetry
 
 
 class JsonlAdapter:
@@ -38,6 +38,7 @@ def main():
         with telemetry.span("invoice") as span:
             span.set_attrs(invoice_id="inv_123", total=42)
             span.add_event("approved")
+        telemetry.flush()
         print(
             "The exporter raised; the invoice and the JSONL adapter still finished."
         )

@@ -1,5 +1,5 @@
 """Shows: Middleware adds request metadata that nested handler spans inherit.
-World: async
+Code: async
 Run: uv run --frozen --with fastapi --with httpx python examples/08_fastapi_request_spans.py
 """
 
@@ -14,7 +14,7 @@ app = FastAPI()
 
 @app.middleware("http")
 async def trace_request(request: Request, call_next):
-    async with telemetry.span(f"{request.method} {request.url.path}") as span:
+    with telemetry.span(f"{request.method} {request.url.path}") as span:
         span.trace_attrs.update(request_id=request.headers["x-request-id"])
         response = await call_next(request)
         span.set_attrs(status=response.status_code)
@@ -24,7 +24,7 @@ async def trace_request(request: Request, call_next):
 
 @app.get("/answer")
 async def answer():
-    async with telemetry.span("retrieve") as span:
+    with telemetry.span("retrieve") as span:
         span.set_attrs(documents=3)
         return {
             "answer": "Paris",
@@ -47,6 +47,7 @@ async def main():
         assert response.status_code == 200
         assert response.json()["request_id"] == "req_42"
         assert response.json()["trace_id"] == response.headers["x-trace-id"]
+        telemetry.flush()
         print(response.json())
         print("header matches child trace:", response.headers["x-trace-id"])
     finally:

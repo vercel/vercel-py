@@ -1,5 +1,5 @@
-"""Shows: Nested work, live events, attributes, and a recorded error.
-World: async
+"""Shows: Nested work, live events, attributes, and a recorded error in async code.
+Code: async
 Run: uv run --frozen python examples/01_async_basics.py
 """
 
@@ -12,17 +12,18 @@ async def main():
     adapter = ConsoleAdapter()
     telemetry.register(adapter)
     try:
-        async with telemetry.span("answer") as answer:
+        with telemetry.span("answer") as answer:
             answer.set_attrs(question="What is the weather?")
-            async with telemetry.span("search") as search:
+            with telemetry.span("search") as search:
                 search.set_attrs(city="Paris")
                 search.add_event("cache_hit", count=1)
-                await search.push()
+                search.push()
             try:
-                async with telemetry.span("weather_api"):
+                with telemetry.span("weather_api"):
                     raise ValueError("upstream unavailable")
             except ValueError:
                 answer.set_attrs(fallback="cached weather")
+        telemetry.flush()  # blocks; fine at the end of a script
         print("User receives the cached answer despite the upstream error.")
     finally:
         telemetry.unregister(adapter)

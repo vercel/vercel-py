@@ -3,16 +3,15 @@ title: "Write an adapter"
 description: "Send spans to your backend with a class or generator adapter."
 ---
 
-An adapter sends spans to your backend. Write it as a class with three callbacks, or as a generator with the `adapter` decorator, then pass it to `register`. The samples on this page use the async API. For the blocking API, use `anyspan.sync`, `def` in place of `async def`, and `with` in place of `async with`.
+An adapter sends spans to your backend. Write it as a class with three callbacks, or as a generator with the `adapter` decorator, then pass it to `register`. anyspan calls an adapter on its delivery thread, not in the code that opened the span.
 
 ## Write a class with three callbacks
 
-Give the class `on_span_start`, `on_span_event`, and `on_span_end`. In the async API, each callback must be an `async def`. `register` raises `TypeError` if one is not.
+Give the class `on_span_start`, `on_span_event`, and `on_span_end`. Write each callback with `def`. `register` raises `TypeError` for an `async def` callback.
 
 This adapter writes each finished span as one line of JSON to `spans.jsonl`:
 
 ```python
-import asyncio
 import json
 
 import anyspan
@@ -22,53 +21,46 @@ class JsonLinesAdapter:
     def __init__(self, path: str) -> None:
         self.path = path
 
-    async def on_span_start(self, span: anyspan.Span) -> None:
+    def on_span_start(self, span: anyspan.Span) -> None:
         pass
 
-    async def on_span_event(
+    def on_span_event(
         self, span: anyspan.Span, event: anyspan.SpanEvent
     ) -> None:
         pass
 
-    async def on_span_end(self, span: anyspan.Span) -> None:
+    def on_span_end(self, span: anyspan.Span) -> None:
         record = span.model_dump(mode="json")
-        line = json.dumps(record) + "\n"
-        await asyncio.to_thread(self.write, line)
-
-    def write(self, line: str) -> None:
         with open(self.path, "a") as file:
-            file.write(line)
+            file.write(json.dumps(record) + "\n")
 
 
-async def main() -> None:
-    anyspan.register(JsonLinesAdapter("spans.jsonl"))
-    async with anyspan.span("invoice") as span:
-        span.set_attrs(invoice_id="inv_123")
-    with open("spans.jsonl") as file:
-        print(json.loads(file.readline())["data"])
-
-
-asyncio.run(main())
+anyspan.register(JsonLinesAdapter("spans.jsonl"))
+with anyspan.span("invoice") as span:
+    span.set_attrs(invoice_id="inv_123")
+anyspan.flush()
+with open("spans.jsonl") as file:
+    print(json.loads(file.readline())["data"])
 ```
 
 ```text
 {'kind': 'custom', 'attrs': {'invoice_id': 'inv_123'}}
 ```
 
-The file write runs in `asyncio.to_thread`. anyspan awaits each async callback on your event loop. A blocking call in the callback, such as a file write or a blocking vendor client, stops all other tasks until it returns. Move each blocking call to a thread, or use an async client.
+The callback writes the file directly. The delivery thread calls it, so the write does not block the code that opened the span, and it does not block an event loop. `anyspan.flush()` waits for the adapter before the script reads the file. See [Async code and the delivery thread](delivery.mdx).
+
+The delivery thread makes one call at a time. While a callback waits for the network, the other spans wait on the queue. For a slow backend, collect the spans in the callback and send them in batches.
 
 ## Write a generator adapter
 
 A generator adapter keeps the state of one span in local variables. This form fits a vendor SDK that opens its own span with `with`. The code before the loop runs at span start. Each event resumes the `yield` with a `SpanEvent`. At span end, the `yield` returns `None`, and the code after the loop runs:
 
 ```python
-import asyncio
-
 import anyspan
 
 
 @anyspan.adapter
-async def printer(span: anyspan.Span):
+def printer(span: anyspan.Span):
     if span.name.startswith("internal"):
         return  # skip this span
     print("start", span.name)
@@ -77,20 +69,17 @@ async def printer(span: anyspan.Span):
     print("end", span.name, "error:", span.error)
 
 
-async def main() -> None:
-    anyspan.register(printer)
-    async with anyspan.span("internal cache"):
-        pass
-    try:
-        async with anyspan.span("charge") as span:
-            span.add_event("card_checked", ok=True)
-            await span.push()
-            raise ValueError("card declined")
-    except ValueError:
-        pass
-
-
-asyncio.run(main())
+anyspan.register(printer)
+with anyspan.span("internal cache"):
+    pass
+try:
+    with anyspan.span("charge") as span:
+        span.add_event("card_checked", ok=True)
+        span.push()
+        raise ValueError("card declined")
+except ValueError:
+    pass
+anyspan.flush()
 ```
 
 ```text
@@ -102,8 +91,9 @@ end charge error: type='ValueError' message='card declined'
 - To skip a span, return before the first `yield`.
 - Loop until the `yield` returns `None`. A single bare `yield` runs your end code at the first event.
 - A failed span ends the loop like any other span. Read `span.error` after the loop.
+- Each generator runs in its own context, copied from the generator of the parent span. A vendor SDK that keeps its current span in a context variable sees the same nesting as your spans.
 
-To keep settings such as an API key, put `@anyspan.adapter` on a class whose `__call__` is the generator. Then register an instance. [`examples/04_braintrust_adapter.py`](https://github.com/anbuzin/anyspan/blob/main/examples/04_braintrust_adapter.py) wraps the spans of a vendor SDK in both APIs.
+To keep settings such as an API key, put `@anyspan.adapter` on a class whose `__call__` is the generator. Then register an instance. [`examples/04_braintrust_adapter.py`](https://github.com/anbuzin/anyspan/blob/main/examples/04_braintrust_adapter.py) wraps the spans of a vendor SDK.
 
 ## Know when each callback runs
 
@@ -111,48 +101,43 @@ A finished span that you push again is delivered again. If your backend must not
 
 ## Failures do not stop your code
 
-If a callback raises, anyspan logs the exception with `logging` and continues. The other adapters still get the span, and your code does not see the error. The logger is `anyspan._async` for the async API and `anyspan.sync` for the blocking API. [`examples/05_class_adapter_jsonl.py`](https://github.com/anbuzin/anyspan/blob/main/examples/05_class_adapter_jsonl.py) registers a failing adapter next to a working one.
+If a callback raises, anyspan logs the exception with `logging` and continues. The other adapters still get the span, and your code does not see the error. The logger is `anyspan`. [`examples/05_class_adapter_jsonl.py`](https://github.com/anbuzin/anyspan/blob/main/examples/05_class_adapter_jsonl.py) registers a failing adapter next to a working one.
 
 ## Get trace attributes at span start
 
 `trace_attrs` that you set inside the `span` block are not there at `on_span_start`. The adapter sees them at `on_span_end`, and child spans copy them. If your backend needs them at start, open the root span by hand with `create_span`:
 
 ```python
-import asyncio
-
 import anyspan
 
 
 class StartPrinter:
-    async def on_span_start(self, span: anyspan.Span) -> None:
+    def on_span_start(self, span: anyspan.Span) -> None:
         print("start", span.name, span.trace_attrs)
 
-    async def on_span_event(
+    def on_span_event(
         self, span: anyspan.Span, event: anyspan.SpanEvent
     ) -> None:
         pass
 
-    async def on_span_end(self, span: anyspan.Span) -> None:
+    def on_span_end(self, span: anyspan.Span) -> None:
         pass
 
 
-async def main() -> None:
-    anyspan.register(StartPrinter())
+anyspan.register(StartPrinter())
 
-    async with anyspan.span("late") as span:
-        span.trace_attrs["request_id"] = "req_1"
+with anyspan.span("late") as span:
+    span.trace_attrs["request_id"] = "req_1"
 
-    root = anyspan.create_span("request")
-    root.trace_attrs["request_id"] = "req_2"
-    await root.stamp_start().push()
-    try:
-        async with anyspan.use_span(root), anyspan.span("child"):
-            pass
-    finally:
-        await root.stamp_end().push()
-
-
-asyncio.run(main())
+root = anyspan.create_span("request")
+root.trace_attrs["request_id"] = "req_2"
+root.stamp_start().push()
+try:
+    with anyspan.use_span(root), anyspan.span("child"):
+        pass
+finally:
+    root.stamp_end().push()
+anyspan.flush()
 ```
 
 ```text
@@ -162,3 +147,13 @@ start child {'request_id': 'req_2'}
 ```
 
 To record a failure on the root span, pass the exception: `root.stamp_end(error=exc)`.
+
+## Reach the code that opens the span
+
+The three callbacks run on the delivery thread, so they cannot see the context of the code that opened the span. Some tracing libraries keep a current span in that context. To put your span there, give the adapter an `on_span_enter(span)` method that returns a context manager:
+
+- `span` calls `on_span_enter` in the thread that opens the span, after it sets `started_at` and before the first push.
+- The context manager stays entered until the span ends.
+- A span from `create_span` does not get the call. Inside `use_sink`, no span gets it.
+
+Do no I/O in `on_span_enter`. It runs in the code that you measure. `OtelAdapter` uses it to start the OpenTelemetry span and make it current, so that raw OpenTelemetry spans nest under anyspan spans.

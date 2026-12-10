@@ -18,7 +18,6 @@ NO_EXTRAS = [
     "10_queue_trace_handoff.py",
     "11_blocking_thread_pool.py",
     "12_testing_spans.py",
-    "13_mixing_fails.py",
 ]
 
 

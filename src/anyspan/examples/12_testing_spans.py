@@ -1,5 +1,5 @@
 """Shows: Deterministic span tests and an off path that reads no clock or IDs.
-World: async
+Code: async
 Run: uv run --frozen python examples/12_testing_spans.py
 """
 
@@ -12,7 +12,7 @@ pytestmark = pytest.mark.anyio
 
 
 async def instrumented():
-    async with telemetry.span("search") as span:
+    with telemetry.span("search") as span:
         span.set_attrs(query="Paris")
         span.add_event("found", count=3)
     return 3
@@ -21,7 +21,7 @@ async def instrumented():
 async def capture():
     sink = telemetry.DictSink()
     ticks = iter((100, 101, 102))
-    async with (
+    with (
         telemetry.use_sink(sink),
         telemetry.use_time(lambda: next(ticks)),
         telemetry.use_random(random.Random(42)),
@@ -49,10 +49,10 @@ async def test_off_path_does_not_read_clock_or_random():
     rng = random.Random(42)
     before = rng.getstate()
     assert not telemetry.is_enabled()
-    async with telemetry.use_time(forbidden_clock), telemetry.use_random(rng):
-        async with telemetry.span("disabled") as span:
+    with telemetry.use_time(forbidden_clock), telemetry.use_random(rng):
+        with telemetry.span("disabled") as span:
             span.add_event("ignored")
-            await span.push()
+            span.push()
     assert (span.id, span.trace_id) == ("", "")
     assert span.started_at is span.ended_at is None
     assert rng.getstate() == before

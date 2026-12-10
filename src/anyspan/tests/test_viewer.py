@@ -21,8 +21,8 @@ from opentelemetry.proto.collector.trace.v1 import trace_service_pb2
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 
-from anyspan import sync
-from anyspan.sync import otel
+import anyspan
+from anyspan import otel
 
 _PARENT = (1).to_bytes(8, "big")
 
@@ -157,15 +157,15 @@ def test_trace_prints_when_root_arrives() -> None:
             SimpleSpanProcessor(OTLPSpanExporter(endpoint=endpoint))
         )
         adapter = otel.OtelAdapter(tracer_provider=provider)
-        sync.register(adapter)
+        anyspan.register(adapter)
         try:
-            with sync.span("parent"):
-                with sync.span("child-a"):
+            with anyspan.span("parent"):
+                with anyspan.span("child-a"):
                     pass
-                with sync.span("child-b"):
+                with anyspan.span("child-b"):
                     pass
         finally:
-            sync.unregister(adapter)
+            anyspan.unregister(adapter)
             adapter.shutdown()
 
         output = viewer.read_until("child-b")

@@ -1,5 +1,5 @@
 """Shows: Typed payloads survive storage and let an adapter select its spans.
-World: async
+Code: async
 Run: uv run --frozen python examples/03_typed_span_data.py
 """
 
@@ -16,7 +16,7 @@ class SearchData(pydantic.BaseModel):
 
 
 @telemetry.adapter
-async def searches(span):
+def searches(span):
     if not isinstance(span.data, SearchData):
         return
     while (yield) is not None:
@@ -28,8 +28,9 @@ async def main():
     telemetry.register_span_data(SearchData)
     telemetry.register(searches)
     try:
-        async with telemetry.span(SearchData(query="tracing")) as span:
+        with telemetry.span(SearchData(query="tracing")) as span:
             span.data.hits = 3
+        telemetry.flush()
         stored = span.model_dump(mode="json")
         typed = telemetry.Span[SearchData].model_validate(stored)
         restored = telemetry.Span.model_validate(stored)
@@ -37,7 +38,7 @@ async def main():
         print(
             f"restored {type(typed.data).__name__}: {typed.data.model_dump()}"
         )
-        async with telemetry.span("not a search"):
+        with telemetry.span("not a search"):
             pass
     finally:
         telemetry.unregister(searches)

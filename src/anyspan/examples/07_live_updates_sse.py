@@ -1,5 +1,5 @@
 """Shows: A request-local sink streams span snapshots over SSE during work.
-World: async
+Code: async
 Run: uv run --frozen --with fastapi --with httpx python examples/07_live_updates_sse.py
 """
 
@@ -18,21 +18,21 @@ async def live():
     queue = asyncio.Queue()
 
     class Updates:
-        async def on_push(self, span):
+        def on_push(self, span):
             phase = (
                 "end" if span.ended_at else "event" if span.events else "start"
             )
-            await queue.put((phase, span.model_dump(mode="json")))
+            queue.put_nowait((phase, span.model_dump(mode="json")))
 
     async def work():
         try:
-            async with (
+            with (
                 telemetry.use_sink(Updates()),
                 telemetry.span("answer") as span,
             ):
                 await asyncio.sleep(0.01)
                 span.add_event("first_token", text="Hello")
-                await span.push()
+                span.push()
                 await asyncio.sleep(0.01)
         finally:
             await queue.put(None)

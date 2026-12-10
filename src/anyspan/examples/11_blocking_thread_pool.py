@@ -1,10 +1,10 @@
 """Shows: Explicit parents connect thread-pool jobs without shared contexts.
-World: blocking
+Code: blocking
 Run: uv run --frozen python examples/11_blocking_thread_pool.py
 """
 
 from concurrent.futures import ThreadPoolExecutor
-from anyspan import sync as telemetry
+import anyspan as telemetry
 
 
 def process(item, parent):

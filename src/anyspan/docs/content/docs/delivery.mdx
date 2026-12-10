@@ -1,0 +1,134 @@
+---
+title: "Async code and the delivery thread"
+description: "Open spans with `with` in any code, and know when adapters get them."
+---
+
+anyspan has one API for blocking and async code. Open a span with `with`, also inside `async def`. Nothing in anyspan needs `await`. Your code records the span and puts a copy on a queue. One background thread, the delivery thread, takes the copies off the queue and calls your adapters.
+
+## What runs in your thread
+
+`span`, `Span.push`, and the exit of the `with` block do this work in the thread, or on the event loop, that calls them:
+
+- They set the IDs, the timestamps, and the current span.
+- They make a deep copy of the span.
+- They put the copy on the queue, or pass it to the sink of `use_sink`.
+
+They do not call an adapter and they do no I/O. A slow tracing backend does not slow the code that opens spans.
+
+## What runs on the delivery thread
+
+The delivery thread calls `on_span_start`, `on_span_event`, and `on_span_end` of each registered adapter. It makes one call at a time, in the order of the pushes. An adapter can block on a file or on the network there. The thread starts at the first push that goes to the adapters, and it is a daemon thread.
+
+The queue and the thread belong to a sink, `QueueSink`. Outside `use_sink`, each push goes to one `QueueSink` that anyspan makes around the registered adapters.
+
+A sink of `use_sink` replaces it. `Span.push` calls `sink.on_push` in your thread, before it returns, and no queue or thread takes part. A durable workflow needs this: route a `DictSink` around the workflow body, and push the stored spans from a step. To put a slow sink of your own behind a thread, wrap it: `use_sink(anyspan.QueueSink(my_sink))`. See [A sink replaces the adapters](./when-spans-record.mdx#a-sink-replaces-the-adapters).
+
+## Use `with` in async code
+
+Each asyncio or Trio task has its own current span. A task that you start inside a span gets that span as the parent of its own spans:
+
+```python
+import asyncio
+
+import anyspan
+from anyspan.utils.console import ConsoleAdapter
+
+
+async def fetch(city: str) -> None:
+    with anyspan.span("fetch") as span:
+        span.set_attrs(city=city)
+        await asyncio.sleep(0.01)
+
+
+async def main() -> None:
+    anyspan.register(ConsoleAdapter())
+    with anyspan.span("weather"):
+        await asyncio.gather(fetch("Paris"), fetch("Lyon"))
+    await asyncio.to_thread(anyspan.flush)
+
+
+asyncio.run(main())
+```
+
+```text
+▸ weather
+▸   fetch
+▸   fetch
+trace trace_cbf3b6fb9329
+weather  0.01s
+├─ fetch (city='Paris')  0.01s
+└─ fetch (city='Lyon')  0.01s
+```
+
+`async with anyspan.span(...)` raises `TypeError`. `register` raises `TypeError` for an adapter with `async def` callbacks.
+
+## Wait for the adapters with `flush`
+
+When a `with` block ends, the adapters may not have the span yet. `anyspan.flush()` waits until the adapters have received each push made so far. Call it in these places:
+
+- Before a serverless function returns its response. The platform can stop the process after that, and the queue is lost.
+- Before you read what an adapter wrote, for example in a test.
+- Before you call the flush or shutdown of an adapter that has its own buffer.
+
+`flush` blocks the calling thread. `flush(timeout)` returns `False` if the time passes first.
+
+You do not need `flush` in these cases:
+
+- `unregister(adapter)` waits in the same way before it removes the adapter.
+- At interpreter exit, anyspan waits up to 10 seconds for the queue.
+
+### Await `flush` and `unregister` in async code
+
+`flush` and `unregister` wait for the delivery thread. If you call them on the event loop, no other task runs until they return. Run them in a worker thread with `asyncio.to_thread` and await the result:
+
+```python
+import asyncio
+
+import anyspan
+from anyspan.utils.console import ConsoleAdapter
+
+
+async def main() -> None:
+    adapter = ConsoleAdapter()
+    anyspan.register(adapter)
+    with anyspan.span("request"):
+        await asyncio.sleep(0.01)
+
+    # Wait for the adapters. Other tasks keep running meanwhile.
+    await asyncio.to_thread(anyspan.flush)
+
+    # With a timeout in seconds. The result is False if it passed.
+    delivered = await asyncio.to_thread(anyspan.flush, 5.0)
+    print("delivered:", delivered)
+
+    # unregister waits in the same way before it removes the adapter.
+    await asyncio.to_thread(anyspan.unregister, adapter)
+
+
+asyncio.run(main())
+```
+
+```text
+▸ request
+trace trace_5ae1d8e59e3d
+request  0.01s
+delivered: True
+```
+
+`asyncio.to_thread` copies the context of the calling task, so the sink of `use_sink` and the current span are the same in the worker thread. With Trio or AnyIO, use `anyio.to_thread.run_sync` in the same way.
+
+## Limits
+
+- The queue holds at most 10,000 span copies. When it is full, a new copy gets in and the oldest copy of a span that has not ended is dropped. This loses nothing: the copy from the end of a span holds the whole span, with all its events. The adapters only get that span later, in one piece. If the queue holds only ended spans, the oldest of those is dropped, and that span is lost. anyspan logs a warning at the first drop and at each 1,000th drop.
+- A span crosses to the delivery thread as a copy. An adapter cannot change the span that your code holds.
+- After `os.fork`, the child process starts its own delivery thread at its first push. Pushes that were on the queue at the fork are delivered by the parent only.
+
+## Changes from 0.0.4
+
+Version 0.0.4 had two APIs, `anyspan` with `async with` and `anyspan.sync` with `with`.
+
+- Replace `async with anyspan.span(...)` with `with anyspan.span(...)`. Do the same for `use_sink`, `use_span`, `use_time`, and `use_random`.
+- Replace `await span.push()` and `await anyspan.push_all(...)` with the plain calls.
+- Replace `anyspan.sync` with `anyspan` in each import. `anyspan.sync` does not exist now.
+- Write adapter callbacks, sinks, and generator adapters with `def`. Remove `asyncio.to_thread` around blocking calls in them.
+- Add `anyspan.flush()` where your code read the result of an adapter right after a span.

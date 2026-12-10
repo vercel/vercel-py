@@ -3,7 +3,7 @@ title: "When spans record"
 description: "Control recording with adapters and sinks, and preserve context across threads."
 ---
 
-A span records only if its API has a registered adapter or a routed sink at the moment the span is made. Otherwise recording is off, and the span is a no-op: its `id` and `trace_id` are empty strings, it gets no timestamps, and its pushes deliver nothing. `is_enabled()` tells you which state applies in the current context.
+A span records only if there is a registered adapter or a routed sink at the moment the span is made. Otherwise recording is off, and the span is a no-op: its `id` and `trace_id` are empty strings, it gets no timestamps, and its pushes deliver nothing. `is_enabled()` tells you which state applies in the current context.
 
 ## Why recording is off by default
 
@@ -15,13 +15,12 @@ The decision is made once, when the span is made. A span made while recording is
 
 These two calls turn recording on:
 
-- `register(adapter)` turns it on for all code that uses this API, in all threads.
+- `register(adapter)` turns it on for all code, in all threads and tasks.
 - `use_sink(sink)` turns it on inside its block, in the current context only.
 
-These calls do not turn recording on:
+This call does not turn recording on:
 
 - `use_span(span)` sets the current span and nothing else.
-- A call to the other API. Each API decides on its own. See [Two APIs](two-apis.mdx).
 
 The `use_span` rule matters when you continue a trace from another process. With nothing registered, the child spans get empty IDs and no link to the parent. No error and no log tells you. Register an adapter or route a sink in that process before you call `use_span`:
 
@@ -33,7 +32,7 @@ import anyspan
 
 async def main() -> None:
     print("enabled:", anyspan.is_enabled())
-    async with anyspan.span("lookup") as span:
+    with anyspan.span("lookup") as span:
         span.set_attrs(user="u_1")
     print("id:", repr(span.id), "started_at:", span.started_at)
 
@@ -45,13 +44,13 @@ async def main() -> None:
             "trace_id": "trace_1",
         }
     )
-    async with anyspan.use_span(restored), anyspan.span("child") as child:
+    with anyspan.use_span(restored), anyspan.span("child") as child:
         pass
     print("child under use_span:", repr(child.id), child.parent_id)
 
     sink = anyspan.DictSink()
-    async with anyspan.use_sink(sink), anyspan.use_span(restored):
-        async with anyspan.span("child") as child:
+    with anyspan.use_sink(sink), anyspan.use_span(restored):
+        with anyspan.span("child") as child:
             pass
     print("child with a sink:", child.trace_id, child.parent_id)
 
@@ -68,7 +67,7 @@ child with a sink: trace_1 span_1
 
 ## A sink replaces the adapters
 
-Inside `use_sink(sink)`, each push goes to that sink only. The registered adapters get nothing from the spans in the block. A sink does not add to the adapters.
+Inside `use_sink(sink)`, each push goes to that sink only. The registered adapters get nothing from the spans in the block. A sink does not add to the adapters. `Span.push` calls the sink in your thread and does not use the [delivery thread](delivery.mdx).
 
 Use this to hold spans back. A `DictSink` keeps the latest copy of each span. After the block, push the stored spans with `push_all`, and the adapters get them. [`examples/09_temporal_workflow.py`](https://github.com/anbuzin/anyspan/blob/main/examples/09_temporal_workflow.py) collects spans in a workflow and pushes them from an activity.
 
@@ -77,12 +76,12 @@ Use this to hold spans back. A `DictSink` keeps the latest copy of each span. Af
 Partial example. The complete flow is in [`examples/09_temporal_workflow.py`](https://github.com/anbuzin/anyspan/blob/main/examples/09_temporal_workflow.py).
 
 ```python
-await anyspan.push_all(sink.finished_spans)
+anyspan.push_all(sink.finished_spans)
 ```
 
 ## Threads do not get the sink or the current span
 
-The current span and the sink are context variables. `ThreadPoolExecutor.submit` does not copy the context into the pool thread. In the pool thread, the span has no parent. If you routed a sink but registered no adapter, recording is off in that thread. `asyncio.to_thread` copies the context, so these problems do not apply to it.
+The current span and the sink are context variables. `ThreadPoolExecutor.submit` does not copy the context into the pool thread. In the pool thread, the span has no parent. If you routed a sink but registered no adapter, recording is off in that thread. `asyncio.to_thread` copies the context, so these problems do not apply to it. A new asyncio or Trio task also copies the context.
 
 To keep the context, run the work in a copy of the context. Make a new copy for each task, because one context cannot run in two threads at the same time:
 
@@ -90,17 +89,17 @@ To keep the context, run the work in a copy of the context. Make a new copy for 
 import contextvars
 from concurrent.futures import ThreadPoolExecutor
 
-from anyspan import sync
+import anyspan
 
 
-def work() -> sync.Span:
-    with sync.span("work") as span:
+def work() -> anyspan.Span:
+    with anyspan.span("work") as span:
         pass
     return span
 
 
-sink = sync.DictSink()
-with sync.use_sink(sink), sync.span("batch") as batch:
+sink = anyspan.DictSink()
+with anyspan.use_sink(sink), anyspan.span("batch") as batch:
     with ThreadPoolExecutor() as pool:
         lost = pool.submit(work).result()
         context = contextvars.copy_context()

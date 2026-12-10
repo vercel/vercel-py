@@ -1,108 +1,119 @@
 ---
 title: "API reference"
-description: "Public names, span data, sinks, and adapters in both APIs."
+description: "Public names, span data, sinks, and adapters."
 ---
 
-This page lists each public name of `anyspan` and `anyspan.sync`, and the console and OpenTelemetry adapters. Each name exists in both APIs. Where the forms differ, the entry gives the async form first and the blocking form second.
+This page lists each public name of `anyspan`, and the console and OpenTelemetry adapters. Blocking and async code use the same names. No call needs `await`.
 
 ## Support
 
 - Python 3.11 or later.
 - Dependencies: `pydantic>=2.7.0,<3` and `typing-extensions>=4.6.0,<5`.
 - The `otel` extra adds `opentelemetry-sdk` and `opentelemetry-exporter-otlp-proto-http`, version 1.30 or later.
-- Supported imports: `anyspan`, `anyspan.sync`, `anyspan.otel`, `anyspan.sync.otel`, `anyspan.utils.console`, and `anyspan.sync.utils.console`. Use the names of `__all__` and the adapter classes on this page. Other modules, such as `anyspan.data`, `anyspan.ids`, `anyspan.errors`, and `anyspan.utils.viewer`, are internal and can change in any release.
+- Supported imports: `anyspan`, `anyspan.otel`, and `anyspan.utils.console`. Use the names of `__all__` and the adapter classes on this page. Other modules, such as `anyspan.data`, `anyspan.ids`, `anyspan.errors`, and `anyspan.utils.viewer`, are internal and can change in any release.
 
 ## Recording
 
 ### `register`
 
 - `anyspan.register(adapter)`
-- `anyspan.sync.register(adapter)`
 
-Adds an adapter to the API. Recording is then on for all code that uses this API. Raises `TypeError` if a callback has the wrong form. The async API needs `async def` callbacks, and the blocking API needs `def` callbacks.
+Adds an adapter. Recording is then on for all code. The delivery thread calls the adapter. Raises `TypeError` if a callback is missing or is an `async def`.
 
 ### `unregister`
 
 - `anyspan.unregister(adapter)`
-- `anyspan.sync.unregister(adapter)`
 
-Removes an adapter. Raises `ValueError` if the adapter is not registered.
+Removes an adapter. It first waits, like `flush`, until the adapter has received each push made so far. Raises `ValueError` if the adapter is not registered.
+
+It blocks the calling thread. In async code, await it in a worker thread: `await asyncio.to_thread(anyspan.unregister, adapter)`.
+
+### `flush`
+
+- `anyspan.flush(timeout=None) -> bool`
+
+Waits until the adapters have received each push made so far. Returns `False` if `timeout` seconds pass first, or if an adapter calls it.
+
+It blocks the calling thread. In async code, await it in a worker thread: `await asyncio.to_thread(anyspan.flush)`, or `await asyncio.to_thread(anyspan.flush, 5.0)` with a timeout. See [Await `flush` and `unregister` in async code](./delivery.mdx#await-flush-and-unregister-in-async-code).
 
 ### `is_enabled`
 
 - `anyspan.is_enabled() -> bool`
-- `anyspan.sync.is_enabled() -> bool`
 
-Returns `True` if the API has a registered adapter, or a sink routed with `use_sink` in the current context. See [When spans record](when-spans-record.mdx).
+Returns `True` if there is a registered adapter, or a sink routed with `use_sink` in the current context. See [When spans record](when-spans-record.mdx).
 
 ### `use_sink`
 
-- `async with anyspan.use_sink(sink):`
-- `with anyspan.sync.use_sink(sink):`
+- `with anyspan.use_sink(sink):`
 
-Sends each push inside the block to `sink` in place of the registered adapters. Recording is on inside the block. `None` changes nothing. Raises `TypeError` if `sink.on_push` is missing or has the form of the other API.
+Sends each push inside the block to `sink` in place of the registered adapters. Recording is on inside the block. `None` changes nothing. Raises `TypeError` if `sink.on_push` is missing or is an `async def`.
 
 ### `Sink`
 
-The protocol of a sink. A sink has one method, `on_push(span)`. It is `async def` in `anyspan` and `def` in `anyspan.sync`. The sink gets a deep copy of the span at each push. If `on_push` raises, `Span.push` logs the exception and returns.
+The protocol of a sink. A sink has one method, `on_push(span)`, written with `def`. `Span.push` calls it in the pushing thread. The sink gets a deep copy of the span at each push. If `on_push` raises, `Span.push` logs the exception and returns.
 
 ### `DictSink`
 
 - `anyspan.DictSink()`
-- `anyspan.sync.DictSink()`
 
 A sink in memory. `spans` maps each span ID to the latest copy of that span, in the order of the first push. `finished_spans` lists the spans that have `ended_at` set, in the order of their first push with `ended_at` set. For nested spans from `span`, children come before their parent.
 
+### `QueueSink`
+
+- `anyspan.QueueSink(target, *, limit=10000)`
+
+A sink that puts each push on a queue and pushes it to the sink `target` from a thread of its own. Outside `use_sink`, anyspan uses one `QueueSink` around the registered adapters. Make your own to put a slow sink behind a thread, and route it with `use_sink`.
+
+- `flush(timeout=None) -> bool` waits until `target` has received each push made so far.
+- `close(timeout=None) -> bool` does the same and then stops the thread. A later push starts a new thread.
+- `limit` is the size of the queue, and `dropped` counts the copies that were dropped. See [Limits](./delivery.mdx#limits).
+
+`anyspan.flush()` waits for the default sink only. Interpreter exit flushes each `QueueSink`.
+
 ### `push_all`
 
-- `await anyspan.push_all(spans)`
-- `anyspan.sync.push_all(spans)`
+- `anyspan.push_all(spans)`
 
-Pushes each item of `spans` in order. An item is a `Span` of this API or a dict from `model_dump`. Raises `TypeError` for a `Span` of the other API. A finished span that you push again is delivered again. To push stored spans to `ConsoleAdapter`, see [A sink replaces the adapters](./when-spans-record.mdx#a-sink-replaces-the-adapters).
+Pushes each item of `spans` in order. An item is a `Span` or a dict from `model_dump`. A finished span that you push again is delivered again. To push stored spans to `ConsoleAdapter`, see [A sink replaces the adapters](./when-spans-record.mdx#a-sink-replaces-the-adapters).
 
 ## Spans
 
 ### `span`
 
-- `async with anyspan.span(name_or_data, *, parent=None, replay=False, set_as_current=True) as span:`
-- `with anyspan.sync.span(name_or_data, *, parent=None, replay=False, set_as_current=True) as span:`
+- `with anyspan.span(name_or_data, *, parent=None, replay=False, set_as_current=True) as span:`
 
 Opens a span for the block. On entry, it sets `started_at` and pushes. On exit, it sets `ended_at` and pushes. If the block raises, the span records the error in `error`, and the exception continues.
 
 - `name_or_data`: a name for a span with `CustomSpanData`, or a `SpanData` instance for a typed span. A typed span takes its name from `kind`.
-- `parent`: a `Span` of this API, also one restored from JSON. The default is the innermost open span of either API. Raises `TypeError` for a `Span` of the other API.
+- `parent`: a `Span`, also one restored from JSON. The default is the current span.
 - `replay`: marks work that runs again, for example after a resume.
 - `set_as_current`: with `False`, the span does not become the current span. Use it for a span that stays open while other work runs beside it.
 
-Close each span with `set_as_current=True` in the reverse order of opening, in the task that opened it. Otherwise the exit raises `RuntimeError`. While recording is off, the span gets no IDs and no timestamps, and nothing is pushed. Trace attributes that you set inside the block are not there at `on_span_start`. See [Get trace attributes at span start](./write-an-adapter.mdx#get-trace-attributes-at-span-start).
+Close each span with `set_as_current=True` in the reverse order of opening, in the task that opened it. Otherwise the exit raises `RuntimeError`. `span` also works as a decorator on a `def` or an `async def` function. While recording is off, the span gets no IDs and no timestamps, and nothing is pushed. Trace attributes that you set inside the block are not there at `on_span_start`. See [Get trace attributes at span start](./write-an-adapter.mdx#get-trace-attributes-at-span-start).
 
 ### `create_span`
 
 - `anyspan.create_span(name_or_data, *, parent=None, replay=False, set_as_current=True) -> Span`
-- `anyspan.sync.create_span(name_or_data, *, parent=None, replay=False, set_as_current=True) -> Span`
 
 Makes a span with IDs, a parent, and a copy of the parent's `trace_attrs`. It sets no timestamps, pushes nothing, and does not make the span current. Use it for a span whose start and end happen in different places. The arguments are the same as for `span`. While recording is off, it returns a no-op span with an empty `id`.
 
 ### `current_span`
 
 - `anyspan.current_span() -> Span | None`
-- `anyspan.sync.current_span() -> Span | None`
 
-Returns the current span of this API, or `None`. A span of the other API is never returned.
+Returns the current span of the calling task or thread, or `None`.
 
 ### `use_span`
 
-- `async with anyspan.use_span(span):`
-- `with anyspan.sync.use_span(span):`
+- `with anyspan.use_span(span):`
 
-Makes `span` the current span and the parent of new spans inside the block. It sets no timestamps and pushes nothing. It does not turn recording on. `None` changes nothing. Raises `TypeError` for a `Span` of the other API.
+Makes `span` the current span and the parent of new spans inside the block. It sets no timestamps and pushes nothing. It does not turn recording on. `None` changes nothing.
 
 ### `Span`
 
 - `anyspan.Span`
-- `anyspan.sync.Span`
 
-A Pydantic model of one unit of work. Both classes have the same fields:
+A Pydantic model of one unit of work, with these fields:
 
 - `name: str`
 - `data`: a `SpanData` instance. A dict after restore if the kind is not registered.
@@ -115,7 +126,7 @@ A Pydantic model of one unit of work. Both classes have the same fields:
 
 Methods:
 
-- `await span.push()` in the async API, `span.push()` in the blocking API. Delivers a copy of the span to the current sink. A no-op span delivers nothing. In the async API, a call without `await` delivers nothing, and Python gives only a `RuntimeWarning` that the coroutine was never awaited. A type checker such as mypy reports the missing `await`.
+- `span.push()`. Makes a copy of the span and queues it for the adapters, or passes it to the sink of `use_sink`. It does not wait for the adapters. A no-op span delivers nothing.
 - `span.set_attrs(attrs=None, /, **kwargs)`. Adds attributes to a span with `CustomSpanData`. Use the mapping for names that are not Python identifiers, such as `"output.value"`. Raises `TypeError` for typed span data.
 - `span.add_event(name, attrs=None, /, **kwargs) -> SpanEvent`. Appends an event with the time of `now_ns()`. The next push delivers it.
 - `span.stamp_start() -> Span`. Sets `started_at`.
@@ -151,7 +162,7 @@ The data of a span from `span("name")`. Its `kind` is `"custom"`, and `attrs` is
 
 - `anyspan.register_span_data(*models)`
 
-Registers models, so that a bare `Span.model_validate` restores `data` as the model with the same `kind`. Both APIs use the same registry. Raises `KeyError` if a model has no `kind` field. Raises `TypeError` if the field has no string default.
+Registers models, so that a bare `Span.model_validate` restores `data` as the model with the same `kind`. Raises `KeyError` if a model has no `kind` field. Raises `TypeError` if the field has no string default.
 
 ### `SpanEvent`
 
@@ -169,7 +180,7 @@ Five string constants for common event names: `FIRST_TOKEN` (`"first_token"`), `
 
 ### `AdapterProtocol`
 
-The protocol of an adapter. An adapter has three callbacks, `on_span_start(span)`, `on_span_event(span, event)`, and `on_span_end(span)`. They are `async def` in `anyspan` and `def` in `anyspan.sync`. The default sink turns the pushes of a span into callbacks:
+The protocol of an adapter. An adapter has three callbacks, `on_span_start(span)`, `on_span_event(span, event)`, and `on_span_end(span)`. Write them with `def`. The delivery thread calls them, one at a time, in push order. The pushes of a span become callbacks:
 
 - `on_span_start` runs at the first push that has `started_at` set.
 - `on_span_event` runs one time for each new event, in list order.
@@ -177,12 +188,13 @@ The protocol of an adapter. An adapter has three callbacks, `on_span_start(span)
 - A span that arrives already finished, for example from `push_all`, gets all three callbacks one after the other.
 - A finished span that you push again is delivered again, from `on_span_start`.
 
+An adapter can also have `on_span_enter(span)`. See [Reach the code that opens the span](./write-an-adapter.mdx#reach-the-code-that-opens-the-span).
+
 ### `adapter`
 
-- `@anyspan.adapter` on an async generator function or on a class whose `__call__` is an async generator.
-- `@anyspan.sync.adapter` on a generator function or on a class whose `__call__` is a generator.
+- `@anyspan.adapter` on a generator function or on a class whose `__call__` is a generator.
 
-On a function, returns an adapter instance to register. On a class, returns the class with `AdapterMixin` added. Register an instance of it. Raises `TypeError` for a generator of the other form, and for a class that is already an adapter. See [Write a generator adapter](./write-an-adapter.mdx#write-a-generator-adapter).
+On a function, returns an adapter instance to register. On a class, returns the class with `AdapterMixin` added. Register an instance of it. Raises `TypeError` for an async generator, and for a class that is already an adapter. See [Write a generator adapter](./write-an-adapter.mdx#write-a-generator-adapter).
 
 ### `AdapterMixin`
 
@@ -195,20 +207,19 @@ The type of a class that `adapter` decorated. Its `__call__(span)` returns a gen
 ### `ConsoleAdapter`
 
 - `anyspan.utils.console.ConsoleAdapter(*, out=None)`
-- `anyspan.sync.utils.console.ConsoleAdapter(*, out=None)`
 
 Prints a line when a span starts and a line for each event. When a root span ends, it prints the tree of the trace with durations. `out` is a text stream. The default is `sys.stdout`. Override `label(span)` to change the text of a span.
 
 ### `OtelAdapter`
 
 - `anyspan.otel.OtelAdapter(*, tracer_provider=None)`
-- `anyspan.sync.otel.OtelAdapter(*, tracer_provider=None)`
 
-Exports spans to an OTel tracer provider. The default provider is the global one. Override `span_name(span)`, `span_attrs(span)`, or `span_kind(span)` to change the export. `flush()` exports the buffered spans, and `shutdown()` flushes and stops the provider. Needs the `otel` extra. See [Export to OpenTelemetry](opentelemetry.mdx).
+Exports spans to an OTel tracer provider. The default provider is the global one. Override `span_name(span)`, `span_attrs(span)`, or `span_kind(span)` to change the export. `flush()` waits for the delivery thread and exports the buffered spans, and `shutdown()` flushes and stops the provider. Needs the `otel` extra. See [Export to OpenTelemetry](opentelemetry.mdx).
 
 - The adapter derives span IDs from anyspan span IDs with SHA-256. Without a current OTel parent, it also derives the trace ID from the anyspan trace ID. A current OTel parent supplies its trace ID instead. Cross-process linking requires the same trace ID in both processes.
 - For this, the adapter replaces the `id_generator` of an SDK `TracerProvider` with its own. Other OTel spans of that provider still get random IDs.
 - With a provider that is not an SDK `TracerProvider`, the adapter cannot set the IDs. A child of a span from another process then does not link to its parent. The adapter logs one warning.
+- For a span from `span`, the adapter starts the OTel span in the opening thread and makes it current there. The delivery thread ends and exports it. See [Mix with raw OpenTelemetry spans](./opentelemetry.mdx#mix-with-raw-opentelemetry-spans).
 - The adapter sets the attributes at span end. For a span from `span("name")`, the attributes are the values of `set_attrs` and of `trace_attrs`. For typed span data, the attributes are the `trace_attrs` only. A value that is not a `str`, `bool`, `int`, or `float` becomes its `repr` string.
 - A span with `replay=True` gets the attribute `ai.replay`.
 - A failed span gets the attribute `error.type` and the status `ERROR` with the description `<type>: <message>`.
@@ -220,18 +231,16 @@ Exports spans to an OTel tracer provider. The default provider is the global one
 
 - `anyspan.now_ns() -> int`
 
-Returns nanoseconds since the epoch from the clock of `use_time`, or from `time.time_ns()`. Both APIs use the same function.
+Returns nanoseconds since the epoch from the clock of `use_time`, or from `time.time_ns()`.
 
 ### `use_time`
 
-- `async with anyspan.use_time(now_ns):`
-- `with anyspan.sync.use_time(now_ns):`
+- `with anyspan.use_time(now_ns):`
 
-Makes spans inside the block read their timestamps from `now_ns`, a function that returns an `int`. Use it for a deterministic clock in a durable workflow. It also works as a decorator on a function of the same form.
+Makes spans inside the block read their timestamps from `now_ns`, a function that returns an `int`. Use it for a deterministic clock in a durable workflow. It also works as a decorator on a `def` or an `async def` function.
 
 ### `use_random`
 
-- `async with anyspan.use_random(source):`
-- `with anyspan.sync.use_random(source):`
+- `with anyspan.use_random(source):`
 
-Makes span and trace IDs inside the block come from `source`. `source` is a `random.Random`, or a function without arguments that returns one. A function runs on entry to the block. It also works as a decorator on a function of the same form.
+Makes span and trace IDs inside the block come from `source`. `source` is a `random.Random`, or a function without arguments that returns one. A function runs on entry to the block. It also works as a decorator on a `def` or an `async def` function.

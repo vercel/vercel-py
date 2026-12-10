@@ -1,166 +1,363 @@
-"""Shared implementation of the async and blocking telemetry APIs.
+"""Telemetry API: spans, sinks, and adapters.
 
-``anyspan`` and ``anyspan.sync`` are two public APIs over the code in this
-module. Each one owns a :class:`World`: its ``Span`` class, its adapter
-registry, and its context variables. The functions here take the world as
-their first argument.
+:class:`Span` is a record of work. It carries ids, timestamps, parent id, and
+work-specific data::
 
-Everything that delivers a span is written once, as a coroutine. The only
-places a coroutine can suspend are the calls into user code: a sink, an
-adapter callback, or an adapter generator. In the async world those calls
-are awaited. In the blocking world they are plain calls, so the coroutine
-runs to completion without suspending and the blocking API drives it with
-:func:`iter_coroutine`.
+    with anyspan.span("retrieval") as sp:
+        sp.set_attrs(query=q)
+        docs = search(q)
+        sp.set_attrs(count=len(docs))
+
+Nesting is automatic: the current span is tracked using a context var.
+
+In cases where the high-level API doesn't work (e.g. durable execution),
+selectively using low-level API may be a better fit.
+
+1. make a span using `create_span`
+2. set `.started_at`, `ended_at`, and necessary data fields
+3. push updates to the sink one or more times
+
+:meth:`Span.push` delivers a snapshot of the span to the current *sink*.
+The default sink is the adapter registry, meaning on push all registered
+adapters will get the updated version of the span::
+
+    sp = create_span("turn")                 # identity only, reports nothing
+    sp.set_attrs(session=sid)
+    sp.stamp_start()                         # writes started_at
+    sp.push()                          # visible to sinks/adapters
+    ...                                      # possibly elsewhere, later:
+    sp.stamp_end().push()              # complete
+
+Because ``Span`` is a pydantic model it crosses process boundaries like
+any other data (``model_dump`` / ``model_validate``); you can restore it
+and set it as current using :func:`use_span` or pass to a child span explicity.
+
+The same API serves blocking and async code: nothing here awaits, so use
+a plain ``with`` inside ``async def`` too.  Opening, pushing and closing a
+span only records it and puts a snapshot on a queue.
+
+An adapter processes spans and decides what to do with them::
+
+    class MyAdapter:
+        def on_span_start(self, span): ...
+        def on_span_end(self, span): ...
+        def on_span_event(self, span, event): ...
+
+    anyspan.register(MyAdapter())
+
+Adapters dispatch on the type of ``span.data``.  An adapter that crashes
+is logged and skipped, it never kills the run.
+
+Adapter callbacks run on one background delivery thread, in push order,
+never on the thread that pushed the span.  That is where the I/O to a
+tracing backend belongs.  :func:`flush` waits for the queue to empty; call
+it before a process or a serverless invocation ends.
+
+:func:`adapter` builds an adapter from a generator function or
+class, using the pytest fixture-style trick.
+
+A :class:`Sink` is what sits *before* the adapters and routes span snapshots.
+It exists, again, because of the durable execution case: the user can control
+whether spans in the current context get sent to telemetry adapters, collected
+into a list to be pushed later, or discarded.
+
+:func:`use_sink` sets the current sink.
+
+If telemetry is off, i.e. no adapters registered and no sink used, the module
+doesn't use random or read the clock.
+
+A :class:`SpanEvent` is a named, timestamped milestone inside a span's
+lifetime (``first_token``, ``hook_resolved``, ...): append it to
+``span.events`` and push.
+
+Span timestamps come from the ambient clock (:func:`now_ns`);
+:func:`use_time` overrides it per-context, e.g. with a deterministic
+clock inside a durable workflow.
 """
 
 from __future__ import annotations
 
-import contextlib
 import contextvars
 import inspect
-from typing import TYPE_CHECKING, Any, Generic, TypeVar, cast
+import logging
+from collections.abc import (
+    Callable,
+    Generator,
+    Iterable,
+    Mapping,
+)
+from typing import Any, Protocol, cast, overload, runtime_checkable
+
+from typing_extensions import TypeVar
 
 from . import data, ids
-from .data import CustomSpanData, SpanData, SpanError, SpanEvent
-
-if TYPE_CHECKING:
-    import logging
-    from collections.abc import (
-        Callable,
-        Coroutine,
-        Generator,
-        Iterable,
-        Mapping,
-    )
-
-SpanT = TypeVar("SpanT", bound="data.SpanRecord[Any]")
-_T = TypeVar("_T")
-_FnT = TypeVar("_FnT", bound="Callable[[Any], Any]")
-
-_CALLBACKS = ("on_span_start", "on_span_event", "on_span_end")
-
-# Where the generator driver keeps its live generators on an adapter
-# instance. It is the name ``AdapterMixin.__live`` mangles to, so it can't
-# collide with an attribute of the class the driver is mixed into.
-_LIVE = "_AdapterMixin__live"
+from ._queue_sink import QueueSink as QueueSink
+from ._scope import Scope, scope
+from .data import (
+    CustomSpanData,
+    DataT,
+    SpanData,
+    SpanError,
+    SpanEvent,
+    _span_clock,
+    now_ns,
+)
 
 
-def iter_coroutine(coro: Coroutine[Any, Any, _T]) -> _T:
-    """Run a coroutine that never suspends, and return its result."""
-    try:
-        coro.send(None)
-    except StopIteration as exc:
-        return exc.value  # type: ignore[no-any-return]
-    else:
-        raise RuntimeError(
-            f"coroutine {coro!r} did not stop after one iteration"
-        )
-    finally:
-        coro.close()
+class Span(data.SpanRecord[data.DataT_co]):
+    """A span record that can be pushed to the current sink."""
+
+    def push(self) -> None:
+        """Deliver a frozen copy of this span to the current sink.
+
+        The default sink queues the copy for its delivery thread, which
+        drives the registered adapters (see :func:`register`), so this
+        returns without waiting for them.  :func:`use_sink` reroutes
+        pushes within a context to another sink, which is called right
+        here.
+        Each push snapshots the whole span, so keep mutating
+        and push again as the work progresses. The last push with
+        ``ended_at`` set is the complete record.
+
+        Telemetry never kills the run: a sink (or adapter) failure is
+        logged and swallowed.
+        """
+        if not self.id:
+            return  # noop: telemetry was off at creation
+        sink = _current_sink.get() or _default_sink
+        try:
+            sink.on_push(self.model_copy(deep=True))
+        except Exception:
+            logger.exception("telemetry sink %r raised in on_push", sink)
 
 
-class World(Generic[SpanT]):
-    """The state and the calling convention of one telemetry API."""
+class Sink(Protocol):
+    """Where :meth:`Span.push` sends span snapshots.
 
-    def __init__(
-        self,
-        *,
-        name: str,
-        is_async: bool,
-        span_cls: type[SpanT],
-        logger: logging.Logger,
-    ) -> None:
-        self.name = name
-        self.is_async = is_async
-        # how error messages name the callables this world accepts
-        self.kind = "async" if is_async else "sync"
-        self.a_kind = "an async" if is_async else "a sync"
-        self.span_cls = span_cls
-        self.logger = logger
-        self.adapters: list[Any] = []
-        self.current: contextvars.ContextVar[SpanT | None] = (
-            contextvars.ContextVar(f"{name}_current", default=None)
-        )
-        self.current_sink: contextvars.ContextVar[Any] = contextvars.ContextVar(
-            f"{name}_sink", default=None
-        )
-        self.registry: RegistrySink[SpanT] = RegistrySink(self)
+    ``push`` calls the sink in the pushing thread.  When and where the
+    snapshot goes from there is up to the sink: :class:`DictSink` stores
+    it at once, and the default sink queues it for a thread of its own
+    that calls the registered adapters.
+    """
 
-    def accepts(self, fn: object) -> bool:
-        """Whether ``fn`` is a callback this world can call."""
-        if self.is_async:
-            return inspect.iscoroutinefunction(fn)
-        return (
-            callable(fn)
-            and not inspect.iscoroutinefunction(fn)
-            and not inspect.isasyncgenfunction(fn)
-        )
+    def on_push(self, span: Span, /) -> None:
+        """Receive a deep copy of a span at each :meth:`Span.push`.
 
-    def accepts_generator(self, fn: object) -> bool:
-        """Whether ``fn`` is a generator function this world can drive."""
-        if self.is_async:
-            return inspect.isasyncgenfunction(fn)
-        return inspect.isgeneratorfunction(fn)
-
-    def is_enabled(self) -> bool:
-        return self.current_sink.get() is not None or bool(self.adapters)
+        :meth:`Span.push` logs an exception that this method raises and
+        does not raise it again.
+        """
+        ...
 
 
-# registration
+@runtime_checkable
+class AdapterProtocol(Protocol):
+    """The callbacks implemented by a telemetry adapter.
+
+    The delivery thread calls them, one at a time and in push order, so
+    they can block on I/O without holding up the code that opened the span.
+
+    An adapter may also define ``on_span_enter(span)``.  :func:`span` calls
+    it in the caller's thread as the span starts, and enters the context
+    manager it returns for as long as the span is open.  Use it only to
+    make the span visible to another tracing library's ambient context; it
+    must not block.
+    """
+
+    def on_span_start(self, span: Span, /) -> None:
+        """Handle the first push of ``span`` that has ``started_at`` set.
+
+        The default sink logs an exception that a callback raises, and
+        the other adapters still get the span.
+        """
+        ...
+
+    def on_span_event(self, span: Span, event: SpanEvent, /) -> None:
+        """Handle one new event of ``span``, in the order of ``events``."""
+        ...
+
+    def on_span_end(self, span: Span, /) -> None:
+        """Handle the first push of ``span`` that has ``ended_at`` set.
+
+        The default sink then forgets the span. A later push of the same
+        finished span delivers it again, from :meth:`on_span_start`.
+        """
+        ...
 
 
-def register(world: World[Any], adapter: object) -> None:
-    for name in _CALLBACKS:
-        if not world.accepts(getattr(adapter, name, None)):
+class AdapterCallable(Protocol):
+    """The ``__call__`` shape the :func:`adapter` decorator accepts.
+
+    Static-typing companion to :class:`AdapterProtocol`: checkers don't
+    see the callbacks :func:`adapter` mixes into a decorated class, so
+    :func:`register` accepts this shape as well.
+    """
+
+    def __call__(self, span: Span, /) -> Generator[None, Any, None] | None:
+        """Return the generator for one span, or ``None`` to skip it."""
+        ...
+
+
+class DictSink:
+    """A sink that keeps the latest snapshot of every span pushed to it.
+
+    ``spans`` maps span id to the most recent snapshot, in first-push
+    order.  Scoop the complete ones out as data (:attr:`finished_spans`) and
+    re-push them where the real sink is available::
+
+        sink = DictSink()
+        with use_sink(sink):
+            ...  # replayed / suspendable code
+        payload = [s.model_dump(mode="json") for s in sink.finished_spans]
+
+        # elsewhere (a workflow step, another process):
+        push_all(payload)
+    """
+
+    def __init__(self) -> None:
+        self.spans: dict[str, Span] = {}
+        self._ended: dict[str, None] = {}
+
+    def on_push(self, span: Span, /) -> None:
+        """Keep ``span`` as the latest snapshot for its id."""
+        self.spans[span.id] = span
+        if span.ended_at is not None:
+            self._ended.setdefault(span.id)
+
+    @property
+    def finished_spans(self) -> list[Span]:
+        """Ended spans, in the order of their first push with an end time."""
+        return [
+            s
+            for i in self._ended
+            if (s := self.spans.get(i)) is not None and s.ended_at is not None
+        ]
+
+
+_adapters: list[AdapterProtocol] = []
+_current: contextvars.ContextVar[Span | None] = contextvars.ContextVar(
+    "anyspan_current", default=None
+)
+_current_sink: contextvars.ContextVar[Sink | None] = contextvars.ContextVar(
+    "anyspan_sink", default=None
+)
+
+
+def current_span() -> Span | None:
+    """Return the current span of this task or thread, or None."""
+    return _current.get()
+
+
+def register(adapter: AdapterProtocol | AdapterCallable) -> None:
+    """Add an adapter; the delivery thread calls it for each span."""
+    for name in ("on_span_start", "on_span_event", "on_span_end"):
+        method = getattr(adapter, name, None)
+        if (
+            not callable(method)
+            or inspect.iscoroutinefunction(method)
+            or inspect.isasyncgenfunction(method)
+        ):
             raise TypeError(
-                f"{world.name}.register requires "
-                f"{world.kind} def callbacks: {name}; "
+                "anyspan.register requires plain def callbacks, "
+                f"not async def: {name}; "
                 "decorate generator classes with @adapter"
             )
-    world.adapters.append(adapter)
+    _adapters.append(cast("AdapterProtocol", adapter))
 
 
-# span creation
+def unregister(adapter: AdapterProtocol | AdapterCallable) -> None:
+    """Remove a previously registered adapter.
+
+    Waits first until the adapter has received every push made so far,
+    like :func:`flush`, so it blocks the calling thread.  In async code,
+    await it in a worker thread so the event loop keeps running::
+
+        await asyncio.to_thread(anyspan.unregister, adapter)
+    """
+    _default_sink.flush()
+    _adapters.remove(cast("AdapterProtocol", adapter))
+
+
+def is_enabled() -> bool:
+    """Whether anything is listening for spans.
+
+    True when a sink is routed with :func:`use_sink` or at least one
+    adapter is registered.
+    """
+    return _current_sink.get() is not None or bool(_adapters)
+
+
+@overload
+def create_span(
+    name_or_data: str,
+    /,
+    *,
+    parent: Span | None = None,
+    replay: bool = False,
+    set_as_current: bool = True,
+) -> Span[CustomSpanData]: ...
+
+
+@overload
+def create_span(
+    name_or_data: DataT,
+    /,
+    *,
+    parent: Span | None = None,
+    replay: bool = False,
+    set_as_current: bool = True,
+) -> Span[DataT]: ...
 
 
 def create_span(
-    world: World[SpanT],
     name_or_data: str | SpanData,
+    /,
     *,
-    parent: SpanT | None,
-    replay: bool,
-    set_as_current: bool,
-) -> SpanT:
-    if parent is not None and not isinstance(parent, world.span_cls):
-        raise TypeError(
-            f"{world.name}.create_span parent must be an {world.name}.Span"
-        )
+    parent: Span | None = None,
+    replay: bool = False,
+    set_as_current: bool = True,
+) -> Span[Any]:
+    """Create a span: identity only, nothing is reported.
+
+    Mints the span id, and takes trace id, parentage, and a copy of
+    ``trace_attrs`` from ``parent`` (default: the current span; a fresh
+    trace when there is none).  ``parent`` may be a span restored from
+    JSON.
+
+    The span has no timestamps yet: :meth:`Span.stamp_start` and
+    :meth:`Span.push` when the work begins, or hand the whole
+    lifecycle to the :func:`span` context manager.
+
+    While telemetry is off (see :func:`is_enabled`) this returns a noop
+    span instead.
+    """
+    if parent is not None and not isinstance(parent, Span):
+        raise TypeError("anyspan.create_span parent must be an anyspan.Span")
     if isinstance(name_or_data, str):
         name = name_or_data
-        payload: SpanData = CustomSpanData(attrs={})
+        data: SpanData = CustomSpanData(attrs={})
     else:
         name = name_or_data.kind
-        payload = name_or_data
-    if not world.is_enabled():
-        return world.span_cls(
+        data = name_or_data
+    if not is_enabled():
+        return Span(
             name=name,
-            data=payload,
+            data=data,
             id="",
             trace_id="",
             parent_id=None,
             replay=replay,
             set_as_current=False,
         )
-    parent_record = parent if parent is not None else data._parent.get()
+    parent_record = parent if parent is not None else _current.get()
     if parent_record is None:
         trace_id, parent_id = ids.generate_id("trace"), None
         trace_attrs: dict[str, Any] = {}
     else:
         trace_id, parent_id = parent_record.trace_id, parent_record.id
         trace_attrs = dict(parent_record.trace_attrs)
-    return world.span_cls(
+    return Span(
         name=name,
-        data=payload,
+        data=data,
         id=ids.generate_id("span"),
         trace_id=trace_id,
         parent_id=parent_id,
@@ -170,106 +367,145 @@ def create_span(
     )
 
 
-# context plumbing; none of it suspends, so both worlds wrap these as is.
+logger = logging.getLogger("anyspan")
 
 
-@contextlib.contextmanager
+@scope
 def use_time(now_ns: Callable[[], int]) -> Generator[None, None, None]:
-    token = data._span_clock.set(now_ns)
+    """Read span timestamps from ``now_ns`` within this context.
+
+    Framework's observability creates timestamps. This API can be
+    used to plug an approved clock function in durable execution
+    settings::
+
+        with anyspan.use_time(workflow.time_ns):
+            ...  # spans opened here read time from workflow.time_ns
+
+    This can also be used as a decorator, on ``def`` and ``async def``::
+
+        @anyspan.use_time(clock.time_ns)
+        async def run(...):
+            ...
+    """
+    token = _span_clock.set(now_ns)
     try:
         yield
     finally:
-        data._span_clock.reset(token)
+        _span_clock.reset(token)
 
 
-@contextlib.contextmanager
-def use_span(
-    world: World[SpanT], span: SpanT | None
-) -> Generator[None, None, None]:
-    if span is None:
+@scope
+def use_span(span_: Span | None) -> Generator[None, None, None]:
+    """Make ``span_`` the current span within this context.
+
+    Unlike :func:`span` this is pure context plumbing with no timestamps
+    and no pushes.  Use it to continue a trace around existing work, e.g.
+    parenting under a span restored from another process::
+
+        turn_span = Span.model_validate(payload["turn_span"])
+        with anyspan.use_span(turn_span):
+            ...  # spans opened here parent under turn_span
+
+    ``None`` is a no-op.
+
+    ``use_span`` does not turn recording on. With no adapter registered
+    and no sink routed, a span opened inside gets an empty
+    ``id`` and ``trace_id`` and reports nothing::
+
+        with anyspan.use_span(turn_span):
+            with anyspan.span("child") as child:
+                assert child.id == ""  # recording is off
+    """
+    if span_ is None:
         yield
         return
-    if not isinstance(span, world.span_cls):
-        raise TypeError(f"{world.name}.use_span requires an {world.name}.Span")
-    token = world.current.set(span)
-    parent_token = data._parent.set(span)
+    if not isinstance(span_, Span):
+        raise TypeError("anyspan.use_span requires an anyspan.Span")
+    token = _current.set(span_)
     try:
         yield
     finally:
-        world.current.reset(token)
-        data._parent.reset(parent_token)
+        _current.reset(token)
 
 
-@contextlib.contextmanager
-def use_sink(world: World[Any], sink: object) -> Generator[None, None, None]:
+# sinks are used to control where spans go within the current context.
+# that could be the adapter registry (so they immediately get sent to the
+# observability backend; or it could be a DictSink that allows us to defer
+# sending them until later.
+
+
+@scope
+def use_sink(sink: Sink | None) -> Generator[None, None, None]:
+    """Route span pushes to ``sink`` within this context.
+
+    The default (outside any ``use_sink``) is the adapter registry.
+    Inside a durable workflow body where side effects are not allowed, you
+    can route to a :class:`DictSink` instead and re-push the collected spans
+    from a step / activity.
+
+    ``None`` is a no-op.
+    """
     if sink is None:
         yield
         return
-    if not world.accepts(getattr(sink, "on_push", None)):
-        raise TypeError(f"{world.name}.use_sink requires {world.a_kind} sink")
-    token = world.current_sink.set(sink)
+    method = getattr(sink, "on_push", None)
+    if (
+        not callable(method)
+        or inspect.iscoroutinefunction(method)
+        or inspect.isasyncgenfunction(method)
+    ):
+        raise TypeError(
+            "anyspan.use_sink requires a sink with a plain def on_push, "
+            "not async def"
+        )
+    token = _current_sink.set(sink)
     try:
         yield
     finally:
-        world.current_sink.reset(token)
+        _current_sink.reset(token)
 
 
-# delivery
+def push_all(spans: Iterable[Span | Mapping[str, Any]]) -> None:
+    """Push each span, in order; dumped spans are validated first.
 
+    This is a utility that can be used with :class:`DictSink` to push
+    a bunch of collected spans all at once::
 
-async def push(world: World[Any], span: data.SpanRecord[Any]) -> None:
-    if not span.id:
-        return  # noop: telemetry was off at creation
-    sink = world.current_sink.get() or world.registry
-    try:
-        result = sink.on_push(span.model_copy(deep=True))
-        if world.is_async or sink is world.registry:
-            await result
-    except Exception:
-        world.logger.exception("telemetry sink %r raised in on_push", sink)
-
-
-async def push_all(
-    world: World[SpanT], spans: Iterable[SpanT | Mapping[str, Any]]
-) -> None:
+        push_all(payload)
+    """
     for item in spans:
-        if isinstance(item, world.span_cls):
-            span = item
-        elif isinstance(item, data.SpanRecord):
+        if isinstance(item, data.SpanRecord) and not isinstance(item, Span):
             raise TypeError(
-                f"{world.name}.push_all requires local spans or dumped data"
+                "anyspan.push_all requires local spans or dumped data"
             )
-        else:
-            span = world.span_cls.model_validate(item)
-        # Through the method, so a ``Span`` subclass can override it.
-        result = cast("Any", span).push()
-        if world.is_async:
-            await result
+        span = item if isinstance(item, Span) else Span.model_validate(item)
+        span.push()
 
 
-class DictSink(Generic[SpanT]):
-    """The storage of a sink that keeps the latest snapshot of every span."""
+def flush(timeout: float | None = None) -> bool:
+    """Wait until the adapters have received every push made so far.
 
-    def __init__(self) -> None:
-        self.spans: dict[str, SpanT] = {}
-        self._ended: dict[str, None] = {}
+    Pushes are queued and the adapters run on a background thread, so
+    spans can still be on their way when your code moves on.  Call this
+    before a process exits, before a serverless invocation returns, or in
+    a test before reading what an adapter recorded.
 
-    def _keep(self, span: SpanT) -> None:
-        self.spans[span.id] = span
-        if span.ended_at is not None:
-            self._ended.setdefault(span.id)
+    It blocks the calling thread.  In async code, await it in a worker
+    thread so the event loop keeps running::
 
-    @property
-    def finished_spans(self) -> list[SpanT]:
-        """Ended spans, in the order of their first push with an end time."""
-        return [
-            s
-            for i in self._ended
-            if (s := self.spans.get(i)) is not None and s.ended_at is not None
-        ]
+        await asyncio.to_thread(anyspan.flush)
+        delivered = await asyncio.to_thread(anyspan.flush, 5.0)  # timeout
+
+    It waits for anyspan's own queue only.  An adapter that buffers, such
+    as an OpenTelemetry batch processor, has its own flush.
+
+    Returns ``False`` if ``timeout`` seconds passed first.  Interpreter
+    exit flushes with a timeout on its own.
+    """
+    return _default_sink.flush(timeout)
 
 
-class RegistrySink(Generic[SpanT]):
+class _RegistrySink:
     """The default sink: drives registered adapters.
 
     Translates a stream of span snapshots into
@@ -289,18 +525,17 @@ class RegistrySink(Generic[SpanT]):
       re-delivers it in full.
     """
 
-    def __init__(self, world: World[SpanT]) -> None:
-        self._world = world
-        self._views: dict[str, SpanT] = {}
+    def __init__(self) -> None:
+        self._views: dict[str, Span] = {}
 
-    async def on_push(self, span: SpanT, /) -> None:
+    def on_push(self, span: Span, /) -> None:
         if span.started_at is None:
             return
         view = self._views.get(span.id)
         if view is None:
             view = span
             self._views[view.id] = view
-            await self._dispatch("on_span_start", view)
+            _dispatch(lambda a: a.on_span_start(view))
             fresh = list(view.events)
         else:
             seen = len(view.events)
@@ -309,43 +544,104 @@ class RegistrySink(Generic[SpanT]):
             view.__dict__.update(span.__dict__)
             fresh = view.events[seen:]
         for event in fresh:
-            await self._dispatch("on_span_event", view, event)
+            # the default binds `event` now; a plain lambda would trip B023
+            def call(a: AdapterProtocol, ev: SpanEvent = event) -> None:
+                return a.on_span_event(view, ev)
+
+            _dispatch(call)
         if view.ended_at is not None:
             del self._views[view.id]
-            await self._dispatch("on_span_end", view)
-
-    async def _dispatch(self, callback: str, *args: Any) -> None:
-        world = self._world
-        for entry in list(world.adapters):
-            try:
-                result = getattr(entry, callback)(*args)
-                if world.is_async:
-                    await result
-            except Exception:
-                world.logger.exception("telemetry adapter %r raised", entry)
+            _dispatch(lambda a: a.on_span_end(view))
 
 
-# the span() context manager, as its enter and exit halves
+# Pushes outside ``use_sink`` go here: a queue and a thread in front of the
+# adapter registry.
+_default_sink = QueueSink(_RegistrySink())
 
-_Tokens = tuple[contextvars.Token[Any], contextvars.Token[Any]]
+
+# adapter registry utilities
 
 
-async def span_enter(
-    world: World[SpanT],
-    name_or_data: str | SpanData,
+def _dispatch(
+    call: Callable[[AdapterProtocol], None],
+) -> None:
+    for entry in list(_adapters):
+        try:
+            call(entry)
+        except Exception:
+            logger.exception("telemetry adapter %r raised", entry)
+
+
+@overload
+def span(
+    name_or_data: str,
+    /,
     *,
-    parent: SpanT | None,
+    parent: Span | None = None,
+    replay: bool = False,
+    set_as_current: bool = True,
+) -> Scope[Span[CustomSpanData]]: ...
+
+
+@overload
+def span(
+    name_or_data: DataT,
+    /,
+    *,
+    parent: Span | None = None,
+    replay: bool = False,
+    set_as_current: bool = True,
+) -> Scope[Span[DataT]]: ...
+
+
+def span(
+    name_or_data: str | SpanData,
+    /,
+    *,
+    parent: Span | None = None,
+    replay: bool = False,
+    set_as_current: bool = True,
+) -> Scope[Span[Any]]:
+    """Open a span; it sets itself as current inside the block.
+
+    Sugar over the data api: creates the span, stamps ``started_at``
+    and pushes on enter; stamps ``ended_at`` (and ``error``, if the
+    block raised) and pushes on exit.
+
+    Pass a name for a user span (set attributes on it with
+    :meth:`Span.set_attrs`), or a :class:`SpanData` instance
+    for a typed one. Exceptions are recorded on the span and
+    re-raised.
+
+    ``parent`` overrides the ambient parent for this span: a live
+    :class:`Span`, or one restored from another process to continue its
+    trace here.  The default parents under the current span.
+
+    ``set_as_current=False`` keeps the span from becoming current:
+    work done while it is open parents to *its* parent instead. Use it for
+    a span that stays open while other work runs beside it, for example a
+    streaming response, so that work does not become its child.
+    """
+    # type checkers can't apply ``scope``
+    # to an overloaded function directly.
+    return _span_impl(
+        name_or_data,
+        parent=parent,
+        replay=replay,
+        set_as_current=set_as_current,
+    )
+
+
+@scope
+def _span_impl(
+    name_or_data: str | SpanData,
+    /,
+    *,
+    parent: Span | None,
     replay: bool,
     set_as_current: bool,
-) -> tuple[SpanT, _Tokens | None]:
-    """Create, start and push a span, and make it current.
-
-    Returns the span and the context tokens to hand back to
-    :func:`span_exit`, or ``None`` for them when the span did not become
-    current.
-    """
-    sp = create_span(
-        world,
+) -> Generator[Span[Any], None, None]:
+    sp: Span[Any] = create_span(
         name_or_data,
         parent=parent,
         replay=replay,
@@ -353,166 +649,270 @@ async def span_enter(
     )
     if not sp.id:
         # noop: no timestamps, no pushes, never current
-        return sp, None
+        yield sp
+        return
     sp.stamp_start()
-    await push(world, sp)
-    if not set_as_current:
-        return sp, None
-    return sp, (world.current.set(sp), data._parent.set(sp))
-
-
-async def span_exit(
-    world: World[SpanT],
-    sp: SpanT,
-    tokens: _Tokens | None,
-    exc: BaseException | None,
-) -> None:
-    """End and push a span opened by :func:`span_enter`.
-
-    ``exc`` is the exception that left the block, if any.
-    """
-    if not sp.id:
-        return
-    # GeneratorExit is how a consumer closes a stream early.
-    if (
-        exc is not None
-        and not isinstance(exc, GeneratorExit)
-        and sp.error is None
-    ):
-        sp.error = SpanError.from_exception(exc)
-    # a span that set itself as current must be closed while it is
-    # still current, in the task that opened it.
-    misordered = False
-    if tokens is not None:
-        if world.current.get() is not sp or data._parent.get() is not sp:
-            misordered = True
-        else:
-            try:
-                world.current.reset(tokens[0])
-                data._parent.reset(tokens[1])
-            except ValueError:
-                # token from a different task's context.
-                misordered = True
-    sp.ended_at = data.now_ns()
-    await push(world, sp)
-    if misordered:
-        raise RuntimeError(
-            f"span {sp.name!r} closed out of order: it is not the "
-            "current span at close, or was closed in a different "
-            "task than it was opened in. A span that sets itself "
-            "as current must be closed innermost-first in the "
-            "opening task; open overlapping spans with "
-            "set_as_current=False."
-        )
-
-
-# the generator driver behind ``AdapterMixin``
-
-
-async def _resume(world: World[Any], gen: Any, value: object) -> bool:
-    """Resume ``gen`` with ``value``; return whether it yielded again."""
+    exit_hooks = _enter_hooks(sp)
+    sp.push()
+    token = _current.set(sp) if set_as_current else None
     try:
-        if world.is_async:
-            await gen.asend(value)
-        else:
-            gen.send(value)
-    except (StopIteration, StopAsyncIteration):
-        return False
-    return True
-
-
-async def adapter_start(world: World[SpanT], adapter: Any, span: SpanT) -> None:
-    gen = adapter(span)
-    if gen is None:
-        return
-    if not await _resume(world, gen, None):
-        return  # returned before yielding: opted out of this span
-    live = getattr(adapter, _LIVE, None)
-    if live is None:
-        # created lazily so the adapter class keeps its ``__init__``
-        # entirely to itself.
-        live = {}
-        setattr(adapter, _LIVE, live)
-    live[span.id] = gen
-
-
-async def adapter_event(
-    world: World[SpanT], adapter: Any, span: SpanT, event: SpanEvent
-) -> None:
-    live = getattr(adapter, _LIVE, None)
-    gen = live.get(span.id) if live is not None else None
-    if live is None or gen is None:
-        return  # opted out, span already ended, or start raised
-    try:
-        yielded = await _resume(world, gen, event)
-    except BaseException:
-        # The generator frame is dead, don't resume it again at
-        # span end.  The error itself is logged by the registry sink.
-        del live[span.id]
+        yield sp
+    except BaseException as exc:
+        # GeneratorExit is how a consumer closes a stream early.
+        if not isinstance(exc, GeneratorExit) and sp.error is None:
+            sp.error = SpanError.from_exception(exc)
         raise
-    if not yielded:
-        # Finished mid-span: opted out of the rest of this span,
-        # including its end.
-        del live[span.id]
+    finally:
+        # a span that set itself as current must be closed while it is
+        # still current, in the task that opened it.
+        misordered = False
+        if token is not None:
+            if _current.get() is not sp:
+                misordered = True
+            else:
+                try:
+                    _current.reset(token)
+                except ValueError:
+                    # token from a different task's context.
+                    misordered = True
+        sp.ended_at = now_ns()
+        sp.push()
+        for exit_hook in reversed(exit_hooks):
+            try:
+                exit_hook(None, None, None)
+            except Exception:
+                logger.exception("telemetry on_span_enter exit raised")
+        if misordered:
+            raise RuntimeError(
+                f"span {sp.name!r} closed out of order: it is not the "
+                "current span at close, or was closed in a different "
+                "task than it was opened in. A span that sets itself "
+                "as current must be closed innermost-first in the "
+                "opening task; open overlapping spans with "
+                "set_as_current=False."
+            )
 
 
-async def adapter_end(world: World[SpanT], adapter: Any, span: SpanT) -> None:
-    live = getattr(adapter, _LIVE, None)
-    gen = live.pop(span.id, None) if live else None
-    if gen is None:  # opted out, or start raised (and was logged)
-        return
-    if not await _resume(world, gen, None):
-        return
-    if world.is_async:
-        await gen.aclose()
-    else:
-        gen.close()
-    raise RuntimeError("adapter generator yielded again after span end")
+def _enter_hooks(sp: Span[Any]) -> list[Callable[..., Any]]:
+    """Enter each adapter's optional ``on_span_enter`` context for ``sp``.
+
+    Returns the ``__exit__`` methods to call when the span closes.  A sink
+    routed with :func:`use_sink` replaces the adapters, so then there is
+    nothing to enter.
+    """
+    exits: list[Callable[..., Any]] = []
+    if _current_sink.get() is not None:
+        return exits
+    for entry in list(_adapters):
+        enter = getattr(entry, "on_span_enter", None)
+        if enter is None:
+            continue
+        try:
+            context = enter(sp)
+            if context is not None:
+                context.__enter__()
+                exits.append(context.__exit__)
+        except Exception:
+            logger.exception("telemetry adapter %r raised", entry)
+    return exits
 
 
-class AdapterFn(Generic[_FnT]):
-    """The storage of an adapter built by ``adapter`` from a function."""
+class AdapterMixin(AdapterProtocol):
+    """The driver :func:`adapter` mixes into a decorated class.
 
-    def __init__(self, fn: _FnT) -> None:
+    Implements the adapter callbacks. Don't subclass it directly. Put
+    :func:`adapter` over a class with ``__call__`` generator method.
+    """
+
+    # Name-mangled so the driver's bookkeeping can never collide with
+    # an attribute of the class it is mixed into; created lazily so
+    # that class keeps its ``__init__`` entirely to itself.
+    #
+    # Each generator runs in a context of its own, copied from its parent
+    # span's.  All generators share the delivery thread, so without this a
+    # vendor SDK that tracks its current span in a context variable would
+    # see the spans of unrelated traces as nested.
+    __live: (
+        dict[str, tuple[Generator[None, Any, None], contextvars.Context]] | None
+    ) = None
+
+    # Positional-only params on all overridable methods, so overrides
+    # are free to pick their own names.
+    def __call__(self, span: Span, /) -> Generator[None, Any, None] | None:
+        """Return the generator frame for one span, or ``None``.
+
+        The decorated class's ``__call__`` overrides this.
+        """
+        return None
+
+    def on_span_start(self, span: Span, /) -> None:
+        """Call ``self(span)`` and run the generator to its first ``yield``.
+
+        A generator that returns before its first ``yield`` skips the span.
+        """
+        gen = self(span)
+        if gen is None:
+            return
+        if self.__live is None:
+            self.__live = {}
+        parent = self.__live.get(span.parent_id or "")
+        context = (
+            parent[1].copy() if parent is not None else contextvars.Context()
+        )
+        try:
+            context.run(next, gen)
+        except StopIteration:
+            return  # returned before yielding: opted out of this span
+        self.__live[span.id] = gen, context
+
+    def on_span_event(self, span: Span, event: SpanEvent, /) -> None:
+        """Send ``event`` to the generator of ``span``.
+
+        A generator that returns here skips the rest of the span,
+        including its end.
+        """
+        live = self.__live
+        entry = live.get(span.id) if live is not None else None
+        if live is None or entry is None:
+            return  # opted out, span already ended, or start raised
+        gen, context = entry
+        try:
+            context.run(gen.send, event)
+        except StopIteration:
+            # Finished mid-span: opted out of the rest of this span,
+            # including its end.
+            del live[span.id]
+        except BaseException:
+            # The generator frame is dead, don't resume it again at
+            # span end.  The error itself is logged by _dispatch.
+            del live[span.id]
+            raise
+
+    def on_span_end(self, span: Span, /) -> None:
+        """Send ``None`` to the generator of ``span`` to run its end code.
+
+        Raises :class:`RuntimeError` if the generator yields again.
+        """
+        entry = self.__live.pop(span.id, None) if self.__live else None
+        if entry is None:  # opted out, or start raised (and was logged)
+            return
+        gen, context = entry
+        try:
+            context.run(next, gen)
+        except StopIteration:
+            return
+        context.run(gen.close)
+        raise RuntimeError("adapter generator yielded again after span end")
+
+
+class _AdapterFn(AdapterMixin):
+    """Adapter built by :func:`adapter` from a function."""
+
+    def __init__(
+        self, fn: Callable[[Span], Generator[None, Any, None]]
+    ) -> None:
         self._fn = fn
 
     def __repr__(self) -> str:
         return f"adapter({getattr(self._fn, '__qualname__', self._fn)!r})"
 
+    def __call__(self, span: Span, /) -> Generator[None, Any, None]:
+        return self._fn(span)
 
-def make_adapter(
-    world: World[Any],
-    target: Any,
-    *,
-    mixin: type,
-    from_fn: Callable[[Any], Any],
-) -> Any:
+
+_AdapterCallableT = TypeVar("_AdapterCallableT", bound=AdapterCallable)
+
+
+@overload
+def adapter(target: type[_AdapterCallableT]) -> type[_AdapterCallableT]: ...
+
+
+@overload
+def adapter(
+    target: Callable[[Span], Generator[None, Any, None]],
+) -> AdapterMixin: ...
+
+
+def adapter(
+    target: type[_AdapterCallableT]
+    | Callable[[Span], Generator[None, Any, None]],
+) -> type[_AdapterCallableT] | AdapterMixin:
     """Build an adapter from a generator function or class.
 
-    ``mixin`` is the world's ``AdapterMixin`` and ``from_fn`` wraps a
-    free-standing generator function.
+    Decorating a free-standing generator function returns a
+    ready-to-register adapter.
+
+    Decorating a class whose ``__call__`` is a
+    generator method returns that class with the adapter
+    machinery (:class:`AdapterMixin`) mixed in::
+
+        @adapter
+        class Vendor:
+            def __init__(self, *, api_key):
+                self._client = sdk.Client(api_key)
+
+            def __call__(self, span):
+                ...  # same yield loop as the function form
+
+        anyspan.register(Vendor(api_key="..."))
+
+    How to use to bridge a vendor SDKs:
+    write the vendor's ``with`` around one yield loop.
+    Code before the loop runs at span start; each span event resumes the
+    yield with the :class:`SpanEvent`, live; span end resumes it with
+    ``None``, and the code after the loop runs with ``span.data``
+    fully populated and ``ended_at`` set::
+
+        @adapter
+        def vendor(span):
+            with sdk.start_span(span.name) as v:
+                while (ev := (yield)) is not None:   # each event, live
+                    v.log_event(ev.name, timestamp=ev.time_ns)
+                v.update(output=span.data)           # span end
+
+        anyspan.register(vendor)
+
+    - A failed span ends the loop normally, like any other; read
+      ``span.error`` (a serializable :class:`SpanError`, never a live
+      exception — the span may have failed in another process) after
+      the loop to report it.
+    - A span that lived elsewhere and arrives complete is replayed to
+      the generator as start, events, end, back to back — write the
+      bridge against the span's fields and it handles both live and
+      after-the-fact delivery.
+    - Returning before the first ``yield`` skips that span — cheap
+      filtering by span type.  Returning mid-span, from inside the
+      loop, opts out of the rest of that span, including its end.
+    - Don't make a bare ``yield`` that ignores the sent value, because
+      it runs the code after it on the first event, not at span
+      end.  Always loop until the yield returns ``None``.
+    - Like any adapter, a generator that raises is logged and skipped;
+      it never kills the run.
     """
-    generator = f"{world.a_kind} generator"
     if inspect.isclass(target):
-        if issubclass(target, mixin):
+        if issubclass(target, AdapterMixin):
             raise TypeError(
-                f"{target.__name__} is already an adapter in {world.name}"
+                f"{target.__name__} is already an adapter in anyspan"
             )
         call = inspect.getattr_static(target, "__call__", None)
-        if not world.accepts_generator(call):
+        if not inspect.isgeneratorfunction(call):
             raise TypeError(
-                f"{world.name}.adapter on a class requires __call__ "
-                f"to be {generator} method"
+                "anyspan.adapter on a class requires __call__ "
+                "to be a generator method, not an async generator"
             )
-        return type(
+        mixed = type(
             target.__name__,
-            (target, mixin),
+            (target, AdapterMixin),
             {
                 "__module__": target.__module__,
                 "__qualname__": target.__qualname__,
                 "__doc__": target.__doc__,
             },
         )
-    if not world.accepts_generator(target):
-        raise TypeError(f"{world.name}.adapter requires {generator} function")
-    return from_fn(target)
+        return cast("type[_AdapterCallableT]", mixed)
+    if not inspect.isgeneratorfunction(target):
+        raise TypeError(
+            "anyspan.adapter requires a generator function, "
+            "not an async generator"
+        )
+    return _AdapterFn(target)

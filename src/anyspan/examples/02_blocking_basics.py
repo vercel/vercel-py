@@ -1,10 +1,10 @@
 """Shows: The same nested work and error reporting without an event loop.
-World: blocking
+Code: blocking
 Run: uv run --frozen python examples/02_blocking_basics.py
 """
 
-from anyspan import sync as telemetry
-from anyspan.sync.utils.console import ConsoleAdapter
+import anyspan as telemetry
+from anyspan.utils.console import ConsoleAdapter
 
 
 def main():
@@ -22,6 +22,7 @@ def main():
                     raise ValueError("upstream unavailable")
             except ValueError:
                 answer.set_attrs(fallback="cached weather")
+        telemetry.flush()
         print("User receives the cached answer despite the upstream error.")
     finally:
         telemetry.unregister(adapter)

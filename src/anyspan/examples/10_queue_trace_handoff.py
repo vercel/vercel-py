@@ -1,17 +1,19 @@
-"""Shows: A queued JSON record links an async producer to a blocking process.
-World: async producer and blocking consumer
+"""Shows: A queued JSON record links an async producer to a worker process.
+Code: async producer and blocking consumer
 Run: uv run --frozen python examples/10_queue_trace_handoff.py
 """
 
 import asyncio
 import json
 import multiprocessing
-import anyspan as aio
-from anyspan import sync
+import anyspan
 
 
 async def produce(queue):
-    async with aio.use_sink(aio.DictSink()), aio.span("enqueue") as parent:
+    with (
+        anyspan.use_sink(anyspan.DictSink()),
+        anyspan.span("enqueue") as parent,
+    ):
         parent.trace_attrs["order_id"] = "order_42"
         message = {
             "span": parent.model_dump(mode="json"),
@@ -23,11 +25,11 @@ async def produce(queue):
 
 def consume(queue):
     message = json.loads(queue.get(timeout=10))
-    parent = sync.Span.model_validate(message["span"])
-    sink = sync.DictSink()
-    assert sync.current_span() is None
-    with sync.use_sink(sink), sync.use_span(parent):
-        with sync.span("ship order") as child:
+    parent = anyspan.Span.model_validate(message["span"])
+    sink = anyspan.DictSink()
+    assert anyspan.current_span() is None
+    with anyspan.use_sink(sink), anyspan.use_span(parent):
+        with anyspan.span("ship order") as child:
             child.set_attrs(order_id=message["order_id"])
             assert child.parent_id == parent.id
             assert child.trace_id == parent.trace_id

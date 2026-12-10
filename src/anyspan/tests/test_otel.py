@@ -19,9 +19,6 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
 
-pytestmark = pytest.mark.anyio
-
-
 @pytest.fixture
 def otel_env() -> Iterator[tuple[InMemorySpanExporter, TracerProvider]]:
     exporter = InMemorySpanExporter()
@@ -33,13 +30,13 @@ def otel_env() -> Iterator[tuple[InMemorySpanExporter, TracerProvider]]:
     telemetry.unregister(adapter)
 
 
-async def test_nesting_names_and_attributes(
+def test_nesting_names_and_attributes(
     otel_env: tuple[InMemorySpanExporter, TracerProvider],
 ) -> None:
     exporter, _ = otel_env
-    async with telemetry.span("outer") as sp:
+    with telemetry.span("outer") as sp:
         sp.set_attrs(foo="bar")
-        async with telemetry.span("inner"):
+        with telemetry.span("inner"):
             pass
 
     spans = {s.name: s for s in exporter.get_finished_spans()}
@@ -50,14 +47,14 @@ async def test_nesting_names_and_attributes(
     assert outer.attributes["foo"] == "bar"
 
 
-async def test_trace_attrs_exported_on_every_span(
+def test_trace_attrs_exported_on_every_span(
     otel_env: tuple[InMemorySpanExporter, TracerProvider],
 ) -> None:
     exporter, _ = otel_env
-    async with telemetry.span("outer") as sp:
+    with telemetry.span("outer") as sp:
         sp.trace_attrs["session.id"] = "s-1"
         sp.trace_attrs["obj"] = {"a": 1}  # non-scalar: exported as repr
-        async with telemetry.span("inner"):
+        with telemetry.span("inner"):
             pass
 
     spans = {s.name: s for s in exporter.get_finished_spans()}
@@ -67,12 +64,12 @@ async def test_trace_attrs_exported_on_every_span(
         assert span.attributes["obj"] == repr({"a": 1})
 
 
-async def test_error_status(
+def test_error_status(
     otel_env: tuple[InMemorySpanExporter, TracerProvider],
 ) -> None:
     exporter, _ = otel_env
     with pytest.raises(ValueError, match="boom"):
-        async with telemetry.span("failing"):
+        with telemetry.span("failing"):
             raise ValueError("boom")
 
     (span,) = exporter.get_finished_spans()
@@ -83,7 +80,7 @@ async def test_error_status(
     assert span.status.description == "ValueError: boom"
 
 
-async def test_span_events_exported_with_original_timestamps(
+def test_span_events_exported_with_original_timestamps(
     otel_env: tuple[InMemorySpanExporter, TracerProvider],
 ) -> None:
     exporter, _ = otel_env
@@ -95,21 +92,21 @@ async def test_span_events_exported_with_original_timestamps(
             return "<marker>"
 
     marker = Marker()
-    async with telemetry.span("s") as sp:
+    with telemetry.span("s") as sp:
         first = telemetry.SpanEvent(
             name="first_token",
             time_ns=telemetry.now_ns(),
             attrs={"event_type": "TextStart"},
         )
         sp.events.append(first)
-        await sp.push()
+        sp.push()
         second = telemetry.SpanEvent(
             name="custom",
             time_ns=telemetry.now_ns(),
             attrs={"obj": marker},
         )
         sp.events.append(second)
-        await sp.push()
+        sp.push()
 
     (span,) = exporter.get_finished_spans()
     events = {e.name: e for e in span.events}
@@ -122,12 +119,12 @@ async def test_span_events_exported_with_original_timestamps(
     assert events["custom"].attributes["obj"] == repr(marker)
 
 
-async def test_raw_otel_span_nests_under_ours(
+def test_raw_otel_span_nests_under_ours(
     otel_env: tuple[InMemorySpanExporter, TracerProvider],
 ) -> None:
     exporter, provider = otel_env
     tracer = provider.get_tracer("test")
-    async with telemetry.span("outer"):
+    with telemetry.span("outer"):
         with tracer.start_as_current_span("raw"):
             pass
 
@@ -137,13 +134,13 @@ async def test_raw_otel_span_nests_under_ours(
     assert raw.parent.span_id == outer.context.span_id
 
 
-async def test_non_current_span_not_attached_to_otel_context(
+def test_non_current_span_not_attached_to_otel_context(
     otel_env: tuple[InMemorySpanExporter, TracerProvider],
 ) -> None:
     exporter, provider = otel_env
     tracer = provider.get_tracer("test")
-    async with telemetry.span("outer"):
-        async with telemetry.span("overlapping", set_as_current=False):
+    with telemetry.span("outer"):
+        with telemetry.span("overlapping", set_as_current=False):
             # A raw otel span opened while the non-current span is
             # open parents like our own spans do: under the outer
             # span, not under the overlapping one.
@@ -163,13 +160,13 @@ async def test_non_current_span_not_attached_to_otel_context(
     assert overlapping.parent.span_id == outer.context.span_id
 
 
-async def test_our_root_nests_under_raw_otel_span(
+def test_our_root_nests_under_raw_otel_span(
     otel_env: tuple[InMemorySpanExporter, TracerProvider],
 ) -> None:
     exporter, provider = otel_env
     tracer = provider.get_tracer("test")
     with tracer.start_as_current_span("raw"):
-        async with telemetry.span("inner"):
+        with telemetry.span("inner"):
             pass
 
     spans = {s.name: s for s in exporter.get_finished_spans()}
@@ -178,7 +175,7 @@ async def test_our_root_nests_under_raw_otel_span(
     assert inner.parent.span_id == raw.context.span_id
 
 
-async def test_span_finished_elsewhere_exports_and_parents(
+def test_span_finished_elsewhere_exports_and_parents(
     otel_env: tuple[InMemorySpanExporter, TracerProvider],
 ) -> None:
     exporter, _ = otel_env
@@ -190,15 +187,15 @@ async def test_span_finished_elsewhere_exports_and_parents(
 
     # "Process two": live children under the restored span.
     restored = telemetry.Span.model_validate(payload)
-    async with telemetry.use_span(restored):
-        async with telemetry.span("child"):
+    with telemetry.use_span(restored):
+        with telemetry.span("child"):
             pass
 
     # "Process three": finish the span and push the complete record.
     done = telemetry.Span.model_validate(payload)
     done.ended_at = telemetry.now_ns()
     done.error = telemetry.SpanError(type="TurnError", message="nope")
-    await done.push()
+    done.push()
 
     spans = {s.name: s for s in exporter.get_finished_spans()}
     child, turn_span = spans["child"], spans["turn"]
@@ -215,11 +212,11 @@ async def test_span_finished_elsewhere_exports_and_parents(
     assert turn_span.status.description == "TurnError: nope"
 
 
-async def test_otel_ids_derived_from_framework_ids(
+def test_otel_ids_derived_from_framework_ids(
     otel_env: tuple[InMemorySpanExporter, TracerProvider],
 ) -> None:
     exporter, _ = otel_env
-    async with telemetry.span("s") as sp:
+    with telemetry.span("s") as sp:
         pass
 
     (span,) = exporter.get_finished_spans()
@@ -229,7 +226,7 @@ async def test_otel_ids_derived_from_framework_ids(
     assert span.context.trace_id == otel._derive_trace_id(sp.trace_id)
 
 
-async def test_subclass_can_enrich_names_and_attributes() -> None:
+def test_subclass_can_enrich_names_and_attributes() -> None:
     exporter = InMemorySpanExporter()
     provider = TracerProvider()
     provider.add_span_processor(SimpleSpanProcessor(exporter))
@@ -244,7 +241,7 @@ async def test_subclass_can_enrich_names_and_attributes() -> None:
     adapter = Enriched(tracer_provider=provider)
     telemetry.register(adapter)
     try:
-        async with telemetry.span("s") as sp:
+        with telemetry.span("s") as sp:
             sp.set_attrs(foo="bar")
     finally:
         telemetry.unregister(adapter)
@@ -256,11 +253,11 @@ async def test_subclass_can_enrich_names_and_attributes() -> None:
     assert span.attributes["extra"] is True
 
 
-async def test_generic_custom_span_output(
+def test_generic_custom_span_output(
     otel_env: tuple[InMemorySpanExporter, TracerProvider],
 ) -> None:
     exporter, _ = otel_env
-    async with telemetry.span("custom-operation", replay=True) as sp:
+    with telemetry.span("custom-operation", replay=True) as sp:
         sp.set_attrs(count=3, description="custom")
         sp.trace_attrs["session.id"] = "session-1"
 
@@ -275,7 +272,7 @@ async def test_generic_custom_span_output(
     assert not any(key.startswith("gen_ai.") for key in exported.attributes)
 
 
-async def test_subclass_can_override_span_kind_and_tracer_name() -> None:
+def test_subclass_can_override_span_kind_and_tracer_name() -> None:
     exporter = InMemorySpanExporter()
     provider = TracerProvider()
     provider.add_span_processor(SimpleSpanProcessor(exporter))
@@ -289,7 +286,7 @@ async def test_subclass_can_override_span_kind_and_tracer_name() -> None:
     adapter = CustomAdapter(tracer_provider=provider)
     telemetry.register(adapter)
     try:
-        async with telemetry.span("request"):
+        with telemetry.span("request"):
             pass
     finally:
         telemetry.unregister(adapter)
@@ -300,7 +297,7 @@ async def test_subclass_can_override_span_kind_and_tracer_name() -> None:
     assert exported.instrumentation_scope.name == "test-custom-telemetry"
 
 
-async def test_capture_content_changes_export_or_is_rejected(
+def test_capture_content_changes_export_or_is_rejected(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv(
@@ -319,7 +316,7 @@ async def test_capture_content_changes_export_or_is_rejected(
             return
         telemetry.register(adapter)
         try:
-            async with telemetry.span("signup") as span:
+            with telemetry.span("signup") as span:
                 span.set_attrs(email="ada@example.com")
         finally:
             telemetry.unregister(adapter)
@@ -330,11 +327,11 @@ async def test_capture_content_changes_export_or_is_rejected(
     assert attributes[0] != attributes[1]
 
 
-async def test_explicit_live_parent_is_the_otel_parent(
+def test_explicit_live_parent_is_the_otel_parent(
     otel_env: tuple[InMemorySpanExporter, TracerProvider],
 ) -> None:
     exporter, _ = otel_env
-    async with (
+    with (
         telemetry.span("a") as a,
         telemetry.span("b"),
         telemetry.span("c", parent=a) as c,
@@ -347,11 +344,11 @@ async def test_explicit_live_parent_is_the_otel_parent(
     assert parent.span_id == spans["a"].context.span_id
 
 
-async def test_child_of_a_not_current_span_is_its_otel_child(
+def test_child_of_a_not_current_span_is_its_otel_child(
     otel_env: tuple[InMemorySpanExporter, TracerProvider],
 ) -> None:
     exporter, _ = otel_env
-    async with (
+    with (
         telemetry.span("outer"),
         telemetry.span("stream", set_as_current=False) as stream,
         telemetry.span("child", parent=stream, set_as_current=False),
@@ -364,14 +361,14 @@ async def test_child_of_a_not_current_span_is_its_otel_child(
     assert parent.span_id == spans["stream"].context.span_id
 
 
-async def test_span_inside_raw_span_keeps_ambient_otel_parent(
+def test_span_inside_raw_span_keeps_ambient_otel_parent(
     otel_env: tuple[InMemorySpanExporter, TracerProvider],
 ) -> None:
     exporter, provider = otel_env
     tracer = provider.get_tracer("user-code")
-    async with telemetry.span("a") as a:
+    with telemetry.span("a") as a:
         with tracer.start_as_current_span("raw"):
-            async with telemetry.span("b") as b:
+            with telemetry.span("b") as b:
                 assert b.parent_id == a.id
 
     spans = {s.name: s for s in exporter.get_finished_spans()}

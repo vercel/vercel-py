@@ -11,7 +11,7 @@ export default function HomePage() {
       <p className="mb-6 text-xl">{description}.</p>
       <p className="mb-8">
         Record spans, store them as JSON, and send them to your adapters.
-        Use anyspan for async code and anyspan.sync for blocking code.
+        Use the same API in async and blocking code.
       </p>
       <Link className="underline" href="/docs" prefetch={true}>
         Read the documentation

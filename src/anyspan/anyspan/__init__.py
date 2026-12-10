@@ -1,15 +1,17 @@
 """Telemetry: spans, sinks, adapters, and the ambient current span."""
 
-from ._async import (
+from ._core import (
     AdapterCallable,
     AdapterMixin,
     AdapterProtocol,
     DictSink,
+    QueueSink,
     Sink,
     Span,
     adapter,
     create_span,
     current_span,
+    flush,
     is_enabled,
     push_all,
     register,
@@ -45,6 +47,7 @@ __all__ = [
     "AdapterProtocol",
     "CustomSpanData",
     "DictSink",
+    "QueueSink",
     "Sink",
     "Span",
     "SpanData",
@@ -53,6 +56,7 @@ __all__ = [
     "adapter",
     "create_span",
     "current_span",
+    "flush",
     "is_enabled",
     "now_ns",
     "push_all",

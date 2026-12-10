@@ -4,21 +4,17 @@ from __future__ import annotations
 
 import io
 
-import pytest
-
 import anyspan as telemetry
 from anyspan.utils import console
 
-pytestmark = pytest.mark.anyio
 
-
-async def test_console_prints_tree() -> None:
+def test_console_prints_tree() -> None:
     out = io.StringIO()
     adapter = console.ConsoleAdapter(out=out)
     telemetry.register(adapter)
     try:
-        async with telemetry.span("outer"):
-            async with telemetry.span("inner") as sp:
+        with telemetry.span("outer"):
+            with telemetry.span("inner") as sp:
                 sp.set_attrs(k=1)
     finally:
         telemetry.unregister(adapter)
@@ -32,12 +28,12 @@ async def test_console_prints_tree() -> None:
     assert "trace " in text
 
 
-async def test_console_prints_live_span_events() -> None:
+def test_console_prints_live_span_events() -> None:
     out = io.StringIO()
     adapter = console.ConsoleAdapter(out=out)
     telemetry.register(adapter)
     try:
-        async with telemetry.span("outer") as sp:
+        with telemetry.span("outer") as sp:
             sp.events.append(
                 telemetry.SpanEvent(
                     name="first_token",
@@ -45,7 +41,7 @@ async def test_console_prints_live_span_events() -> None:
                     attrs={"event_type": "TextStart"},
                 )
             )
-            await sp.push()
+            sp.push()
     finally:
         telemetry.unregister(adapter)
 
@@ -54,7 +50,7 @@ async def test_console_prints_live_span_events() -> None:
     assert "ms (event_type='TextStart')" in text
 
 
-async def test_console_tree_uses_response_complete_duration() -> None:
+def test_console_tree_uses_response_complete_duration() -> None:
     out = io.StringIO()
     adapter = console.ConsoleAdapter(out=out)
     span = telemetry.Span(
@@ -73,8 +69,8 @@ async def test_console_tree_uses_response_complete_duration() -> None:
             )
         ],
     )
-    await adapter.on_span_start(span)
-    await adapter.on_span_end(span)
+    adapter.on_span_start(span)
+    adapter.on_span_end(span)
 
     text = out.getvalue()
     # The reported duration is the model latency, not the span
@@ -83,7 +79,7 @@ async def test_console_tree_uses_response_complete_duration() -> None:
     assert "5.00s" not in text
 
 
-async def test_generic_custom_span_output() -> None:
+def test_generic_custom_span_output() -> None:
     out = io.StringIO()
     adapter = console.ConsoleAdapter(out=out)
     span = telemetry.Span(
@@ -96,8 +92,8 @@ async def test_generic_custom_span_output() -> None:
         replay=True,
         error=telemetry.SpanError(type="CustomError", message="failed"),
     )
-    await adapter.on_span_start(span)
-    await adapter.on_span_end(span)
+    adapter.on_span_start(span)
+    adapter.on_span_end(span)
 
     assert out.getvalue() == (
         "▸ ↻ custom-operation (count=3)\n"
@@ -106,7 +102,7 @@ async def test_generic_custom_span_output() -> None:
     )
 
 
-async def test_subclass_can_override_label() -> None:
+def test_subclass_can_override_label() -> None:
     class Labeled(console.ConsoleAdapter):
         def label(self, span: telemetry.Span) -> str:
             return f"label:{super().label(span)}"
@@ -119,23 +115,23 @@ async def test_subclass_can_override_label() -> None:
         id="s",
         trace_id="t",
     )
-    await adapter.on_span_start(span)
-    await adapter.on_span_end(span)
+    adapter.on_span_start(span)
+    adapter.on_span_end(span)
     assert "▸ label:custom\n" in out.getvalue()
     assert "label:custom  0.00s\n" in out.getvalue()
 
 
-async def test_console_prints_stored_child_in_tree() -> None:
+def test_console_prints_stored_child_in_tree() -> None:
     sink = telemetry.DictSink()
-    async with telemetry.use_sink(sink), telemetry.span("root"):
-        async with telemetry.span("child"):
+    with telemetry.use_sink(sink), telemetry.span("root"):
+        with telemetry.span("child"):
             pass
 
     out = io.StringIO()
     adapter = console.ConsoleAdapter(out=out)
     telemetry.register(adapter)
     try:
-        await telemetry.push_all(sink.finished_spans)
+        telemetry.push_all(sink.finished_spans)
     finally:
         telemetry.unregister(adapter)
 

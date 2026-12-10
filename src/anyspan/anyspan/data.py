@@ -58,8 +58,8 @@ class SpanData(Protocol):
             count: int | None = None
 
         data = RetrievalSpanData(query=q)
-        async with anyspan.span(data) as sp:
-            docs = await search(q)
+        with anyspan.span(data) as sp:
+            docs = search(q)
             sp.data.count = len(docs)  # typed
 
     ``kind`` is what travels with the serialized data. Restore with
@@ -103,7 +103,7 @@ class SpanEvent(pydantic.BaseModel):
     :meth:`Span.add_event` is the shorthand for the common case::
 
         sp.add_event(FIRST_TOKEN)
-        await sp.push()
+        sp.push()
 
     Ordering: events on one span are delivered in list order; there is
     no ordering guarantee across spans.
@@ -238,7 +238,7 @@ class SpanRecord(pydantic.BaseModel, Generic[DataT_co]):
         exiting the ``span()`` context manager::
 
             sp.add_event(FIRST_TOKEN)
-            await sp.push()
+            sp.push()
 
         Returns the appended event.
         """
@@ -272,7 +272,7 @@ class SpanRecord(pydantic.BaseModel, Generic[DataT_co]):
         keeps any error already on the span.  Only writes fields;
         push to report::
 
-            await sp.stamp_end(error=exc).push()
+            sp.stamp_end(error=exc).push()
         """
         self.ended_at = now_ns()
         if isinstance(error, BaseException):
@@ -337,10 +337,5 @@ class SpanRecord(pydantic.BaseModel, Generic[DataT_co]):
                 pass  # preserve the original union's Any fallback
         return value
 
-
-# This parent-only link is independent of either delivery world.
-_parent: contextvars.ContextVar[SpanRecord | None] = contextvars.ContextVar(
-    "telemetry_parent", default=None
-)
 
 register_span_data(CustomSpanData)

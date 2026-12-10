@@ -40,4 +40,4 @@ Adapters that run existing task frameworks on Vercel Queues, keeping results or 
 
 Top-level packages in this workspace that ship under their own import namespace rather than `vercel.*`.
 
-- [[anyspan]] — spans, sinks, and telemetry adapters for async and blocking Python.
+- [[anyspan]] — spans, sinks, and telemetry adapters with one API for async and blocking Python.

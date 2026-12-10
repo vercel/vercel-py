@@ -1,5 +1,5 @@
 """Shows: collect deterministic spans in a workflow and deliver once from an activity, not replay.
-World: async
+Code: async
 Run: uv run --frozen --with temporalio python examples/09_temporal_workflow.py
 """
 
@@ -19,7 +19,7 @@ batches = []
 
 @activity.defn
 async def deliver(spans: list[dict]) -> None:
-    await telemetry.push_all(spans)
+    telemetry.push_all(spans)
     batches.append(spans)
 
 
@@ -30,8 +30,8 @@ class Checkout:
     @telemetry.use_time(workflow.time_ns)
     async def run(self) -> list[dict]:
         sink = telemetry.DictSink()
-        async with telemetry.use_sink(sink), telemetry.span("checkout"):
-            async with telemetry.span("price") as span:
+        with telemetry.use_sink(sink), telemetry.span("checkout"):
+            with telemetry.span("price") as span:
                 span.set_attrs(total=42)
         spans = [span.model_dump(mode="json") for span in sink.finished_spans]
         await workflow.execute_activity(
@@ -55,6 +55,7 @@ async def main():
             spans = await handle.result()
             history = await handle.fetch_history()
         assert len(batches) == 1 and batches[0] == spans
+        telemetry.flush()
         print(
             "Activity span IDs = returned IDs:", [span["id"] for span in spans]
         )
