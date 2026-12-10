@@ -13,7 +13,11 @@ from vercel._internal.core.http import AsyncTransport, BaseTransport, SyncTransp
 from vercel._internal.core.iter_coroutine import iter_coroutine
 from vercel.drives._internal.api_client import DriveApiClient
 from vercel.drives._internal.errors import DriveApiError
-from vercel.drives._internal.fs_api import DriveFilesystemAPI, DriveFsError
+from vercel.drives._internal.fs_api import (
+    DriveFilesystemAPI,
+    DriveFsError,
+    DriveRevisionConflictError,
+)
 from vercel.drives._internal.options import DriveCredentials
 
 
@@ -419,7 +423,7 @@ async def test_conflict_and_unstructured_errors() -> None:
     )
     h = Harness(lambda request: next(responses), sync=False)
     try:
-        with pytest.raises(DriveFsError) as conflict:
+        with pytest.raises(DriveRevisionConflictError) as conflict:
             await h.api.request("POST", "batch", json={"ops": []})
         assert conflict.value.pending is True
         assert conflict.value.revision_present and conflict.value.revision == "r1"
