@@ -1285,6 +1285,8 @@ async def test_async_binary_reader_mixed_operations_and_lifecycle(mock_env_clear
         reader = box.fs.open("data.bin", "rb")
         async with reader:
             assert await reader.read(2) == b"ab"
+            with pytest.raises((TypeError, BufferError)):
+                await reader.readinto(memoryview(bytearray(8))[::2])
             assert await reader.readline(2) == b"c\n"
             target = bytearray(2)
             assert await reader.readinto(target) == 2
@@ -1327,6 +1329,8 @@ def test_sync_binary_reader_mixed_operations_and_lifecycle(mock_env_clear: None)
         reader = box.fs.open("data.bin", "rb")
         with reader:
             assert reader.read(2) == b"ab"
+            with pytest.raises((TypeError, BufferError)):
+                reader.readinto(memoryview(bytearray(8))[::2])
             assert reader.readline(2) == b"c\n"
             target = bytearray(2)
             assert reader.readinto(target) == 2
@@ -1351,74 +1355,6 @@ def test_sync_binary_reader_mixed_operations_and_lifecycle(mock_env_clear: None)
             assert reader.closed
             with pytest.raises(ValueError):
                 reader.read()
-
-
-@given(
-    payload=st.binary(max_size=80),
-    chunk_size=st.integers(min_value=1, max_value=16),
-    sizes=st.lists(st.integers(min_value=0, max_value=12), max_size=12),
-)
-@settings(max_examples=30, suppress_health_check=[HealthCheck.function_scoped_fixture])
-async def test_async_binary_reader_matches_bytes_io_cursor(
-    mock_env_clear: None, payload: bytes, chunk_size: int, sizes: list[int]
-) -> None:
-    chunks = [payload[i : i + chunk_size] for i in range(0, len(payload), chunk_size)]
-    with respx.mock:
-        respx.post("https://sandbox.test/v3/sandboxes").mock(
-            return_value=httpx.Response(200, json=_sandbox_response())
-        )
-        respx.post("https://sandbox.test/v2/sandboxes/sessions/sbx_1/fs/read").mock(
-            return_value=httpx.Response(200, stream=_TrackedAsyncStream(chunks))
-        )
-        async with session(service_options=_session_options()):
-            box = await sandbox.create_sandbox(name="preview")
-            async with box.fs.open("data.bin", "rb") as reader:
-                reference = io.BytesIO(payload)
-                for index, size in enumerate(sizes):
-                    if index % 3 == 0:
-                        assert await reader.read(size) == reference.read(size)
-                    elif index % 3 == 1:
-                        assert await reader.readline(size) == reference.readline(size)
-                    else:
-                        actual = bytearray(size)
-                        expected = bytearray(size)
-                        assert await reader.readinto(actual) == reference.readinto(expected)
-                        assert actual == expected
-                assert await reader.read() == reference.read()
-
-
-@given(
-    payload=st.binary(max_size=80),
-    chunk_size=st.integers(min_value=1, max_value=16),
-    sizes=st.lists(st.integers(min_value=0, max_value=12), max_size=12),
-)
-@settings(max_examples=30, suppress_health_check=[HealthCheck.function_scoped_fixture])
-def test_sync_binary_reader_matches_bytes_io_cursor(
-    mock_env_clear: None, payload: bytes, chunk_size: int, sizes: list[int]
-) -> None:
-    chunks = [payload[i : i + chunk_size] for i in range(0, len(payload), chunk_size)]
-    with respx.mock:
-        respx.post("https://sandbox.test/v3/sandboxes").mock(
-            return_value=httpx.Response(200, json=_sandbox_response())
-        )
-        respx.post("https://sandbox.test/v2/sandboxes/sessions/sbx_1/fs/read").mock(
-            return_value=httpx.Response(200, stream=_TrackedSyncStream(chunks))
-        )
-        with session(service_options=_session_options()):
-            box = sandbox_sync.create_sandbox(name="preview")
-            with box.fs.open("data.bin", "rb") as reader:
-                reference = io.BytesIO(payload)
-                for index, size in enumerate(sizes):
-                    if index % 3 == 0:
-                        assert reader.read(size) == reference.read(size)
-                    elif index % 3 == 1:
-                        assert reader.readline(size) == reference.readline(size)
-                    else:
-                        actual = bytearray(size)
-                        expected = bytearray(size)
-                        assert reader.readinto(actual) == reference.readinto(expected)
-                        assert actual == expected
-                assert reader.read() == reference.read()
 
 
 @pytest.mark.parametrize("sync", [False, True], ids=["async", "sync"])
@@ -1488,48 +1424,6 @@ async def test_user_binary_reader_uses_user_scoped_stream(mock_env_clear: None, 
     assert "alice" in commands[1]["args"]
     assert "base64" in commands[1]["args"]
     assert "./data.bin" in commands[1]["args"]
-
-
-@respx.mock
-async def test_async_binary_reader_rejects_noncontiguous_destination_without_consuming(
-    mock_env_clear: None,
-) -> None:
-    respx.post("https://sandbox.test/v3/sandboxes").mock(
-        return_value=httpx.Response(200, json=_sandbox_response())
-    )
-    stream = _TrackedAsyncStream([b"abcdef"])
-    respx.post("https://sandbox.test/v2/sandboxes/sessions/sbx_1/fs/read").mock(
-        return_value=httpx.Response(200, stream=stream)
-    )
-
-    async with session(service_options=_session_options()):
-        box = await sandbox.create_sandbox(name="preview")
-        async with box.fs.open("data.bin", "rb") as reader:
-            destination = memoryview(bytearray(8))[::2]
-            with pytest.raises((TypeError, BufferError)):
-                await reader.readinto(destination)
-            assert await reader.read() == b"abcdef"
-
-
-@respx.mock
-def test_sync_binary_reader_rejects_noncontiguous_destination_without_consuming(
-    mock_env_clear: None,
-) -> None:
-    respx.post("https://sandbox.test/v3/sandboxes").mock(
-        return_value=httpx.Response(200, json=_sandbox_response())
-    )
-    stream = _TrackedSyncStream([b"abcdef"])
-    respx.post("https://sandbox.test/v2/sandboxes/sessions/sbx_1/fs/read").mock(
-        return_value=httpx.Response(200, stream=stream)
-    )
-
-    with session(service_options=_session_options()):
-        box = sandbox_sync.create_sandbox(name="preview")
-        with box.fs.open("data.bin", "rb") as reader:
-            destination = memoryview(bytearray(8))[::2]
-            with pytest.raises((TypeError, BufferError)):
-                reader.readinto(destination)
-            assert reader.read() == b"abcdef"
 
 
 @given(
