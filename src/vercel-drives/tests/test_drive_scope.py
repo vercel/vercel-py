@@ -1,5 +1,6 @@
 """Managed and manual Drive filesystem scope behavior."""
 
+import io
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
@@ -9,7 +10,7 @@ import pytest
 from conftest import DRIVES_URL, DriveApi, drive_json
 
 import vendor.respx as respx
-from vercel.drives import DriveFsError
+from vercel.drives import DriveCredentials, DriveCredentialsError, DriveFsError
 
 FS_URL = f"{DRIVES_URL}/cache/fs"
 
@@ -66,6 +67,76 @@ async def test_managed_flush_and_manual_usage(api: DriveApi) -> None:
         result = await api.call(manual.flush)
         assert result.revision == "r1" and manual.last_flush == result
         assert flush.call_count == 2
+
+
+@respx.mock
+async def test_filesystem_rejects_other_project_before_sending(api: DriveApi) -> None:
+    respx.get(f"{DRIVES_URL}/cache").mock(return_value=httpx.Response(200, json=drive_json()))
+    credentials = DriveCredentials("original", "team_123", "prj_123")
+
+    class AsyncArchive:
+        async def read(self, size: int = -1) -> bytes:
+            pytest.fail("must not read the archive when the project changed")
+
+    async with api.session(options=api.options(credentials_factory=lambda: credentials)):
+        drive = await api.call("get_drive", name_or_id="cache")
+        credentials = DriveCredentials("other", "team_456", "prj_456")
+        fs = drive.fs()
+        with pytest.raises(DriveCredentialsError, match="prj_123.*prj_456"):
+            await api.call(fs.read_bytes, path="file")
+        with pytest.raises(DriveCredentialsError, match="prj_123.*prj_456"):
+            async with managed(api, fs.open_read("file")):
+                pytest.fail("must not open a read stream")
+        with pytest.raises(DriveCredentialsError, match="prj_123.*prj_456"):
+            async with managed(api, fs.open("file", "wb")):
+                pytest.fail("must not open a write stream")
+        with pytest.raises(DriveCredentialsError, match="prj_123.*prj_456"):
+            await api.call(fs.export)
+        source = io.BytesIO(b"tar")
+        with pytest.raises(DriveCredentialsError, match="prj_123.*prj_456"):
+            await api.call(fs.import_archive, content=source if api.sync else AsyncArchive())
+        assert source.tell() == 0
+
+
+@pytest.mark.parametrize("auto_flush", [False, True])
+@respx.mock
+async def test_filesystem_rejects_project_change_between_write_and_flush(
+    api: DriveApi, auto_flush: bool
+) -> None:
+    lookup = respx.get(f"{DRIVES_URL}/cache").mock(
+        return_value=httpx.Response(200, json=drive_json())
+    )
+    write = respx.post(f"{FS_URL}/write").mock(return_value=httpx.Response(200, json={}))
+    flush = respx.post(f"{FS_URL}/flush").mock(
+        return_value=httpx.Response(200, json={"revision": "r1"})
+    )
+    credentials = DriveCredentials("original", "team_123", "prj_123")
+    async with api.session(options=api.options(credentials_factory=lambda: credentials)):
+        fs = (await api.call("get_drive", name_or_id="cache")).fs()
+        credentials = DriveCredentials("refreshed", "team_123", "prj_123")
+        other = DriveCredentials("other", "team_123", "prj_456")
+        with pytest.raises(DriveCredentialsError, match="prj_123.*prj_456"):
+            if auto_flush:
+                async with managed(api, fs):
+                    await api.call(fs.write_bytes, path="file", data=b"written")
+                    credentials = other
+            else:
+                await api.call(fs.write_bytes, path="file", data=b"written")
+                credentials = other
+                await api.call(fs.flush)
+        assert not flush.called and fs.last_flush is None
+
+        credentials = DriveCredentials("restored", "team_123", "prj_123")
+        if auto_flush:
+            fs = (await api.call("get_drive", name_or_id="cache")).fs()
+        assert (await api.call(fs.flush)).revision == "r1"
+    assert lookup.calls[0].request.headers["authorization"] == "Bearer original"
+    assert write.call_count == 1
+    assert write.calls.last.request.headers["authorization"] == "Bearer refreshed"
+    assert write.calls.last.request.url.params["projectId"] == "prj_123"
+    assert flush.call_count == 1
+    assert flush.calls.last.request.headers["authorization"] == "Bearer restored"
+    assert flush.calls.last.request.url.params["projectId"] == "prj_123"
 
 
 @respx.mock
@@ -368,6 +439,7 @@ def test_cancelled_scope_aborts_writer_without_flush(backend: str) -> None:
                 ),
                 lambda: None,
                 "cache",
+                project_id="project",
             )
             fs = DriveFilesystem(FilesystemCore(api, DriveResponseError))
             with anyio.CancelScope() as cancel:
@@ -471,21 +543,35 @@ async def test_caught_conflict_after_success_flushes_confirmed_write(api: DriveA
     assert flush.call_count == 1
 
 
+@pytest.mark.parametrize("auto_flush", [False, True])
+@pytest.mark.parametrize("status", [429, 500, None])
 @respx.mock
-async def test_successful_scope_flush_failure_propagates(api: DriveApi) -> None:
+async def test_flush_failure_propagates_without_retry(
+    api: DriveApi, delays: list[float], auto_flush: bool, status: int | None
+) -> None:
     respx.get(f"{DRIVES_URL}/cache").mock(return_value=httpx.Response(200, json=drive_json()))
     respx.post(f"{FS_URL}/write").mock(return_value=httpx.Response(200, json={}))
-    flush = respx.post(f"{FS_URL}/flush").mock(
-        return_value=httpx.Response(400, json={"error": {"code": "bad_request"}})
-    )
+    flush = respx.post(f"{FS_URL}/flush")
+    expected_error: type[Exception]
+    if status is None:
+        flush.mock(side_effect=httpx.ReadError("connection lost"))
+        expected_error = httpx.ReadError
+    else:
+        flush.mock(return_value=httpx.Response(status, json={"error": {"code": "flush_failed"}}))
+        expected_error = DriveFsError
     async with api.session():
         fs = (await api.call("get_drive", name_or_id="cache")).fs()
-        with pytest.raises(DriveFsError) as error:
-            async with managed(api, fs):
+        with pytest.raises(expected_error) as error:
+            if auto_flush:
+                async with managed(api, fs):
+                    await api.call(fs.write_bytes, path="/a", data=b"written")
+            else:
                 await api.call(fs.write_bytes, path="/a", data=b"written")
-        assert error.value.code == "bad_request"
+                await api.call(fs.flush)
+        if isinstance(error.value, DriveFsError):
+            assert error.value.status_code == status and error.value.code == "flush_failed"
         assert fs.last_flush is None
-    assert flush.call_count == 1
+    assert flush.call_count == 1 and not delays
 
 
 @respx.mock
