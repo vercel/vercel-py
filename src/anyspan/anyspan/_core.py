@@ -330,6 +330,27 @@ def create_span(
     While telemetry is off (see :func:`is_enabled`) this returns a noop
     span instead.
     """
+    return _new_span(
+        name_or_data,
+        parent=parent,
+        replay=replay,
+        set_as_current=set_as_current,
+        reserve=False,
+    )
+
+
+def _new_span(
+    name_or_data: str | SpanData,
+    *,
+    parent: Span | None,
+    replay: bool,
+    set_as_current: bool,
+    reserve: bool,
+) -> Span[Any]:
+    # ``reserve`` asks the current sink for room first, and makes a noop
+    # span when it has none.  :func:`span` does that, because its span is
+    # sure to end.  A bare :func:`create_span` may never be pushed here, so
+    # it takes no room until it is.
     if parent is not None and not isinstance(parent, Span):
         raise TypeError("anyspan.create_span parent must be an anyspan.Span")
     if isinstance(name_or_data, str):
@@ -338,16 +359,17 @@ def create_span(
     else:
         name = name_or_data.kind
         data = name_or_data
+    noop = Span(
+        name=name,
+        data=data,
+        id="",
+        trace_id="",
+        parent_id=None,
+        replay=replay,
+        set_as_current=False,
+    )
     if not is_enabled():
-        return Span(
-            name=name,
-            data=data,
-            id="",
-            trace_id="",
-            parent_id=None,
-            replay=replay,
-            set_as_current=False,
-        )
+        return noop
     parent_record = parent if parent is not None else _current.get()
     if parent_record is None:
         trace_id, parent_id = ids.generate_id("trace"), None
@@ -355,10 +377,15 @@ def create_span(
     else:
         trace_id, parent_id = parent_record.trace_id, parent_record.id
         trace_attrs = dict(parent_record.trace_attrs)
+    span_id = ids.generate_id("span")
+    if reserve:
+        admit = getattr(_current_sink.get() or _default_sink, "admit", None)
+        if admit is not None and not admit(span_id):
+            return noop
     return Span(
         name=name,
         data=data,
-        id=ids.generate_id("span"),
+        id=span_id,
         trace_id=trace_id,
         parent_id=parent_id,
         replay=replay,
@@ -641,11 +668,12 @@ def _span_impl(
     replay: bool,
     set_as_current: bool,
 ) -> Generator[Span[Any], None, None]:
-    sp: Span[Any] = create_span(
+    sp: Span[Any] = _new_span(
         name_or_data,
         parent=parent,
         replay=replay,
         set_as_current=set_as_current,
+        reserve=True,
     )
     if not sp.id:
         # noop: no timestamps, no pushes, never current

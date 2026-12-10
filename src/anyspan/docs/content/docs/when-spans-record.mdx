@@ -3,7 +3,7 @@ title: "When spans record"
 description: "Control recording with adapters and sinks, and preserve context across threads."
 ---
 
-A span records only if there is a registered adapter or a routed sink at the moment the span is made. Otherwise recording is off, and the span is a no-op: its `id` and `trace_id` are empty strings, it gets no timestamps, and its pushes deliver nothing. `is_enabled()` tells you which state applies in the current context.
+A span records only if there is a registered adapter or a routed sink at the moment the span is made. Otherwise recording is off, and the span is a no-op: its `id` and `trace_id` are empty strings, it gets no timestamps, and its pushes deliver nothing. `is_enabled()` tells you which state applies in the current context. A span is also a no-op while the adapters are too far behind. See [Limits](./delivery.mdx#limits).
 
 ## Why recording is off by default
 

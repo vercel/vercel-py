@@ -29,7 +29,7 @@ logger = logging.getLogger("anyspan")
 # How long interpreter exit waits for queued snapshots to be delivered.
 EXIT_FLUSH_TIMEOUT = 10.0
 
-# How many span snapshots can wait for the thread.
+# How many spans can be in progress in one sink.
 QUEUE_LIMIT = 10_000
 
 _Queued = tuple[int, Any]  # the push number and the span snapshot
@@ -38,14 +38,19 @@ _Queued = tuple[int, Any]  # the push number and the span snapshot
 class QueueSink:
     """A sink that pushes to ``target`` from a thread of its own.
 
-    It keeps a bounded queue of snapshots.  A snapshot holds the whole span
-    so far, so a later snapshot of a span replaces every earlier one; the
-    last one, pushed when the span ends, is *final*.  When the queue is
-    full, the newest snapshot gets in and the oldest one that is not final
-    is dropped: the span's final snapshot still delivers everything.  Only
-    when the queue holds nothing but final snapshots is the oldest of
-    those dropped, and that span's end is lost.  ``limit`` is the size of
-    the queue and ``dropped`` counts the snapshots dropped so far.
+    Memory is bounded by ``limit``, the number of spans it has in progress:
+    spans it has been pushed, or has admitted, whose end it has not yet
+    delivered.
+
+    - At the limit, a new span is turned away.  :func:`anyspan.span` asks
+      :meth:`admit` before it starts a span, and the span becomes a no-op,
+      as if telemetry were off.  ``rejected`` counts them.
+    - A span that is in progress always gets its end delivered, so
+      whatever was set up for it at its start is cleaned up.
+    - Pushes in between are dropped, oldest first, when ``limit`` of them
+      are waiting.  That loses nothing: each snapshot holds the whole span
+      so far, so the one from the span's end delivers everything.
+      ``dropped`` counts them.
 
     The sink that anyspan uses outside :func:`use_sink` is one of these,
     around the registered adapters.  Make your own to put a slow sink
@@ -64,6 +69,7 @@ class QueueSink:
         self.target = target
         self.limit = limit
         self.dropped = 0
+        self.rejected = 0
         # Tests set this to push to the target in the caller's thread.
         self.inline = False
         self._reset()
@@ -80,6 +86,42 @@ class QueueSink:
         self._flushes: list[tuple[int, threading.Event]] = []
         self._thread: threading.Thread | None = None
         self._closing = False
+        # The spans in progress: id -> whether the final snapshot is queued.
+        self._spans: dict[str, bool] = {}
+
+    def admit(self, span_id: str, /) -> bool:
+        """Reserve room for a new span; ``False`` when the sink is full.
+
+        A span that is admitted counts as in progress until its final
+        snapshot has been delivered.
+        """
+        if self.inline:
+            return True
+        with self._changed:
+            admitted = self._admit(span_id)
+            rejected = self.rejected
+        if not admitted:
+            self._warn_full(rejected)
+        return admitted
+
+    def _admit(self, span_id: str) -> bool:
+        if span_id in self._spans:
+            return True
+        if len(self._spans) >= self.limit:
+            self.rejected += 1
+            return False
+        self._spans[span_id] = False
+        return True
+
+    def _warn_full(self, rejected: int) -> None:
+        if rejected == 1 or rejected % 1000 == 0:
+            logger.warning(
+                "telemetry is over capacity: %d spans are waiting for the "
+                "adapters, which are slower than the code that opens spans; "
+                "new spans are not recorded (%d so far)",
+                self.limit,
+                rejected,
+            )
 
     def on_push(self, span: Any, /) -> None:
         """Queue ``span`` for the thread; return without waiting for it."""
@@ -88,25 +130,30 @@ class QueueSink:
             return
         final = span.ended_at is not None
         with self._changed:
-            dropped = 0
-            if len(self._updates) + len(self._finals) >= self.limit:
-                (self._updates or self._finals).popleft()
-                self.dropped = dropped = self.dropped + 1
-            (self._finals if final else self._updates).append(
-                (self._next, span)
-            )
-            self._next += 1
-            self._changed.notify_all()
+            if not self._admit(span.id):
+                # A span that was not opened with ``anyspan.span`` asks
+                # for room at each push, so a later one can still get in.
+                rejected = self.rejected
+            elif final and self._spans[span.id]:
+                # Pushed again while its end is still waiting.
+                self.dropped += 1
+                return
+            else:
+                rejected = 0
+                if final:
+                    self._spans[span.id] = True
+                    self._finals.append((self._next, span))
+                else:
+                    if len(self._updates) >= self.limit:
+                        self._updates.popleft()
+                        self.dropped += 1
+                    self._updates.append((self._next, span))
+                self._next += 1
+                self._changed.notify_all()
             start = self._thread is None
-        if dropped == 1 or (dropped % 1000 == 0 and dropped):
-            logger.warning(
-                "telemetry delivery queue is full (%d snapshots): adapters "
-                "are slower than the code that pushes spans; dropped %d "
-                "snapshots so far",
-                self.limit,
-                dropped,
-            )
-        if start:
+        if rejected:
+            self._warn_full(rejected)
+        elif start:
             self._start()
 
     def _start(self) -> None:
@@ -202,10 +249,15 @@ class QueueSink:
         return not thread.is_alive()
 
     def _deliver(self, item: _Queued) -> None:
+        span = item[1]
         try:
-            self.target.on_push(item[1])
+            self.target.on_push(span)
         except Exception:
             logger.exception("telemetry sink %r raised in on_push", self.target)
+        if span.ended_at is not None:
+            # The span is over: make room for a new one.
+            with self._changed:
+                self._spans.pop(span.id, None)
 
 
 # Every sink that exists, for the two process-wide hooks below.  Weak, so

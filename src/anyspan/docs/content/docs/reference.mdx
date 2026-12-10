@@ -66,7 +66,8 @@ A sink that puts each push on a queue and pushes it to the sink `target` from a 
 
 - `flush(timeout=None) -> bool` waits until `target` has received each push made so far.
 - `close(timeout=None) -> bool` does the same and then stops the thread. A later push starts a new thread.
-- `limit` is the size of the queue, and `dropped` counts the copies that were dropped. See [Limits](./delivery.mdx#limits).
+- `limit` is the number of spans that can be in progress. `rejected` counts the spans that were not recorded at the limit, and `dropped` counts the copies that were dropped. See [Limits](./delivery.mdx#limits).
+- `admit(span_id) -> bool` takes a place for a new span, or returns `False` at the limit. `span` calls it on the current sink if the sink has this method.
 
 `anyspan.flush()` waits for the default sink only. Interpreter exit flushes each `QueueSink`.
 
@@ -89,7 +90,7 @@ Opens a span for the block. On entry, it sets `started_at` and pushes. On exit, 
 - `replay`: marks work that runs again, for example after a resume.
 - `set_as_current`: with `False`, the span does not become the current span. Use it for a span that stays open while other work runs beside it.
 
-Close each span with `set_as_current=True` in the reverse order of opening, in the task that opened it. Otherwise the exit raises `RuntimeError`. `span` also works as a decorator on a `def` or an `async def` function. While recording is off, the span gets no IDs and no timestamps, and nothing is pushed. Trace attributes that you set inside the block are not there at `on_span_start`. See [Get trace attributes at span start](./write-an-adapter.mdx#get-trace-attributes-at-span-start).
+Close each span with `set_as_current=True` in the reverse order of opening, in the task that opened it. Otherwise the exit raises `RuntimeError`. `span` also works as a decorator on a `def` or an `async def` function. While recording is off, the span gets no IDs and no timestamps, and nothing is pushed. The same applies while the adapters are over capacity. See [Limits](./delivery.mdx#limits). Trace attributes that you set inside the block are not there at `on_span_start`. See [Get trace attributes at span start](./write-an-adapter.mdx#get-trace-attributes-at-span-start).
 
 ### `create_span`
 

@@ -389,10 +389,12 @@ async def test_scopes_decorate_async_functions() -> None:
 
 @pytest.fixture
 def small_queue() -> Iterator[int]:
-    limit, dropped = delivery.limit, delivery.dropped
+    limit = delivery.limit
     delivery.limit = 4
+    delivery.dropped = delivery.rejected = 0
     yield delivery.limit
-    delivery.limit, delivery.dropped = limit, dropped
+    delivery.limit = limit
+    delivery.dropped = delivery.rejected = 0
 
 
 def test_full_queue_drops_updates_and_the_final_push_delivers_them(
@@ -413,18 +415,91 @@ def test_full_queue_drops_updates_and_the_final_push_delivers_them(
     assert recorder.calls[-1] == ("end", "busy")
 
 
-def test_full_queue_of_finished_spans_keeps_the_newest(
+def test_at_the_limit_new_spans_are_noops_until_there_is_room(
     recorder: Recorder, small_queue: int
 ) -> None:
     recorder.gate = threading.Event()
+    opened = []
     for number in range(20):
-        with anyspan.span(f"span-{number}"):
-            pass
+        with anyspan.span(f"span-{number}") as sp:
+            opened.append(sp)
+    # The first spans took all the room; the rest were not recorded,
+    # exactly as if telemetry were off.
+    assert [bool(sp.id) for sp in opened] == [True] * 4 + [False] * 16
+    assert all(sp.started_at is None for sp in opened[4:])
+    assert delivery.rejected == 16
     recorder.gate.set()
     assert anyspan.flush(5)
     ended = [name for what, name in recorder.calls if what == "end"]
-    assert ended[-small_queue:] == [f"span-{n}" for n in range(16, 20)]
-    assert "span-5" not in ended
+    assert ended == [f"span-{number}" for number in range(4)]
+    # Their ends were delivered, so there is room again.
+    with anyspan.span("after") as sp:
+        pass
+    assert sp.id
+    assert anyspan.flush(5)
+    assert recorder.calls[-1] == ("end", "after")
+
+
+def test_overflow_leaves_no_span_state_behind(
+    small_queue: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A slow exporter and more spans than the sink has room for.
+    gate = threading.Event()
+    exporter = InMemorySpanExporter()
+    export = exporter.export
+
+    def slow_export(spans: Any) -> Any:
+        gate.wait(5)
+        return export(spans)
+
+    monkeypatch.setattr(exporter, "export", slow_export)
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    adapter = otel.OtelAdapter(tracer_provider=provider)
+    anyspan.register(adapter)
+    try:
+        for number in range(200):
+            with anyspan.span(f"request-{number}") as sp:
+                sp.add_event("tick")
+                sp.push()
+        assert delivery.rejected > 0
+        gate.set()
+        assert anyspan.flush(5)
+        # Every span that was started was also ended and forgotten.
+        assert adapter._live == {}
+        registry: Any = delivery.target
+        assert registry._views == {}
+        assert delivery._spans == {}
+        exported = len(exporter.get_finished_spans())
+        assert exported == 200 - delivery.rejected
+    finally:
+        gate.set()
+        anyspan.unregister(adapter)
+
+
+def test_a_pushed_span_waits_for_room_and_is_delivered_whole(
+    recorder: Recorder, small_queue: int
+) -> None:
+    recorder.gate = threading.Event()
+    for number in range(4):
+        with anyspan.span(f"span-{number}"):
+            pass
+    # No room: the pushes of a span made with create_span are dropped.
+    late = anyspan.create_span("late").stamp_start()
+    late.push()
+    late.add_event("tick")
+    late.push()
+    recorder.gate.set()
+    assert anyspan.flush(5)
+    assert ("start", "late") not in recorder.calls
+    # Now there is room, and its last push still carries everything.
+    late.stamp_end().push()
+    assert anyspan.flush(5)
+    assert recorder.calls[-3:] == [
+        ("start", "late"),
+        ("tick", "late"),
+        ("end", "late"),
+    ]
 
 
 def test_otel_span_is_real_and_current_in_the_opening_thread() -> None:

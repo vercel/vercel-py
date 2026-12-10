@@ -119,7 +119,10 @@ delivered: True
 
 ## Limits
 
-- The queue holds at most 10,000 span copies. When it is full, a new copy gets in and the oldest copy of a span that has not ended is dropped. This loses nothing: the copy from the end of a span holds the whole span, with all its events. The adapters only get that span later, in one piece. If the queue holds only ended spans, the oldest of those is dropped, and that span is lost. anyspan logs a warning at the first drop and at each 1,000th drop.
+- At most 10,000 spans can be in progress. A span is in progress from its start until the adapters have received its end. At the limit, `span` does not record a new span. That span is a no-op, as if recording were off: its `id` is empty and nothing is pushed. Recording continues when the adapters catch up. anyspan logs a warning at the first span that it does not record and at each 1,000th.
+- A span that is in progress always reaches the adapters with its end. Whatever an adapter set up at the start of the span is cleaned up.
+- At most 10,000 copies from pushes before the end of a span wait on the queue. When more arrive, the oldest is dropped. This loses nothing: the copy from the end of a span holds the whole span, with all its events.
+- A span from `create_span` takes its place at its first push. If there is no room, that push is dropped, and a later push of the span can still get in. Such a span stays in progress until you push it with `ended_at` set. If you never do that in this process, it holds its place for the life of the process.
 - A span crosses to the delivery thread as a copy. An adapter cannot change the span that your code holds.
 - After `os.fork`, the child process starts its own delivery thread at its first push. Pushes that were on the queue at the fork are delivered by the parent only.
 
