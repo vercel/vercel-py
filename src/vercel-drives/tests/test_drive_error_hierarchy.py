@@ -514,3 +514,36 @@ def test_async_premature_success_does_not_mark_writer_succeeded(backend: str) ->
         assert not writer._core.succeeded
 
     anyio.run(run, backend=backend)
+
+
+@pytest.mark.parametrize("sync", [False, True])
+@pytest.mark.parametrize("code", ["ENOSPC", "drive_busy", "rate_limit_exceeded", "new_code"])
+async def test_pending_is_exposed_only_on_revision_conflicts(sync: bool, code: str) -> None:
+    body = {"error": {"code": code, "pending": True, "appliedOps": 1}}
+    h = Harness(lambda request: httpx.Response(409, json=body), sync=sync)
+    try:
+        with pytest.raises(drives.DriveFsError) as caught:
+            await h.api.request("POST", "batch", json={"ops": []})
+        assert not hasattr(caught.value, "pending")
+        assert caught.value.applied_ops == 1
+        assert caught.value.data == body
+    finally:
+        await h.close()
+
+
+def test_revision_conflict_owns_pending_when_constructed_directly() -> None:
+    response = httpx.Response(409, json={"error": {"pending": True}})
+    error = drives.DriveRevisionConflictError(response)
+    assert error.pending is True
+    assert error.code == "unknown"
+    assert error.data == {"error": {"pending": True}}
+
+
+@pytest.mark.parametrize("pending", [None, 0, 1, [], {}])
+def test_revision_conflict_rejects_non_boolean_pending_values(pending: object) -> None:
+    response = httpx.Response(
+        409, json={"error": {"code": "revision_conflict", "pending": pending}}
+    )
+    error = drives.DriveRevisionConflictError(response)
+    assert error.pending is None
+    assert error.data == {"error": {"code": "revision_conflict", "pending": pending}}

@@ -16,7 +16,11 @@ from vercel.drives._internal.async_batch import DriveBatch
 from vercel.drives._internal.batch import BatchCore
 from vercel.drives._internal.errors import DriveResponseError
 from vercel.drives._internal.filesystem import DriveFsFlushResult, FilesystemCore, RemotePath
-from vercel.drives._internal.fs_api import DriveFilesystemAPI, DriveFsError
+from vercel.drives._internal.fs_api import (
+    DriveFilesystemAPI,
+    DriveFsError,
+    DriveRevisionConflictError,
+)
 from vercel.drives._internal.sync_batch import SyncDriveBatch
 
 
@@ -40,7 +44,7 @@ class FakeAPI:
                 )
             )
         if self.conflict:
-            raise DriveFsError(
+            raise DriveRevisionConflictError(
                 httpx.Response(
                     409,
                     request=request,
@@ -171,7 +175,7 @@ async def test_revision_conflict_propagates_without_retry_or_flush_result(sync: 
     api = FakeAPI()
     api.conflict = True
     batch = create_batch(sync, api, flush=True, if_revision="stale")
-    with pytest.raises(DriveFsError) as error:
+    with pytest.raises(DriveRevisionConflictError) as error:
         async with context(batch) as staged:
             staged.remove("x")
     assert error.value.status == 409
