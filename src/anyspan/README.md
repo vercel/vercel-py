@@ -98,7 +98,7 @@ uv run --frozen ty check
 uv run --frozen pytest -q
 ```
 
-`src/anyspan/anyspan/_async.py` and `src/anyspan/anyspan/sync/__init__.py` are two copies of the same API, kept in step by hand. Make each change to one API in both files.
+`src/anyspan/anyspan/_async.py` and `src/anyspan/anyspan/sync/__init__.py` declare the two public APIs: signatures, types, and docstrings. The behavior of both is in `src/anyspan/anyspan/_core.py`. Change behavior there, and change a signature or a docstring in both API files.
 
 ## License
 

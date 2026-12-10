@@ -2,7 +2,7 @@ import contextlib
 import contextvars
 import functools
 import random
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Callable, Generator
 
 from typing_extensions import TypeAliasType as _TypeAliasType
 
@@ -44,6 +44,16 @@ def _resolve_random(source: RandomSource) -> random.Random:
     return source if isinstance(source, random.Random) else source()
 
 
+@contextlib.contextmanager
+def _random_scope(source: RandomSource) -> Generator[None, None, None]:
+    # shared by the async and the blocking ``use_random``
+    token = _id_random.set(_resolve_random(source))
+    try:
+        yield
+    finally:
+        _id_random.reset(token)
+
+
 @contextlib.asynccontextmanager
 async def use_random(source: RandomSource) -> AsyncGenerator[None, None]:
     """Draw span and trace IDs from ``source`` within this context.
@@ -63,8 +73,5 @@ async def use_random(source: RandomSource) -> AsyncGenerator[None, None]:
         async def run(...):
             ...
     """
-    token = _id_random.set(_resolve_random(source))
-    try:
+    with _random_scope(source):
         yield
-    finally:
-        _id_random.reset(token)
