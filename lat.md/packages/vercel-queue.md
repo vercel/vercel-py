@@ -25,6 +25,14 @@ Configuration resolves from arguments first, then the environment:
 - [[src/vercel-queue/vercel/queue/_internal/config.py#resolve_token]] takes `VERCEL_QUEUE_TOKEN`, then the [[vercel-oidc]] token.
 - [[src/vercel-queue/vercel/queue/_internal/config.py#resolve_deployment]] pins the current deployment from `VERCEL_DEPLOYMENT_ID`, unless the caller passes `ALL_DEPLOYMENTS` or an explicit ID.
 
+## Routing
+
+Sends and receives choose a queue with `routing`: `"follow"` for the environment or branch, `"pin"` for the sending deployment.
+
+[[src/vercel-queue/vercel/queue/_internal/client.py#BaseQueueClient#_apply_routing]] sets `Vqs-Routing` and `Vqs-Routing-Source` on sends and receives only. Acknowledgements and lease changes route by receipt handle and don't carry it, and the `vercel dev` broker gets neither header. Without `routing` the client sends `pin` with source `default`, which the service resolves the same as no header. [[src/vercel-queue/vercel/queue/_internal/routing.py#validate_routing]] rejects other values, and `"follow"` can't be combined with `ALL_DEPLOYMENTS`.
+
+The 0.x default is `pin` and becomes `follow` in 1.0. Relying on it with a deployment calls [[src/vercel-queue/vercel/queue/_internal/routing.py#warn_routing_default_once]], which emits one `FutureWarning` per process pointed at the caller's first frame outside the package.
+
 ## Subscriptions
 
 `@subscribe` declares handlers in a process-wide registry, which both push delivery and the Vercel build read.
