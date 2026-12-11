@@ -109,6 +109,7 @@ UNBUNDLED_PACKAGES = {
     # Split out of the umbrella `vercel` distribution, which never shipped a
     # -bundle, so nothing vendors these.
     "vercel-cron",
+    "vercel-platform",
 }
 COMMON_DROP_TRANSFORMATIONS = (
     "*.so",
