@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.4.0 - 2026-12-07
+
+### Features
+
+- Request managed AI Gateway access during sandbox creation with `ai_gateway=True`. (#578)
+
+## 1.3.0 - 2026-12-03
+
+### Features
+
+- Add `architecture` to sandbox creation to choose an `amd64` or `arm64` sandbox, and `Sandbox.architecture` to read the architecture a sandbox runs on. (#549)
+- Support mounting named Drive snapshots (`DriveSnapshot`, `SyncDriveSnapshot`, and `DriveMount(..., mode="snapshot", snapshot=...)`) in sandboxes and expose `SandboxMount.snapshot` on returned mount metadata. (#573)
+- Support Sandbox process preservation: `create_sandbox`, `fork_sandbox`, `get_or_create_sandbox`, and `update` accept `persistent="processes"`, sandboxes expose `processes`, and runtime sessions expose `processes_restored`. (#571)
+
+### Bug Fixes
+
+- Forward private `__`-prefixed parameters in `Sandbox.update()` and `SyncSandbox.update()` to the Sandbox API `PATCH` request body, matching sandbox creation, forking, get, and resume. (#570)
+
 ## 1.2.0 - 2026-11-23
 
 ### Features

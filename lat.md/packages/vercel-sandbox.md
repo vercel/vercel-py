@@ -98,6 +98,16 @@ Sandbox creation can opt into Vercel-managed npm credentials without exposing to
 
 Vercel injects team `NPM_RC` or `NPM_TOKEN` credentials into matching `GET` and `HEAD` requests, supporting private package installs while leaving publishing unauthenticated. [[src/vercel-sandbox/tests/test_sandbox_public_flow.py#test_public_create_sandbox_encodes_protocol_and_observed_state|Creation tests]] and [[src/vercel-sandbox/tests/test_public_models.py#test_managed_credentials_require_an_enabled_provider|model tests]] cover wire serialization and the enabled-only provider value.
 
+Teams with AI Gateway enabled can pass `ai_gateway=True` on [[src/vercel-sandbox/vercel/sandbox/_internal/models.py#SandboxManagedCredentials]], alone or alongside npm. The create request sends `aiGateway: true` and omits the key when unset.
+
+## Architecture
+
+Sandbox creation can choose the CPU architecture the sandbox runs on.
+
+[[src/vercel-sandbox/vercel/sandbox/_internal/models.py#SandboxArchitecture]] is a string enum of the supported architectures, `amd64` and `arm64`. The async and sync `create_sandbox` and `get_or_create_sandbox` APIs, including standalone clients, send it as the creation request's `architecture` field, and the API chooses when it is omitted. [[src/vercel-sandbox/vercel/sandbox/_internal/models.py#validate_architecture]] rejects it with a snapshot source, which already has an architecture. Existing sandboxes returned by get-or-create are unchanged, and a fork takes its source's architecture.
+
+`Sandbox.architecture` reports the architecture the API returned for the sandbox. [[src/vercel-sandbox/tests/test_sandbox_public_flow.py#test_public_create_sandbox_encodes_protocol_and_observed_state|Creation tests]] cover the request field and the reported value.
+
 ## Sandbox updates
 
 `Sandbox.update()` changes the live current session before saving sandbox configuration, and does not resume a stopped session.
@@ -106,7 +116,7 @@ Update requests send only caller-supplied configuration. The default region from
 
 [[src/vercel-sandbox/vercel/sandbox/_internal/service.py#SandboxService#update_sandbox]] owns the ordering. It is an async generator that takes the current session handle's latest state and yields an [[src/vercel-sandbox/vercel/sandbox/_internal/state.py#UpdateSandboxStep]] per step. A larger `execution_time_limit` extends a running current session by the difference. Failures that [[src/vercel-sandbox/vercel/sandbox/_internal/service.py#_is_session_gone_error]] recognizes are ignored: any HTTP 410 and HTTP 422 `sandbox_stopping`, matching the TypeScript SDK rather than lifecycle recovery. `network_policy` is applied to the current session unless its status is stopped, stopping, aborted, or failed; a live-policy failure raises before configuration is saved. The configuration and tags are saved last, and the operations are not atomic.
 
-[[src/vercel-sandbox/vercel/sandbox/_internal/async_runtime.py#Sandbox#update]] and [[src/vercel-sandbox/vercel/sandbox/_internal/sync_runtime.py#SyncSandbox#update]] drain it through [[src/vercel-sandbox/vercel/sandbox/_internal/runtime_common.py#SandboxHandleBase#_apply_update_steps]], a coroutine the sync runtime runs with `iter_coroutine`. Each step is applied before the next one runs, so a later failure keeps the changes that already succeeded. Live session results go through [[src/vercel-sandbox/vercel/sandbox/_internal/runtime_common.py#SandboxHandleBase#_apply_current_session_payload_if_current]], which ignores a result for a session that a concurrent recovery has replaced. The final saved sandbox is applied whole.
+[[src/vercel-sandbox/vercel/sandbox/_internal/async_runtime.py#Sandbox#update]] and [[src/vercel-sandbox/vercel/sandbox/_internal/sync_runtime.py#SyncSandbox#update]] drain it through [[src/vercel-sandbox/vercel/sandbox/_internal/runtime_common.py#SandboxHandleBase#_apply_update_steps]], a coroutine the sync runtime runs with `iter_coroutine`. Each step is applied before the next one runs, so a later failure keeps the changes that already succeeded. Live session results go through [[src/vercel-sandbox/vercel/sandbox/_internal/runtime_common.py#SandboxHandleBase#_apply_current_session_payload_if_current]], which ignores a result for a session that a concurrent recovery has replaced. The final saved sandbox is applied whole. Both methods validate `__`-prefixed keyword arguments through [[src/vercel-sandbox/vercel/sandbox/_internal/models.py#normalize_private_parameters]] before any I/O and forward them only in the sandbox `PATCH` body ([[src/vercel-sandbox/tests/test_sandbox_public_flow.py#test_update_forwards_private_parameters_without_leaking_to_live_session_steps|private-parameter update tests]]).
 
 The sandbox-level `update_network_policy()` still works but emits `DeprecationWarning` in favor of `update(network_policy=...)`, matching the TypeScript SDK. [[src/vercel-sandbox/vercel/sandbox/_internal/async_runtime.py#SandboxRuntimeSession#update_network_policy]] is not deprecated: like TypeScript `session.update()`, it changes only that session without saving the policy, and keeps the parent sandbox's cached session state in sync.
 
@@ -172,7 +182,7 @@ Public API regressions verify native HTTP payload transport, ownership, binary r
 
 Sandboxes mount Drives at creation. The Drives themselves, their handles, and [[src/vercel-drives/vercel/drives/_internal/models.py#DriveMount]] belong to [[vercel-drives]].
 
-A mount is read-write by default, or a point-in-time read-only snapshot. Mount paths are canonicalized and validated in [[src/vercel-sandbox/vercel/sandbox/_internal/models.py#_serialize_drive_mounts]]: absolute, non-overlapping, no `..`, never `/`. Each drive must be in the sandbox's region, and mounted sandboxes cannot use failover regions. A read-write drive attached to another running sandbox is rejected by the API, and a drive must be unmounted before it can be deleted. A mount takes anything with the name, project, and region of [[src/vercel-drives/vercel/drives/_internal/models.py#DriveHandle]], or a Drive name.
+A mount is read-write by default, an ephemeral point-in-time read-only snapshot, or a named long-lived snapshot. Mount paths are canonicalized and validated in [[src/vercel-sandbox/vercel/sandbox/_internal/models.py#_serialize_drive_mounts]]: absolute, non-overlapping, no `..`, never `/`. Each drive or snapshot must be in the sandbox's region, and mounted sandboxes cannot use failover regions. A read-write drive attached to another running sandbox is rejected by the API, and a drive must be unmounted before it can be deleted. A mount takes anything with the name, project, and region of [[src/vercel-drives/vercel/drives/_internal/models.py#DriveHandle]], a [[src/vercel-drives/vercel/drives/_internal/models.py#DriveSnapshotHandle]], a [[src/vercel-drives/vercel/drives/_internal/models.py#DriveMount]], or a Drive name.
 
 ### Drive operations
 

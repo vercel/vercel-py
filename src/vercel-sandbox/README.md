@@ -37,6 +37,10 @@ remain aliases of the corresponding command classes. `run_process()`,
 `create_process()`, `get_process()`, and `query_processes()` remain available
 as deprecated wrappers and emit `DeprecationWarning`.
 
+If your team has managed AI Gateway credentials enabled, pass
+`credentials=sandbox.SandboxManagedCredentials(ai_gateway=True)` to `create_sandbox()`.
+You can also set `npm=True` on the same credentials object.
+
 To attach a sandbox to a Secure Compute private network, pass its connect
 network ID at creation:
 

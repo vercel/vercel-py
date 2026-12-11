@@ -41,6 +41,7 @@ from vercel.sandbox._internal.models import (
     NetworkPolicy,
     PrivateSandboxParameters,
     ProcessLog,
+    SandboxArchitecture,
     SandboxManagedCredentials,
     SandboxQuery,
     SandboxQueryByCreatedAt,
@@ -309,6 +310,7 @@ class SandboxService:
         project_id: str | None = None,
         name: str | None = None,
         image: str | None = None,
+        architecture: SandboxArchitecture | None = None,
         source: SandboxSource | None = None,
         ports: list[int] | None = None,
         execution_time_limit: timedelta | None = None,
@@ -332,6 +334,7 @@ class SandboxService:
             project_id=project_id,
             name=name,
             image=image,
+            architecture=architecture,
             source=source,
             ports=ports,
             execution_time_limit=execution_time_limit,
@@ -425,6 +428,7 @@ class SandboxService:
         resume: bool = True,
         include_system_routes: bool | None = None,
         image: str | None = None,
+        architecture: SandboxArchitecture | None = None,
         source: SandboxSource | None = None,
         ports: list[int] | None = None,
         execution_time_limit: timedelta | None = None,
@@ -467,6 +471,7 @@ class SandboxService:
             project_id=project_id,
             name=name,
             image=image,
+            architecture=architecture,
             source=source,
             ports=ports,
             execution_time_limit=execution_time_limit,
@@ -552,6 +557,7 @@ class SandboxService:
         region: ResolvedRegion | None = None,
         failover_regions: tuple[str, ...] | None = None,
         expiry_notification_lead_time: timedelta | None = None,
+        private_parameters: PrivateSandboxParameters = NO_PRIVATE_PARAMETERS,
     ) -> AsyncGenerator[UpdateSandboxStep, None]:
         """Apply live session changes, then save the sandbox configuration.
 
@@ -612,6 +618,7 @@ class SandboxService:
             region=region,
             failover_regions=failover_regions,
             expiry_notification_lead_time=expiry_notification_lead_time,
+            private_parameters=private_parameters,
         )
 
     async def resume_sandbox(

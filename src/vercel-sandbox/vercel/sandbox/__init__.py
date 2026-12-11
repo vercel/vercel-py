@@ -9,9 +9,11 @@ from vercel.drives import (
     DriveMount,
     DriveQuery as _AnyDriveQuery,
     DriveReference,
+    DriveSnapshotHandle,
 )
 from vercel.drives._internal.async_runtime import (
     Drive,
+    DriveSnapshot,
     delete_drive as _delete_drive,
     fork_drive as _fork_drive,
     get_drive as _get_drive,
@@ -95,6 +97,7 @@ from vercel.sandbox._internal.models import (
     NetworkPolicyRule,
     NetworkPolicySubnets,
     NetworkPolicyTransform,
+    SandboxArchitecture,
     SandboxManagedCredentials,
     SandboxMount,
     SandboxQuery,
@@ -143,6 +146,7 @@ def create_sandbox(
     *,
     name: str | None = None,
     image: str | None = None,
+    architecture: SandboxArchitecture | None = None,
     source: SandboxSource | None = None,
     ports: list[int] | None = None,
     execution_time_limit: DurationInput = None,
@@ -174,6 +178,7 @@ def create_sandbox(
         name: Requested sandbox name. The service generates one when omitted.
         image: Vercel Container Registry image reference. The backend validates
             and resolves the reference.
+        architecture: CPU architecture of the sandbox. The service chooses one when omitted.
         source: Git, tarball, or snapshot source used to initialize the sandbox.
         ports: Ports to expose from the sandbox.
         execution_time_limit: Maximum session runtime in seconds or as a
@@ -210,6 +215,7 @@ def create_sandbox(
         _service(),
         name=name,
         image=image,
+        architecture=architecture,
         source=source,
         ports=ports,
         execution_time_limit=execution_time_limit,
@@ -326,6 +332,7 @@ async def get_or_create_sandbox(
     resume: bool = True,
     include_system_routes: bool | None = None,
     image: str | None = None,
+    architecture: SandboxArchitecture | None = None,
     source: SandboxSource | None = None,
     ports: list[int] | None = None,
     execution_time_limit: DurationInput = None,
@@ -357,6 +364,7 @@ async def get_or_create_sandbox(
         include_system_routes: Whether to include platform-managed routes.
         image: Vercel Container Registry image reference. The backend validates
             and resolves the reference.
+        architecture: CPU architecture of the sandbox. The service chooses one when omitted.
         source: Git, tarball, or snapshot source used to initialize the sandbox.
         ports: Ports to expose from the sandbox.
         execution_time_limit: Maximum session runtime in seconds or as a
@@ -390,6 +398,7 @@ async def get_or_create_sandbox(
         resume=resume,
         include_system_routes=include_system_routes,
         image=image,
+        architecture=architecture,
         source=source,
         ports=ports,
         execution_time_limit=execution_time_limit,
@@ -681,6 +690,8 @@ __all__ = [
     "DriveHandle",
     "DriveMount",
     "DriveReference",
+    "DriveSnapshot",
+    "DriveSnapshotHandle",
     "SandboxMount",
     "DriveQuery",
     "DriveQueryByCreatedAt",
@@ -739,6 +750,7 @@ __all__ = [
     "SandboxResponseError",
     "ResumeSandboxOperation",
     "SandboxInteractiveError",
+    "SandboxArchitecture",
     "SandboxManagedCredentials",
     "SandboxStdinError",
     "SandboxStreamError",

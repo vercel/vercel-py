@@ -66,6 +66,7 @@ from vercel.sandbox._internal.models import (
     NetworkPolicyReadback,
     PrivateSandboxParameters,
     ProcessLog,
+    SandboxArchitecture,
     SandboxManagedCredentials,
     SandboxResources,
     SandboxSource,
@@ -245,6 +246,7 @@ class _SandboxCreationOverridesRequest(_ApiRequestModel):
 class _CreateSandboxRequest(_SandboxCreationOverridesRequest):
     project_id: str = Field(serialization_alias="projectId")
     image: str | None = None
+    architecture: SandboxArchitecture | None = None
     source: SandboxSource | None = None
 
 
@@ -381,6 +383,7 @@ class _SandboxRoutePayload(_ApiModel):
 class _SandboxMountPayload(_ApiModel):
     drive: str
     mode: Literal["snapshot", "read-write"] = "read-write"
+    snapshot: str | None = None
 
 
 class _CommandPayload(_ApiModel):
@@ -474,6 +477,7 @@ class _SandboxPayload(_ApiModel):
         serialization_alias="currentSessionId",
     )
     image: str | None = None
+    architecture: str | None = None
     status: SandboxStatus | None = None
     persistent: bool | None = None
     current_snapshot_id: str | None = Field(
@@ -829,6 +833,7 @@ def _sandbox_state(
         name=payload.name,
         current_session_id=payload.current_session_id,
         image=payload.image,
+        architecture=payload.architecture,
         status=payload.status,
         persistent=payload.persistent,
         current_snapshot_id=payload.current_snapshot_id,
@@ -862,7 +867,7 @@ def _sandbox_state(
             None
             if payload.mounts is None
             else {
-                path: SandboxMount(drive=mount.drive, mode=mount.mode)
+                path: SandboxMount(drive=mount.drive, mode=mount.mode, snapshot=mount.snapshot)
                 for path, mount in payload.mounts.items()
             }
         ),
@@ -1109,6 +1114,7 @@ class SandboxApiClient:
         project_id: str | None = None,
         name: str | None = None,
         image: str | None = None,
+        architecture: SandboxArchitecture | None = None,
         source: SandboxSource | None = None,
         ports: list[int] | None = None,
         execution_time_limit: timedelta | None = None,
@@ -1141,6 +1147,7 @@ class SandboxApiClient:
             project_id=resolved_project_id,
             name=name,
             image=image,
+            architecture=architecture,
             source=source,
             ports=ports,
             timeout=execution_time_limit,
@@ -1206,6 +1213,7 @@ class SandboxApiClient:
         project_id: str | None = None,
         name: str | None = None,
         image: str | None = None,
+        architecture: SandboxArchitecture | None = None,
         source: SandboxSource | None = None,
         ports: list[int] | None = None,
         execution_time_limit: timedelta | None = None,
@@ -1228,6 +1236,7 @@ class SandboxApiClient:
             project_id=project_id,
             name=name,
             image=image,
+            architecture=architecture,
             source=source,
             ports=ports,
             execution_time_limit=execution_time_limit,
@@ -1405,6 +1414,7 @@ class SandboxApiClient:
         region: ResolvedRegion | None = None,
         failover_regions: tuple[str, ...] | None = None,
         expiry_notification_lead_time: timedelta | None = None,
+        private_parameters: PrivateSandboxParameters = NO_PRIVATE_PARAMETERS,
     ) -> SandboxState:
         credentials = await self._credentials_factory()
         effective_project_id = project_id or credentials.project_id
@@ -1437,6 +1447,7 @@ class SandboxApiClient:
             body["keepLastSnapshots"] = (
                 None if snapshot_retention is None else snapshot_retention.to_api_dict()
             )
+        body.update(private_parameters)
         data = await self._request_json(
             "PATCH",
             format_url_path("v2/sandboxes/{name}", name=name),

@@ -509,6 +509,7 @@ async def test_public_create_sandbox_encodes_protocol_and_observed_state(
         assert json.loads(request.content) == {
             "projectId": "prj_other",
             "name": "preview",
+            "architecture": "arm64",
             "source": {
                 "type": "git",
                 "url": "https://github.com/vercel/vercel-py",
@@ -532,6 +533,7 @@ async def test_public_create_sandbox_encodes_protocol_and_observed_state(
         payload = response["sandbox"]
         assert isinstance(payload, dict)
         payload["tags"] = {"env": "test"}
+        payload["architecture"] = "arm64"
         return httpx.Response(200, json=response)
 
     route = respx.post("https://sandbox.test/v3/sandboxes").mock(side_effect=handler)
@@ -576,6 +578,7 @@ async def test_public_create_sandbox_encodes_protocol_and_observed_state(
     async with session(service_options=_session_options(project_id="prj_other")):
         handle = await sandbox.create_sandbox(
             name="preview",
+            architecture=sandbox.SandboxArchitecture.ARM64,
             source=GitSource(
                 url="https://github.com/vercel/vercel-py",
                 revision="main",
@@ -595,6 +598,7 @@ async def test_public_create_sandbox_encodes_protocol_and_observed_state(
             failover_regions=("sfo1", "cle1"),
         )
         assert handle.image == "vercel/sandbox/universal:latest"
+        assert handle.architecture == "arm64"
         assert handle.region == "iad1"
         assert handle.network_id == "network_123"
         assert handle.failover_regions == ("sfo1", "cle1")
@@ -1282,6 +1286,66 @@ async def test_update_measures_timeout_growth_from_the_current_session_handle(
     assert timeouts_ms[-1] == 360000
 
 
+@respx.mock
+@pytest.mark.parametrize("sync", [False, True])
+async def test_update_forwards_private_parameters_without_leaking_to_live_session_steps(
+    mock_env_clear: None,
+    sync: bool,
+) -> None:
+    order: list[str] = []
+    extended_session = _sandbox_response()["session"]
+    extended_session["timeout"] = 360000
+    policy_session = _sandbox_response(session_network_policy={"mode": "deny-all"})["session"]
+    policy_session["timeout"] = 360000
+    extend_route, policy_route, patch_route = _mock_update_routes(
+        order,
+        extend=httpx.Response(200, json={"session": extended_session}),
+        policy=httpx.Response(200, json={"session": policy_session}),
+    )
+
+    await _run_sandbox_update(
+        sync,
+        execution_time_limit=360,
+        persistent=True,
+        network_policy=_authored_network_policy(),
+        __interactive=True,
+        __privateFeature={"enabled": True},
+    )
+
+    assert order == ["extend", "policy", "patch"]
+    assert "__interactive" not in json.loads(extend_route.calls.last.request.content)
+    assert "__privateFeature" not in json.loads(extend_route.calls.last.request.content)
+    assert "__interactive" not in json.loads(policy_route.calls.last.request.content)
+    assert "__privateFeature" not in json.loads(policy_route.calls.last.request.content)
+    patch_body = json.loads(patch_route.calls.last.request.content)
+    assert patch_body["persistent"] is True
+    assert patch_body["__interactive"] is True
+    assert patch_body["__privateFeature"] == {"enabled": True}
+
+
+@respx.mock
+@pytest.mark.parametrize("sync", [False, True])
+async def test_update_rejects_non_private_unknown_keyword_arguments_before_io(
+    mock_env_clear: None,
+    sync: bool,
+) -> None:
+    order: list[str] = []
+    extend_route, policy_route, patch_route = _mock_update_routes(order)
+
+    with pytest.raises(TypeError, match=r"update\(\) got an unexpected keyword argument 'unknown'"):
+        await _run_sandbox_update(
+            sync,
+            execution_time_limit=360,
+            network_policy=_authored_network_policy(),
+            unknown=True,
+        )
+
+    assert order == []
+    assert extend_route.call_count == 0
+    assert policy_route.call_count == 0
+    assert patch_route.call_count == 0
+
+
 def _mock_update_superseded_by_recovery(
     extend_old: Callable[[httpx.Request], Any],
 ) -> tuple[respx.Route, respx.Route]:
@@ -1915,12 +1979,18 @@ def test_sync_create_sandbox_serializes_image_without_runtime(mock_env_clear: No
     )
 
     with session(service_options=_session_options()):
-        handle = sandbox_sync.create_sandbox(name="preview", image=image, network_id="network_123")
+        handle = sandbox_sync.create_sandbox(
+            name="preview",
+            image=image,
+            architecture=sandbox_sync.SandboxArchitecture.ARM64,
+            network_id="network_123",
+        )
 
     assert json.loads(route.calls.last.request.content) == {
         "projectId": "prj_123",
         "name": "preview",
         "image": image,
+        "architecture": "arm64",
         "networkId": "network_123",
     }
     assert handle.image == "my-repository@sha256:resolved"
@@ -1970,6 +2040,42 @@ async def test_public_snapshot_expiration_validation_happens_before_requests(
     assert not create_route.called
     assert not update_route.called
     assert not snapshot_route.called
+
+
+@respx.mock
+async def test_public_create_rejects_architecture_with_snapshot_source(
+    mock_env_clear: None,
+) -> None:
+    create_route = respx.post("https://sandbox.test/v3/sandboxes").mock(
+        return_value=httpx.Response(200, json=_sandbox_response())
+    )
+    source = SnapshotSource(snapshot_id="snap_123")
+    arm64 = sandbox.SandboxArchitecture.ARM64
+
+    async with session(service_options=_session_options()):
+        with pytest.raises(ValueError, match="snapshot source"):
+            sandbox.create_sandbox(source=source, architecture=arm64)
+        with pytest.raises(ValueError, match="snapshot source"):
+            await sandbox.get_or_create_sandbox(name="preview", source=source, architecture=arm64)
+
+    assert not create_route.called
+
+
+@respx.mock
+def test_sync_create_rejects_architecture_with_snapshot_source(mock_env_clear: None) -> None:
+    create_route = respx.post("https://sandbox.test/v3/sandboxes").mock(
+        return_value=httpx.Response(200, json=_sandbox_response())
+    )
+    source = SnapshotSource(snapshot_id="snap_123")
+    arm64 = sandbox_sync.SandboxArchitecture.ARM64
+
+    with session(service_options=_session_options()):
+        with pytest.raises(ValueError, match="snapshot source"):
+            sandbox_sync.create_sandbox(source=source, architecture=arm64)
+        with pytest.raises(ValueError, match="snapshot source"):
+            sandbox_sync.get_or_create_sandbox(name="preview", source=source, architecture=arm64)
+
+    assert not create_route.called
 
 
 @respx.mock
@@ -2507,8 +2613,9 @@ async def test_async_get_or_create_returns_existing_or_created_sandbox(
         assert body == {
             "projectId": "prj_other",
             "name": "missing",
+            "architecture": "arm64",
             "persistent": True,
-            "credentials": {"npm": True},
+            "credentials": {"npm": True, "aiGateway": True},
             "tags": {"purpose": "test"},
         }
         return httpx.Response(
@@ -2525,8 +2632,9 @@ async def test_async_get_or_create_returns_existing_or_created_sandbox(
         )
         created, was_created = await sandbox.get_or_create_sandbox(
             name="missing",
+            architecture=sandbox.SandboxArchitecture.ARM64,
             persistent=True,
-            credentials=sandbox.SandboxManagedCredentials(npm=True),
+            credentials=sandbox.SandboxManagedCredentials(npm=True, ai_gateway=True),
             tags={"purpose": "test"},
         )
 
@@ -2713,6 +2821,7 @@ def test_sync_get_or_create_defaults_to_resume_and_returns_created_flag(
             "projectId": "prj_123",
             "name": "missing",
             "image": "missing-repository:latest",
+            "architecture": "arm64",
             "credentials": {"npm": True},
         }
         return httpx.Response(
@@ -2729,6 +2838,7 @@ def test_sync_get_or_create_defaults_to_resume_and_returns_created_flag(
         created, was_created = sandbox_sync.get_or_create_sandbox(
             name="missing",
             image="missing-repository:latest",
+            architecture=sandbox_sync.SandboxArchitecture.ARM64,
             credentials=sandbox_sync.SandboxManagedCredentials(npm=True),
         )
 
@@ -5135,6 +5245,108 @@ async def test_async_get_or_create_projects_response_mount_modes_and_defensively
     assert mounts is not None
     mounts["/cache"] = SandboxMount(drive="other", mode="read-write")
     assert box.mounts["/cache"].drive == "cache"
+
+
+@respx.mock
+async def test_drive_snapshot_mounts_serialize_and_validate_and_parse_response(
+    mock_env_clear: None,
+) -> None:
+    respx.get("https://sandbox.test/v1/drives/cache").mock(
+        return_value=httpx.Response(200, json=_drive_response(region="sfo1", project_id="prj_123"))
+    )
+    respx.post("https://sandbox.test/v1/drives/cache/snapshots").mock(
+        side_effect=[
+            httpx.Response(
+                201,
+                json={
+                    "snapshot": {
+                        "id": "drive_snap_1",
+                        "name": "v1",
+                        "driveId": "drive_123",
+                        "driveName": "cache",
+                        "projectId": "prj_123",
+                        "region": "sfo1",
+                        "maxSizeBytes": 1024**3,
+                        "sizeBytes": 512,
+                        "createdAt": 3,
+                    }
+                },
+            ),
+            httpx.Response(
+                201,
+                json={
+                    "snapshot": {
+                        "id": "drive_snap_2",
+                        "name": "v2",
+                        "driveId": "drive_123",
+                        "driveName": "cache",
+                        "projectId": "prj_other",
+                        "region": "iad1",
+                        "maxSizeBytes": 1024**3,
+                        "sizeBytes": 512,
+                        "createdAt": 4,
+                    }
+                },
+            ),
+        ]
+    )
+    create_route = respx.post("https://sandbox.test/v3/sandboxes").mock(
+        return_value=httpx.Response(
+            200,
+            json=_sandbox_response(
+                name="mounted-snap",
+                mounts={
+                    "/v1": {"drive": "cache", "mode": "snapshot", "snapshot": "v1"},
+                    "/v2": {"drive": "cache", "mode": "snapshot", "snapshot": "v2"},
+                },
+            ),
+        )
+    )
+
+    async with session(service_options=_session_options()):
+        drive = await sandbox.get_drive(name_or_id="cache")
+        snap1 = await drive.create_snapshot(name="v1")
+        snap_other = await drive.create_snapshot(name="v2")
+        assert isinstance(snap1, sandbox.DriveSnapshot)
+
+        box = await sandbox.create_sandbox(
+            name="mounted-snap",
+            region="sfo1",
+            mounts={
+                "/v1": snap1,
+                "/v2": DriveMount("cache", mode="snapshot", snapshot="v2"),
+            },
+        )
+        assert box.mounts == {
+            "/v1": SandboxMount(drive="cache", mode="snapshot", snapshot="v1"),
+            "/v2": SandboxMount(drive="cache", mode="snapshot", snapshot="v2"),
+        }
+
+        with pytest.raises(ValueError, match="can be mounted only once"):
+            await sandbox.create_sandbox(
+                name="dup-snap",
+                region="sfo1",
+                mounts={"/a": snap1, "/b": DriveMount("cache", mode="snapshot", snapshot="v1")},
+            )
+
+        with pytest.raises(ValueError, match="belongs to project"):
+            await sandbox.create_sandbox(
+                name="wrong-project",
+                region="iad1",
+                mounts={"/a": snap_other},
+            )
+
+        with pytest.raises(ValueError, match="does not match Drive region"):
+            await sandbox.create_sandbox(
+                name="wrong-region",
+                region="iad1",
+                mounts={"/a": snap1},
+            )
+
+    assert json.loads(create_route.calls.last.request.content)["mounts"] == {
+        "/v1": {"drive": "cache", "mode": "snapshot", "snapshot": "v1"},
+        "/v2": {"drive": "cache", "mode": "snapshot", "snapshot": "v2"},
+    }
 
 
 @respx.mock

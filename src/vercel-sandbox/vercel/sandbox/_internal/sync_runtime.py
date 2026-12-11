@@ -47,11 +47,13 @@ from vercel.sandbox._internal.models import (
     DriveMountsInput,
     DurationInput,
     FailoverRegionsInput,
+    JSONValue,
     NetworkIdUpdate,
     NetworkPolicy,
     PrivateSandboxParameters,
     ProcessLog,
     RemotePath,
+    SandboxArchitecture,
     SandboxManagedCredentials,
     SandboxQuery,
     SandboxResources,
@@ -64,6 +66,8 @@ from vercel.sandbox._internal.models import (
     _RemotePathT,
     _WriteFile,
     normalize_failover_regions,
+    normalize_private_parameters,
+    validate_architecture,
 )
 from vercel.sandbox._internal.pagination import (
     QuerySandboxesPage,
@@ -2055,6 +2059,7 @@ class SyncSandbox(SandboxHandleBase[SyncSandboxRuntimeSession]):
         region: RegionInput = None,
         failover_regions: FailoverRegionsInput = None,
         expiry_notification_lead_time: DurationInput = None,
+        **private_parameters: JSONValue,
     ) -> Self:
         """Update mutable sandbox configuration.
 
@@ -2078,6 +2083,7 @@ class SyncSandbox(SandboxHandleBase[SyncSandboxRuntimeSession]):
         Returns:
             This handle refreshed with the updated sandbox state.
         """
+        normalized_private_parameters = normalize_private_parameters("update", private_parameters)
         session = self.current_session
         iter_coroutine(
             self._apply_update_steps(
@@ -2102,6 +2108,7 @@ class SyncSandbox(SandboxHandleBase[SyncSandboxRuntimeSession]):
                     expiry_notification_lead_time=parse_duration_seconds(
                         expiry_notification_lead_time
                     ),
+                    private_parameters=normalized_private_parameters,
                 )
             )
         )
@@ -2167,6 +2174,7 @@ def create_sandbox(
     project_id: str | None = None,
     name: str | None = None,
     image: str | None = None,
+    architecture: SandboxArchitecture | None = None,
     source: SandboxSource | None = None,
     ports: list[int] | None = None,
     execution_time_limit: DurationInput = None,
@@ -2192,6 +2200,7 @@ def create_sandbox(
                 project_id=project_id,
                 name=name,
                 image=image,
+                architecture=validate_architecture(architecture, source),
                 source=source,
                 ports=ports,
                 execution_time_limit=parse_duration_seconds(execution_time_limit),
@@ -2309,6 +2318,7 @@ def get_or_create_sandbox(
     resume: bool = True,
     include_system_routes: bool | None = None,
     image: str | None = None,
+    architecture: SandboxArchitecture | None = None,
     source: SandboxSource | None = None,
     ports: list[int] | None = None,
     execution_time_limit: DurationInput = None,
@@ -2335,6 +2345,7 @@ def get_or_create_sandbox(
                 resume=resume,
                 include_system_routes=include_system_routes,
                 image=image,
+                architecture=validate_architecture(architecture, source),
                 source=source,
                 ports=ports,
                 execution_time_limit=parse_duration_seconds(execution_time_limit),

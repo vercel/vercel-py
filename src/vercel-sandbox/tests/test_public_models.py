@@ -82,6 +82,12 @@ def test_network_policy_validates_and_roundtrips_nested_data() -> None:
     assert sandbox.NetworkPolicy.model_validate_json(policy.model_dump_json()) == policy
 
 
+def test_managed_gateway_credentials() -> None:
+    assert sandbox.SandboxManagedCredentials(ai_gateway=True).to_api_dict() == {"aiGateway": True}
+    with pytest.raises(ValidationError):
+        sandbox.SandboxManagedCredentials.model_validate({"ai_gateway": False})
+
+
 def test_managed_credentials_require_an_enabled_provider() -> None:
     credentials = sandbox.SandboxManagedCredentials(npm=True)
 

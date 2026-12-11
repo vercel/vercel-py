@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.1 - 2026-12-07
+
+- Update dependencies.
+
+## 0.2.0 - 2026-12-03
+
+### Features
+
+- Add support for named, long-lived Drive snapshots (`DriveSnapshot` / `SyncDriveSnapshot`), including `Drive.create_snapshot()`, `Drive.get_snapshot()`, `Drive.query_snapshots()`, `DriveSnapshot.fork()`, `DriveSnapshot.delete()`, top-level snapshot functions, `fork_drive(..., snapshot=...)`, and named snapshot support on `DriveMount`. (#573)
+
 ## 0.1.0 - 2026-11-20
 
 ### Features
