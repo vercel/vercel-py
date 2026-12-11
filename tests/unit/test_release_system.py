@@ -1805,7 +1805,7 @@ name = "vercel-fallback"
     assert bundle_release.is_vendored_eligible(fallback)
 
 
-@pytest.mark.parametrize("name", ["vercel-cron"])
+@pytest.mark.parametrize("name", ["vercel-cron", "vercel-platform"])
 def test_packages_extracted_from_vercel_stay_unbundled(name: str) -> None:
     assert name in bundle_release.UNBUNDLED_PACKAGES
     assert not bundle_release.is_vendored_eligible(workspace.packages()[name])
