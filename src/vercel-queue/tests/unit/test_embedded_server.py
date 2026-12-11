@@ -7,6 +7,7 @@ import json
 import logging
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from urllib.parse import quote
 from uuid import uuid4
 
@@ -474,6 +475,124 @@ async def test_async_receive_by_id_duplicate_response_includes_original_message_
 
 
 @pytest.mark.anyio
+async def test_async_poll_dedupes_idempotency_key_with_different_payload(
+    eqs: EmbeddedQueueDevServer,
+) -> None:
+    original_id = await eqs.client.send("ids", {"requested_at": 1}, idempotency_key="same")
+    duplicate_id = await eqs.client.send("ids", {"requested_at": 2}, idempotency_key="same")
+    assert original_id is not None
+    assert duplicate_id is not None
+
+    messages: list[Message[Any]] = await collect_messages(
+        eqs.client.poll("ids", "test-group", limit=10)
+    )
+
+    assert [message.metadata.message_id for message in messages] == [original_id]
+    assert payloads(messages) == [{"requested_at": 1}]
+    assert eqs.state.by_id[duplicate_id].duplicate_of == original_id
+
+
+@pytest.mark.anyio
+async def test_async_idempotency_retry_after_payload_write_failure(
+    eqs: EmbeddedQueueDevServer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    write_bytes = Path.write_bytes
+
+    def fail_payload_write(path: Path, data: bytes) -> int:
+        if path.parent == eqs.state.payload_directory:
+            raise OSError("payload write failed")
+        return write_bytes(path, data)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "write_bytes", fail_payload_write)
+        with pytest.raises(OSError, match="payload write failed"):
+            await eqs.client.send(
+                "ids", {"value": "x" * PAYLOAD_SPILL_THRESHOLD_BYTES}, idempotency_key="same"
+            )
+
+    retry_id = await eqs.client.send("ids", {"value": "retry"}, idempotency_key="same")
+    assert retry_id is not None
+    messages: list[Message[Any]] = await collect_messages(
+        eqs.client.poll("ids", "test-group", limit=10)
+    )
+    assert payloads(messages) == [{"value": "retry"}]
+    assert messages[0].metadata.message_id == retry_id
+    assert eqs.state.by_id[retry_id].duplicate_of is None
+
+
+@pytest.mark.anyio
+async def test_async_idempotency_window_ends_when_original_expires(
+    eqs: EmbeddedQueueDevServer,
+) -> None:
+    original_id = await eqs.client.send("ids", {"attempt": 1}, idempotency_key="same", retention=60)
+    eqs.state.shift(30)
+    duplicate_id = await eqs.client.send("ids", {"attempt": 2}, idempotency_key="same")
+    assert original_id is not None
+    assert duplicate_id is not None
+    assert eqs.state.by_id[duplicate_id].duplicate_of == original_id
+
+    eqs.state.shift(31)
+    fresh_id = await eqs.client.send("ids", {"attempt": 3}, idempotency_key="same")
+    assert fresh_id is not None
+    assert eqs.state.by_id[fresh_id].duplicate_of is None
+
+    messages: list[Message[Any]] = await collect_messages(
+        eqs.client.poll("ids", "test-group", limit=10)
+    )
+    assert [message.metadata.message_id for message in messages] == [fresh_id]
+    assert payloads(messages) == [{"attempt": 3}]
+
+
+@pytest.mark.anyio
+async def test_async_idempotency_records_are_pruned_when_original_expires(
+    eqs: EmbeddedQueueDevServer,
+) -> None:
+    original_id = await eqs.client.send(
+        "ids", {"value": "short"}, idempotency_key="short", retention=60
+    )
+    await eqs.client.send("ids", {"value": "long"}, idempotency_key="long", retention=120)
+    duplicate_id = await eqs.client.send("ids", {"value": "duplicate"}, idempotency_key="short")
+    assert original_id is not None
+    assert duplicate_id is not None
+    assert eqs.state.by_id[duplicate_id].duplicate_of == original_id
+    assert {key.idempotency_key for key in eqs.state.idempotency} == {"short", "long"}
+
+    eqs.state.shift(61)
+    await collect_messages(eqs.client.poll("ids", "test-group", limit=10))
+    assert {key.idempotency_key for key in eqs.state.idempotency} == {"long"}
+
+
+@pytest.mark.anyio
+async def test_async_idempotency_key_is_scoped_to_topic_and_deployment(
+    eqs: EmbeddedQueueDevServer,
+) -> None:
+    client_a = eqs.get_async_client(token="token", base_url="http://vqs.test", deployment="dpl_a")
+    client_b = eqs.get_async_client(token="token", base_url="http://vqs.test", deployment="dpl_b")
+    message_ids = [
+        await eqs.client.send("ids", {"value": "default"}, idempotency_key="same"),
+        await eqs.client.send("other-ids", {"value": "other"}, idempotency_key="same"),
+        await client_a.send("ids", {"value": "a"}, idempotency_key="same"),
+        await client_b.send("ids", {"value": "b"}, idempotency_key="same"),
+    ]
+    assert all(message_id is not None for message_id in message_ids)
+    assert all(
+        eqs.state.by_id[message_id].duplicate_of is None
+        for message_id in message_ids
+        if message_id is not None
+    )
+
+    messages: list[Message[Any]] = await collect_messages(
+        eqs.client.poll("ids", "test-group", limit=10)
+    )
+    other_messages: list[Message[Any]] = await collect_messages(
+        eqs.client.poll("other-ids", "test-group", limit=10)
+    )
+    assert payloads(messages) == [{"value": "default"}, {"value": "a"}, {"value": "b"}]
+    assert payloads(other_messages) == [{"value": "other"}]
+
+
+@pytest.mark.anyio
 async def test_async_receive_by_id_duplicate_redirect_loop_is_rejected(
     eqs: EmbeddedQueueDevServer,
 ) -> None:
@@ -776,6 +895,35 @@ def test_push_delivery_suppresses_idempotent_duplicates(
     ]
     assert [json.loads(delivery.body) for delivery in deliveries] == [{"dedupe": True}]
     assert eqs.state.by_id[duplicate_id].duplicate_of == original_id
+
+
+@pytest.mark.anyio
+async def test_push_delivery_dedupes_idempotency_key_with_different_payload(
+    eqs: EmbeddedQueueDevServer,
+) -> None:
+    client = eqs.get_sync_client()
+
+    original_id = client.send("push", {"requested_at": 1}, idempotency_key="same")
+    duplicate_id = client.send("push", {"requested_at": 2}, idempotency_key="same")
+    assert original_id is not None
+    assert duplicate_id is not None
+
+    deliveries = list(eqs.iter_push_deliveries("push", "test-group"))
+
+    assert [delivery.headers[CLOUD_EVENT_HEADER_VQS_MESSAGE_ID] for delivery in deliveries] == [
+        original_id
+    ]
+    assert [json.loads(delivery.body) for delivery in deliveries] == [{"requested_at": 1}]
+
+    duplicate_response = await eqs.http.post(
+        f"/api/v3/topic/push/consumer/other-test-group/id/{duplicate_id}",
+        headers={HEADER_ACCEPT: CONTENT_TYPE_MULTIPART_MIXED},
+    )
+    assert duplicate_response.status_code == 409
+    assert duplicate_response.json() == {
+        "error": "This messageId was a duplicate - use originalMessageId instead",
+        "originalMessageId": original_id,
+    }
 
 
 def test_push_delivery_without_idempotency_delivers_duplicate_payloads(
