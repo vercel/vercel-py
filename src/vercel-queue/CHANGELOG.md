@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.11.4 - 2026-12-11
+
+### Bug Fixes
+
+- Deduplicate embedded queue sends by idempotency key alone, as the service does, for the lifetime of the original message. (#574)
+
 ## 0.11.3 - 2026-12-07
 
 - Update dependencies.
