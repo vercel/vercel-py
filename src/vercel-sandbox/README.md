@@ -354,11 +354,17 @@ and each Drive must use the sandbox region. The API defaults new Drives to
 To fork a Drive, mount the source read-write and stop its session to commit
 data first. See [the Drive fork example](examples/sandbox_10_drive_fork.py).
 
+The [Drive data pipeline example](examples/sandbox_11_drive_pipeline.py) writes
+input directly to a Drive, processes it in a Sandbox, and reads the result back
+from the Drive after the Sandbox stops.
+
 `vercel.sandbox` also exposes `get_drive`, `get_or_create_drive`, `fork_drive`,
 `delete_drive`, and `query_drives`, on both APIs and the standalone clients.
 They return the same `Drive` and `SyncDrive` handles as `vercel.drives`, use the
 project resolved by the configured Sandbox credentials, and raise
-`SandboxApiError`.
+`SandboxApiError`. With `vercel-drives` 0.3 or newer, known Drive management
+error codes can also be caught using the corresponding `vercel.drives` error
+subclass.
 
 ## Interactive PTY sessions
 

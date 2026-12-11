@@ -39,8 +39,129 @@ asyncio.run(main())
 `get_or_create_drive` omits `region` by default, leaving placement to the API.
 Pass `CURRENT_REGION` to use the current Vercel Function's region.
 
-A missing Drive raises `DriveApiError` with `status_code == 404`. A Drive must
-be unmounted before it can be deleted.
+A missing Drive raises `DriveApiError` with `status_code == 404`. Known
+management error codes also have subclasses, including `DriveNotInitializedError`,
+`DriveAttachedError`, and `DriveBusyError`; unknown codes retain `DriveApiError`.
+A Drive must be unmounted before it can be deleted.
+
+## Read and write files without a sandbox
+
+Use a Drive filesystem scope to access files without a sandbox. On a clean
+exit, the scope flushes confirmed successful writes that have not
+already been flushed. It does not automatically flush when the block raises or
+when operations are still running. A failed flush is raised to the caller and
+is not retried automatically: the server may already have committed the changes.
+The flush is Drive-wide and may include writes from other callers. A scope is
+not a transaction; skipping a flush does not roll back changes.
+
+```python
+import asyncio
+
+from vercel import drives
+
+
+async def main() -> None:
+    drive, _ = await drives.get_or_create_drive(name="files")
+    async with drive.fs() as fs:
+        await fs.write_text("hello.txt", "Hello from Python!\n")
+        async with fs.batch(cwd="data") as batch:
+            batch.mkdir("reports")
+            batch.write_bytes("reports/today.bin", b"data")
+            batch.rename("reports/today.bin", "reports/archive.bin")
+        async with fs.open("upload.bin", "wb") as file:
+            await file.write(b"first chunk")
+            await file.write(b"second chunk")
+    print(fs.last_flush.revision if fs.last_flush else None)
+
+
+asyncio.run(main())
+```
+
+Use `vercel.drives.sync` for the same interface without `await`:
+
+```python
+from vercel.drives import sync as drives
+
+drive, _ = drives.get_or_create_drive(name="files")
+with drive.fs() as fs:
+    fs.write_bytes("data.bin", b"some bytes")
+    with fs.open("upload.bin", "wb") as file:
+        file.write(b"a chunk")
+```
+
+For manual control, use `fs = drive.fs()` without entering it, then call
+`fs.flush()` explicitly. `last_flush` records the last successful explicit,
+batch, import, or scope-exit flush; it is `None` if this handle hasn't flushed.
+Writable files must be closed and concurrent work joined before their enclosing
+filesystem scope exits. An unfinished write is aborted, and a clean scope exit
+with an open writer, in-flight mutation, or in-flight flush raises an error
+without automatically flushing.
+
+A caught error lets the scope exit normally. If no write succeeded, it will not
+flush; if an earlier write succeeded, it will flush that and any other pending
+Drive changes. Catch `DriveRevisionConflictError` to distinguish a conditional
+write conflict without inspecting an error-code string.
+
+Paths may be absolute within the Drive or relative to its root or an explicit
+`cwd`. Parent traversal (`..`) is rejected by the Drive API. `open()` supports
+sequential `r`, `rb`, `w`, and `wb` modes. Writable handles send chunks to the
+direct write API as they are produced; the server buffers the complete body,
+and each write is limited to 3.5 MiB. If the file block raises, its unfinished
+request is aborted. A network failure can leave the write outcome uncertain;
+an early server rejection may surface as a transport error if the HTTP client
+cannot recover the response.
+
+A batch stages synchronous calls, even in async code, and sends one ordered
+request on successful batch exit. It supports `write_bytes`, `write_text`,
+`mkdir`, `remove`, and `rename`. Pass `if_revision=` to check a revision at
+batch start, and `flush=True` to ask the server to flush after the last
+operation; the result is available as `batch.last_flush`. The enclosing scope
+records that flush and does not repeat it unless other writes need flushing.
+A batch is not atomic: earlier operations may have been applied on failure,
+and the server or another caller may flush them. The limit is 50 operations,
+3.5 MiB per file, and 16 MiB per encoded request. `DriveFsError` exposes
+partial progress when provided by the API. A batch on a manual filesystem
+handle does not flush unless explicitly requested.
+
+```python
+from vercel import drives
+
+
+async def publish_report(drive: drives.Drive, revision: str) -> None:
+    async with drive.fs() as fs:
+        try:
+            async with fs.batch(if_revision=revision, flush=True) as batch:
+                batch.write_text("report.txt", "updated report\n")
+        except drives.DriveRevisionConflictError as error:
+            # pending=True means the Drive has unflushed writes; don't flush them
+            # without deciding how to handle the conflict.
+            print(f"Revision conflict (pending={error.pending})")
+        else:
+            print(f"Committed: {batch.last_flush}")
+```
+
+Filesystem API codes also map to specific catchable types, such as
+`DriveFileNotFoundError`, `DrivePermissionError`, `DriveBusyError`, and
+`DriveRateLimitError`. All filesystem responses remain catchable as
+`DriveFsError`; `DriveBusyError` also covers Drive management operations. Errors
+keep the server's status, code, response, and any partial-progress details.
+Unknown or ambiguous codes fall back to `DriveFsError`; transport errors remain
+distinct when no response is available.
+
+Head reads can lag writes by about a minute, even after a flush; pages of a
+listing can come from different versions. Pass a snapshot ID as `ref` to read
+operations for a stable view. `stat` describes a symlink itself; file reads
+follow symlinks within the Drive. `listdir` follows all pages and returns paths
+relative to the listed directory. `remove` does not accept `missing_ok`.
+
+`export()` streams a tar archive and returns its `snapshot_id` for incremental
+exports. Flush first to include pending changes. `import_archive()` accepts
+bytes or a readable byte stream, merges the tar into head, and flushes it.
+An import failure can leave partial changes. Pass an asynchronous reader to the
+async API and a blocking reader to the sync API; close input streams yourself.
+Exports create and prune snapshots and require additional permissions. The
+filesystem API requires the corresponding Drive feature flag and project
+permissions.
 
 ## Fork a Drive
 
