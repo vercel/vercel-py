@@ -98,6 +98,61 @@ def test_managed_credentials_require_an_enabled_provider() -> None:
         sandbox.SandboxManagedCredentials.model_validate({"npm": False})
 
 
+def test_managed_github_grants() -> None:
+    assert sandbox.sync.SandboxGitHubCredential is sandbox.SandboxGitHubCredential
+    grants = sandbox.SandboxManagedCredentials(
+        github=[
+            sandbox.SandboxGitHubCredential(
+                repositories=["acme/web", "acme/api"], actions=["git:read"]
+            ),
+            sandbox.SandboxGitHubCredential(
+                repositories=["acme/docs"], actions=["github:issues:read"], act_as="42"
+            ),
+        ]
+    )
+    assert grants.to_api_dict() == {
+        "github": [
+            {"repositories": ["acme/web", "acme/api"], "actions": ["git:read"]},
+            {"repositories": ["acme/docs"], "actions": ["github:issues:read"], "actAs": "42"},
+        ]
+    }
+    with pytest.raises(ValidationError):
+        sandbox.SandboxGitHubCredential.model_validate(
+            {"repositories": ["acme/web"], "actions": ["unknown"]}
+        )
+
+
+def test_github_credential_actions_lists_every_supported_action() -> None:
+    actions = sandbox.SANDBOX_GITHUB_CREDENTIAL_ACTIONS
+    assert sandbox.sync.SANDBOX_GITHUB_CREDENTIAL_ACTIONS is actions
+    assert "SANDBOX_GITHUB_CREDENTIAL_ACTIONS" in sandbox.__all__
+    assert "SANDBOX_GITHUB_CREDENTIAL_ACTIONS" in sandbox.sync.__all__
+
+    grant = sandbox.SandboxGitHubCredential(repositories=["acme/web"], actions=list(actions))
+    assert grant.to_api_dict() == {
+        "repositories": ["acme/web"],
+        "actions": [
+            "git:read",
+            "git:write",
+            "git:write-workflows",
+            "git:force-push",
+            "github:pull-request:create",
+            "github:pull-request:get",
+            "github:pull-request:update",
+            "github:pull-request:comment",
+            "github:issues:read",
+            "github:issues:create",
+            "github:issues:update",
+            "github:issues:comment",
+            "github:labels:read",
+            "github:labels:write",
+            "github:ci-status:read",
+            "github:repository:read",
+            "github:repository-permissions:read",
+        ],
+    }
+
+
 def test_snapshot_retention_roundtrip_preserves_api_payload() -> None:
     retention = sandbox.SnapshotRetention(
         count=3, expiration=sandbox.SnapshotExpiration(timedelta(days=2))

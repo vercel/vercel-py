@@ -42,6 +42,7 @@ from vercel.sandbox._internal.errors import (
     SandboxUserAlreadyExistsError,
 )
 from vercel.sandbox._internal.models import (
+    SANDBOX_GITHUB_CREDENTIAL_ACTIONS,
     CommandSignal,
     CommandStatus,
     CompletedCommand,
@@ -68,6 +69,8 @@ from vercel.sandbox._internal.models import (
     NetworkPolicySubnets,
     NetworkPolicyTransform,
     SandboxArchitecture,
+    SandboxGitHubCredential,
+    SandboxGitHubCredentialAction,
     SandboxManagedCredentials,
     SandboxMount,
     SandboxQuery,
@@ -661,6 +664,7 @@ ProcessSignal = CommandSignal
 
 __all__ = [
     "CURRENT_REGION",
+    "SANDBOX_GITHUB_CREDENTIAL_ACTIONS",
     "CurrentRegion",
     "RegionInput",
     "SyncSandboxUser",
@@ -717,6 +721,8 @@ __all__ = [
     "SandboxResponseError",
     "SandboxInteractiveError",
     "SandboxArchitecture",
+    "SandboxGitHubCredential",
+    "SandboxGitHubCredentialAction",
     "SandboxManagedCredentials",
     "SandboxStdinError",
     "SandboxStreamError",
