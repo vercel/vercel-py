@@ -1,14 +1,14 @@
 # Architecture
 
-The Python SDK for Vercel is a uv workspace of small distributions that together populate one `vercel` import namespace.
+The Python SDK for Vercel is a uv workspace of small distributions, most of which populate one `vercel` import namespace.
 
-Each distribution can be installed, versioned, and released on its own, while users still write `from vercel import ...`. Workspace members are declared in [[pyproject.toml]] as everything under `src/` and `integrations/`.
+Each distribution can be installed, versioned, and released on its own, while users still write `from vercel import ...` for the `vercel-*` packages. Workspace members are declared in [[pyproject.toml]] as everything under `src/` and `integrations/`.
 
 ## Namespace distributions
 
-Every workspace package ships a slice of the shared `vercel` namespace package rather than a top-level package of its own.
+Most workspace packages ship a slice of the shared `vercel` namespace package rather than a top-level package of their own.
 
-For example, [[vercel-oidc]] provides `vercel.oidc`, [[vercel-sandbox]] provides `vercel.sandbox`, and the framework integrations under [[integrations]] provide `vercel.integrations.<framework>`. Each distribution has its own page under [[packages]]. Because no distribution owns `vercel/__init__.py`, any combination of them can be installed side by side.
+For example, [[vercel-oidc]] provides `vercel.oidc`, [[vercel-sandbox]] provides `vercel.sandbox`, and the framework integrations under [[integrations]] provide `vercel.integrations.<framework>`. Each distribution has its own page under [[packages]]. Because no distribution owns `vercel/__init__.py`, any combination of them can be installed side by side. The exception is [[anyspan]], which ships as its own top-level `anyspan` package with no workspace dependencies.
 
 ## The aggregate vercel distribution
 

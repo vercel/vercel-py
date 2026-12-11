@@ -35,3 +35,9 @@ Adapters that run existing task frameworks on Vercel Queues, keeping results or 
 - [[vercel-dramatiq]] — Dramatiq broker and result backend.
 - [[vercel-django-tasks]] — Django tasks backend.
 - [[vercel-apscheduler]] — APScheduler 3.x schedules driven by delayed queue messages.
+
+## Standalone libraries
+
+Top-level packages in this workspace that ship under their own import namespace rather than `vercel.*`.
+
+- [[anyspan]] — spans, sinks, and telemetry adapters with one API for async and blocking Python.

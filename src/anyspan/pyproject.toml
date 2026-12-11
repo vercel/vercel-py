@@ -1,0 +1,156 @@
+[build-system]
+requires = ["hatchling>=1.27.0,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "anyspan"
+dynamic = ["version"]
+description = "Spans, sinks, and telemetry adapters for async and blocking Python"
+keywords = ["telemetry", "tracing", "spans", "observability"]
+license = "MIT"
+license-files = ["LICENSE"]
+readme = "README.md"
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
+    "Typing :: Typed",
+]
+requires-python = ">=3.11"
+dependencies = [
+    "pydantic>=2.7.0,<3",
+    "typing-extensions>=4.6.1,<5",
+]
+
+[project.urls]
+Homepage = "https://anyspan.vercel.app"
+Repository = "https://github.com/anbuzin/anyspan"
+Issues = "https://github.com/anbuzin/anyspan/issues"
+Changelog = "https://github.com/anbuzin/anyspan/releases"
+
+[project.optional-dependencies]
+otel = [
+    "opentelemetry-exporter-otlp-proto-http>=1.30",
+    "opentelemetry-sdk>=1.30",
+]
+
+[dependency-groups]
+dev = [
+    "opentelemetry-sdk>=1.43.0",
+    "opentelemetry-exporter-otlp-proto-http>=1.43.0",
+]
+
+[tool.vercel.release]
+# anyspan 0.0.4 is already published on PyPI, so the first release from this
+# workspace continues after 0.0.4 instead of starting at 0.1.0.
+previous-version = "0.0.4"
+
+[tool.hatch.version]
+path = "anyspan/version.py"
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "/anyspan/**/*.py",
+    "/anyspan/py.typed",
+    "/README.md",
+    "/pyproject.toml",
+    "/LICENSE",
+]
+exclude = ["/**/__pycache__"]
+
+[tool.hatch.build.targets.wheel]
+dev-mode-dirs = ["."]
+only-include = ["/anyspan"]
+exclude = ["/**/__pycache__"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "--no-header --capture=tee-sys -m 'not examples'"
+asyncio_mode = "auto"
+markers = [
+    "examples: executable example scripts",
+]
+
+[tool.poe]
+include = "../../scripts/poe/poe.toml"
+verbosity = -1
+
+[tool.poe.tasks.typecheck-mypy]
+cmd = "$MYPY --strict anyspan tests"
+
+[tool.poe.tasks.test-examples]
+cmd = "$PYTEST -m examples tests/test_examples.py"
+
+[tool.ty.src]
+include = ["anyspan", "tests"]
+
+[tool.ruff]
+line-length = 80
+indent-width = 4
+target-version = "py311"
+src = ["."]
+exclude = [
+    ".git",
+    "build",
+    "dist",
+    ".eggs",
+]
+
+[tool.ruff.lint]
+exclude = ["examples/**"]
+preview = true
+select = [
+    "B",       # flake8-bugbear
+    "C4",      # flake8-comprehensions
+    "D",       # pydocstyle
+    "E",       # error
+    "ERA",     # flake8-eradicate
+    "F",       # pyflakes
+    "FBT",     # flake8-boolean-trap
+    "G",       # flake8-logging-format
+    "I",       # isort
+    "N",       # pep8-naming
+    "PGH",     # pygrep-hooks
+    "PIE",     # flake8-pie
+    "PLE",     # pylint-error
+    "PLW",     # pylint-warning
+    "PLC0415", # pylint-convention: import not at top of file
+    "PLC2701", # pylint-convention: private import
+    "RUF",     # ruff specific
+    "T20",     # flake8-print
+    "TC",      # flake8-type-checking
+    "UP",      # pyupgrade
+    "W",       # warning
+]
+
+ignore = [
+    "D100",    # public API docs are not yet enforced everywhere
+    "D101",    # public API docs are not yet enforced everywhere
+    "D102",    # public API docs are not yet enforced everywhere
+    "D103",    # public API docs are not yet enforced everywhere
+    "D104",    # public API docs are not yet enforced everywhere
+    "D105",    # public API docs are not yet enforced everywhere
+    "D107",    # public API docs are not yet enforced everywhere
+    "D417",    # public API docs are not yet enforced everywhere
+    "D203",    # incorrect-blank-line-before-class
+    "D213",    # multi-line-summary-second-line
+    "F541",    # f-string-missing-placeholders
+    "PLW1514", # unspecified-encoding (UTF-8 is Python 3 default)
+    "PLW2901", # redefined-loop-name (intentional pattern for line processing)
+    "RUF029",  # async generators/protocol hooks may not need an await
+    "TC003",   # annoying and wrong if TYPE_CHECKING for stdlib imports
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = [
+    "D",       # docstrings not required in tests
+    "FBT",     # tests intentionally cover boolean-typed tool parameters
+    "PLC0415", # local imports keep test-only dependencies scoped
+    "PLC2701", # allow private imports in tests
+    "RUF029",  # async stubs/generators exercise async code paths
+    "TC",      # test annotations often double as runtime documentation
+]

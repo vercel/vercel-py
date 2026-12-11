@@ -1,0 +1,205 @@
+---
+title: "When spans record"
+description: "Control recording with adapters and sinks, and preserve context across threads."
+---
+
+A span records only if there is a registered adapter or a routed sink at the moment the span is made. Otherwise recording is off, and the span is a no-op: its `id` and `trace_id` are empty strings, it gets no timestamps, and its pushes deliver nothing. `is_enabled()` tells you which state applies in the current context.
+
+## Why recording is off by default
+
+While recording is off, anyspan does not read the clock and does not draw random IDs. This matters in a durable workflow, where each clock read and each random draw must replay the same way. [`examples/12_testing_spans.py`](https://github.com/anbuzin/anyspan/blob/main/examples/12_testing_spans.py) checks both facts.
+
+The decision is made once, when the span is made. A span made while recording is off stays a no-op after you register an adapter.
+
+## What turns recording on
+
+These two calls turn recording on:
+
+- `register(adapter)` turns it on for all code, in all threads and tasks.
+- `use_sink(sink)` turns it on inside its block, in the current context only.
+
+This call does not turn recording on:
+
+- `use_span(span)` sets the current span and nothing else.
+
+The `use_span` rule matters when you continue a trace from another process. With nothing registered, the child spans get empty IDs and no link to the parent. No error and no log tells you. Register an adapter or route a sink in that process before you call `use_span`:
+
+```python
+import asyncio
+
+import anyspan
+
+
+async def main() -> None:
+    print("enabled:", anyspan.is_enabled())
+    with anyspan.span("lookup") as span:
+        span.set_attrs(user="u_1")
+    print("id:", repr(span.id), "started_at:", span.started_at)
+
+    restored = anyspan.Span.model_validate(
+        {
+            "name": "turn",
+            "data": {"kind": "custom", "attrs": {}},
+            "id": "span_1",
+            "trace_id": "trace_1",
+        }
+    )
+    with anyspan.use_span(restored), anyspan.span("child") as child:
+        pass
+    print("child under use_span:", repr(child.id), child.parent_id)
+
+    sink = anyspan.DictSink()
+    with anyspan.use_sink(sink), anyspan.use_span(restored):
+        with anyspan.span("child") as child:
+            pass
+    print("child with a sink:", child.trace_id, child.parent_id)
+
+
+asyncio.run(main())
+```
+
+```text
+enabled: False
+id: '' started_at: None
+child under use_span: '' None
+child with a sink: trace_1 span_1
+```
+
+## A sink replaces the adapters
+
+Inside `use_sink(sink)`, each push goes to that sink only. The registered adapters get nothing from the spans in the block. A sink does not add to the adapters.
+
+Use this to hold spans back. A `DictSink` keeps the latest copy of each span. After the block, push the stored spans with `push_all`, and the adapters get them. [`examples/09_temporal_workflow.py`](https://github.com/anbuzin/anyspan/blob/main/examples/09_temporal_workflow.py) collects spans in a workflow and pushes them from an activity.
+
+`finished_spans` lists ended spans in end order, so each child comes before its parent. `ConsoleAdapter` prints the tree when the root span ends. Push `finished_spans` in order to print the complete tree.
+
+Partial example. The complete flow is in [`examples/09_temporal_workflow.py`](https://github.com/anbuzin/anyspan/blob/main/examples/09_temporal_workflow.py).
+
+```python
+anyspan.push_all(sink.finished_spans)
+```
+
+## Open a span that outlives a block
+
+Each span that starts must also end, in the same process. A span that starts and never ends is never reported as finished, and the adapters keep what they hold for it for the life of the process. See [Limits](./slow-adapters.mdx#limits). There are three ways to open a span. Use the first one that fits.
+
+### Use `with` for one block of code
+
+The span ends when the block ends, also when the block raises:
+
+```python
+with anyspan.span("retrieval") as span:
+    ...
+```
+
+### Use `ExitStack` when another function closes the span
+
+`contextlib.ExitStack` holds open spans and ends them in the right order, also when one of them raises. Use it when one method opens the span and another closes it, or when you do not know the number of spans in advance:
+
+```python
+import contextlib
+
+import anyspan
+
+
+class Session:
+    def open(self) -> None:
+        self._stack = contextlib.ExitStack()
+        self.span = self._stack.enter_context(anyspan.span("session"))
+
+    def close(self) -> None:
+        self._stack.close()
+
+
+sink = anyspan.DictSink()
+with anyspan.use_sink(sink):
+    session = Session()
+    session.open()
+    with anyspan.span("turn") as turn:
+        pass
+    session.close()
+
+print("parent:", turn.parent_id == session.span.id)
+print("ended:", [span.name for span in sink.finished_spans])
+```
+
+```text
+parent: True
+ended: ['turn', 'session']
+```
+
+Open and close the span in the same task. If other spans run beside the span and not inside it, pass `set_as_current=False`.
+
+### Use `create_span` with `try` and `finally`
+
+Use the manual calls when you must set fields before the span starts, or when you control each push. `try` and `finally` make sure that the span ends:
+
+```python
+import anyspan
+
+sink = anyspan.DictSink()
+with anyspan.use_sink(sink):
+    span = anyspan.create_span("turn")
+    span.trace_attrs["request_id"] = "req_1"
+    span.stamp_start().push()
+    error = None
+    try:
+        with anyspan.use_span(span), anyspan.span("step"):
+            raise ValueError("no answer")
+    except ValueError as exc:
+        error = exc
+    finally:
+        span.stamp_end(error=error).push()
+
+turn = sink.finished_spans[-1]
+print(turn.name, turn.error)
+```
+
+```text
+turn type='ValueError' message='no answer'
+```
+
+In your code, catch `BaseException`, keep the exception for `stamp_end`, and raise it again.
+
+### A span that ends in another process
+
+Do not push the start of such a span. Carry the span as data, and push it one time, complete, in the process where it ends. [`examples/10_queue_trace_handoff.py`](https://github.com/anbuzin/anyspan/blob/main/examples/10_queue_trace_handoff.py) sends a span to another process and continues its trace there.
+
+## Threads do not get the sink or the current span
+
+The current span and the sink are context variables. `ThreadPoolExecutor.submit` does not copy the context into the pool thread. In the pool thread, the span has no parent. If you routed a sink but registered no adapter, recording is off in that thread. `asyncio.to_thread` copies the context, so these problems do not apply to it. A new asyncio or Trio task also copies the context.
+
+To keep the context, run the work in a copy of the context. Make a new copy for each task, because one context cannot run in two threads at the same time:
+
+```python
+import contextvars
+from concurrent.futures import ThreadPoolExecutor
+
+import anyspan
+
+
+def work() -> anyspan.Span:
+    with anyspan.span("work") as span:
+        pass
+    return span
+
+
+sink = anyspan.DictSink()
+with anyspan.use_sink(sink), anyspan.span("batch") as batch:
+    with ThreadPoolExecutor() as pool:
+        lost = pool.submit(work).result()
+        context = contextvars.copy_context()
+        kept = pool.submit(context.run, work).result()
+
+print("submit:", repr(lost.id))
+print("copy_context:", kept.parent_id == batch.id)
+print("in the sink:", [span.name for span in sink.finished_spans])
+```
+
+```text
+submit: ''
+copy_context: True
+in the sink: ['work', 'batch']
+```
+
+Another way is to pass the parent and route a sink in each thread. [`examples/11_blocking_thread_pool.py`](https://github.com/anbuzin/anyspan/blob/main/examples/11_blocking_thread_pool.py) shows that way.

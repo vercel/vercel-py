@@ -1,0 +1,147 @@
+---
+title: "Write an adapter"
+description: "Send spans to your backend with a class or generator adapter."
+---
+
+An adapter sends spans to your backend. Write it as a class with three callbacks, or as a generator with the `adapter` decorator, then pass it to `register`. anyspan calls an adapter in the code that pushes the span, so its callbacks must be quick.
+
+## Write a class with three callbacks
+
+Give the class `on_span_start`, `on_span_event`, and `on_span_end`. Write each callback with `def`. `register` raises `TypeError` for an `async def` callback. A callback gets the span itself: read it, do not change it, and copy it if you keep it.
+
+This adapter writes each finished span as one line of JSON to `spans.jsonl`:
+
+```python
+import json
+
+import anyspan
+
+
+class JsonLinesAdapter:
+    def __init__(self, path: str) -> None:
+        self.path = path
+
+    def on_span_start(self, span: anyspan.Span) -> None:
+        pass
+
+    def on_span_event(
+        self, span: anyspan.Span, event: anyspan.SpanEvent
+    ) -> None:
+        pass
+
+    def on_span_end(self, span: anyspan.Span) -> None:
+        record = span.model_dump(mode="json")
+        with open(self.path, "a") as file:
+            file.write(json.dumps(record) + "\n")
+
+
+adapter = anyspan.threaded(JsonLinesAdapter("spans.jsonl"))
+anyspan.register(adapter)
+with anyspan.span("invoice") as span:
+    span.set_attrs(invoice_id="inv_123")
+adapter.flush()
+with open("spans.jsonl") as file:
+    print(json.loads(file.readline())["data"])
+```
+
+```text
+{'kind': 'custom', 'attrs': {'invoice_id': 'inv_123'}}
+```
+
+The callback writes a file, which blocks. `anyspan.threaded` moves the adapter to a thread of its own, so the write does not stop the code that opens the span, and it does not stop an event loop. `adapter.flush()` waits for the write before the script reads the file. See [Async code and slow adapters](slow-adapters.mdx).
+
+A callback that only keeps the span in memory needs no wrapper. Several threads can push spans at the same time, so the callbacks of an adapter without a wrapper can run at the same time.
+
+## Write a generator adapter
+
+A generator adapter keeps the state of one span in local variables. This form fits a vendor SDK that opens its own span with `with`. The code before the loop runs at span start. Each event resumes the `yield` with a `SpanEvent`. At span end, the `yield` returns `None`, and the code after the loop runs:
+
+```python
+import anyspan
+
+
+@anyspan.adapter
+def printer(span: anyspan.Span):
+    if span.name.startswith("internal"):
+        return  # skip this span
+    print("start", span.name)
+    while (event := (yield)) is not None:
+        print("event", event.name, event.attrs)
+    print("end", span.name, "error:", span.error)
+
+
+anyspan.register(printer)
+with anyspan.span("internal cache"):
+    pass
+try:
+    with anyspan.span("charge") as span:
+        span.add_event("card_checked", ok=True)
+        span.push()
+        raise ValueError("card declined")
+except ValueError:
+    pass
+```
+
+```text
+start charge
+event card_checked {'ok': True}
+end charge error: type='ValueError' message='card declined'
+```
+
+- To skip a span, return before the first `yield`.
+- Loop until the `yield` returns `None`. A single bare `yield` runs your end code at the first event.
+- A failed span ends the loop like any other span. Read `span.error` after the loop.
+
+To keep settings such as an API key, put `@anyspan.adapter` on a class whose `__call__` is the generator. Then register an instance. [`examples/04_braintrust_adapter.py`](https://github.com/anbuzin/anyspan/blob/main/examples/04_braintrust_adapter.py) wraps the spans of a vendor SDK.
+
+## Know when each callback runs
+
+A finished span that you push again is delivered again. If your backend must not get duplicates, remove them by `span.id`. For when each callback runs, see [`AdapterProtocol`](./reference.mdx#adapterprotocol).
+
+## Failures do not stop your code
+
+If a callback raises, anyspan logs the exception with `logging` and continues. The other adapters still get the span, and your code does not see the error. The logger is `anyspan`. [`examples/05_class_adapter_jsonl.py`](https://github.com/anbuzin/anyspan/blob/main/examples/05_class_adapter_jsonl.py) registers a failing adapter next to a working one.
+
+## Get trace attributes at span start
+
+`trace_attrs` that you set inside the `span` block are not there at `on_span_start`. The adapter sees them at `on_span_end`, and child spans copy them. If your backend needs them at start, open the root span by hand with `create_span`:
+
+```python
+import anyspan
+
+
+class StartPrinter:
+    def on_span_start(self, span: anyspan.Span) -> None:
+        print("start", span.name, span.trace_attrs)
+
+    def on_span_event(
+        self, span: anyspan.Span, event: anyspan.SpanEvent
+    ) -> None:
+        pass
+
+    def on_span_end(self, span: anyspan.Span) -> None:
+        pass
+
+
+anyspan.register(StartPrinter())
+
+with anyspan.span("late") as span:
+    span.trace_attrs["request_id"] = "req_1"
+
+root = anyspan.create_span("request")
+root.trace_attrs["request_id"] = "req_2"
+root.stamp_start().push()
+try:
+    with anyspan.use_span(root), anyspan.span("child"):
+        pass
+finally:
+    root.stamp_end().push()
+```
+
+```text
+start late {}
+start request {'request_id': 'req_2'}
+start child {'request_id': 'req_2'}
+```
+
+To record a failure on the root span, pass the exception: `root.stamp_end(error=exc)`.
