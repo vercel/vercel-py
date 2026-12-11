@@ -5,9 +5,7 @@ from contextlib import aclosing, asynccontextmanager
 from datetime import timedelta
 from typing import TYPE_CHECKING, Literal, cast
 
-from vercel._internal.core.byte_stream import (
-    StagingFileRuntime,
-)
+from vercel._internal.core.byte_stream import AsyncByteStreamRuntime, SyncByteStreamRuntime
 from vercel._internal.core.http import StreamingResponse
 from vercel._internal.core.region import ResolvedRegion
 from vercel.drives import DriveCredentials
@@ -255,7 +253,7 @@ class SandboxService:
         options: SandboxServiceOptions,
         ensure_open: Callable[[], None],
         sleep: AsyncSleep,
-        staging_file_runtime: StagingFileRuntime,
+        byte_stream_runtime: AsyncByteStreamRuntime | SyncByteStreamRuntime,
         drive_service: DriveService,
     ) -> None:
         self._api_client = api_client
@@ -263,7 +261,7 @@ class SandboxService:
         self._options = options
         self._ensure_open = ensure_open
         self._sleep = sleep
-        self._staging_file_runtime = staging_file_runtime
+        self._byte_stream_runtime = byte_stream_runtime
 
     @property
     def api_client(self) -> SandboxApiClient:
@@ -279,8 +277,8 @@ class SandboxService:
         return self._options
 
     @property
-    def staging_file_runtime(self) -> StagingFileRuntime:
-        return self._staging_file_runtime
+    def byte_stream_runtime(self) -> AsyncByteStreamRuntime | SyncByteStreamRuntime:
+        return self._byte_stream_runtime
 
     async def _wait_for_ready_sandbox(
         self, sandbox: SandboxState, *, project_id: str | None = None
@@ -1352,7 +1350,7 @@ def get_sandbox_service(session: "SdkSession") -> SandboxService:
             options=options,
             ensure_open=session.check_open,
             sleep=session.sleep,
-            staging_file_runtime=session.get_staging_file_runtime(),
+            byte_stream_runtime=session.get_staging_file_runtime(),
             drive_service=_sandbox_drive_service(session, options),
         )
 
@@ -1383,7 +1381,7 @@ def get_sync_sandbox_service(session: "SyncSdkSession") -> SandboxService:
             options=options,
             ensure_open=session.check_open,
             sleep=session.sleep,
-            staging_file_runtime=session.get_staging_file_runtime(),
+            byte_stream_runtime=session.get_staging_file_runtime(),
             drive_service=_sandbox_drive_service(session, options),
         )
 

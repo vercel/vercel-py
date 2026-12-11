@@ -57,6 +57,15 @@ def test_sync_runtime_reader_operations_never_suspend() -> None:
     iter_coroutine(operation())
 
 
+def test_sync_runtime_reader_borrows_source() -> None:
+    source = io.BytesIO(b"borrowed")
+    reader = SyncByteStreamRuntime().reader(source)
+    assert iter_coroutine(reader.read()) == b"borrowed"
+    assert iter_coroutine(reader.read()) == b""
+    assert not source.closed
+    source.close()
+
+
 def test_sync_runtime_rejects_async_reader() -> None:
     with pytest.raises(TypeError, match="does not support async readers"):
         SyncByteStreamRuntime().reader(_AsyncReader(b"async"))  # type: ignore[arg-type]
@@ -69,6 +78,26 @@ async def test_async_runtime_reader_operations() -> None:
     async_source = runtime.reader(_AsyncReader(b"async"))
     assert await async_source.read(2) == b"as"
     assert await async_source.read() == b"ync"
+
+
+@pytest.mark.anyio
+async def test_async_runtime_reader_borrows_source() -> None:
+    class Source:
+        def __init__(self) -> None:
+            self.file = io.BytesIO(b"borrowed")
+
+        async def read(self, size: int = -1) -> bytes:
+            return self.file.read(size)
+
+        async def aclose(self) -> None:
+            self.file.close()
+
+    source = Source()
+    reader = AsyncByteStreamRuntime().reader(source)
+    assert await reader.read() == b"borrowed"
+    assert await reader.read() == b""
+    assert not source.file.closed
+    await source.aclose()
 
 
 class _LoggedSyncReader(_SyncReader):

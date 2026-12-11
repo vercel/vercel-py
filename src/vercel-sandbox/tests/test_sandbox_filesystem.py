@@ -1,3 +1,4 @@
+import base64
 import io
 import json
 import tarfile
@@ -5,6 +6,7 @@ from collections.abc import AsyncIterator, Iterator
 from pathlib import PurePosixPath
 from typing import Any, cast
 
+import anyio
 import httpx2 as httpx
 import pytest
 from hypothesis import HealthCheck, given, settings, strategies as st
@@ -1265,6 +1267,165 @@ class _TrackedSyncStream(httpx.SyncByteStream):
 
     def close(self) -> None:
         self.close_called = True
+
+
+@respx.mock
+async def test_async_binary_reader_mixed_operations_and_lifecycle(mock_env_clear: None) -> None:
+    respx.post("https://sandbox.test/v3/sandboxes").mock(
+        return_value=httpx.Response(200, json=_sandbox_response())
+    )
+    complete = _TrackedAsyncStream([b"ab", b"c\nx", b"yz\n", b"tail"])
+    early = _TrackedAsyncStream([b"first", b"unread"])
+    respx.post("https://sandbox.test/v2/sandboxes/sessions/sbx_1/fs/read").mock(
+        side_effect=[httpx.Response(200, stream=complete), httpx.Response(200, stream=early)]
+    )
+
+    async with session(service_options=_session_options()):
+        box = await sandbox.create_sandbox(name="preview")
+        reader = box.fs.open("data.bin", "rb")
+        async with reader:
+            assert await reader.read(2) == b"ab"
+            with pytest.raises((TypeError, BufferError)):
+                await reader.readinto(memoryview(bytearray(8))[::2])
+            assert await reader.readline(2) == b"c\n"
+            target = bytearray(2)
+            assert await reader.readinto(target) == 2
+            assert target == b"xy"
+            assert await reader.readline(1) == b"z"
+            assert await reader.readline() == b"\n"
+            assert await reader.read(20) == b"tail"
+            assert complete.aclose_called
+            assert not reader.closed
+            assert await reader.read() == b""
+            assert await reader.readline() == b""
+            assert await reader.readinto(bytearray(1)) == 0
+        assert reader.closed
+        with pytest.raises(ValueError):
+            await reader.read()
+
+        async with box.fs.open("data.bin", "rb") as reader:
+            assert await reader.read(1) == b"f"
+            assert not early.aclose_called
+            await reader.aclose()
+            assert early.aclose_called
+            assert reader.closed
+            with pytest.raises(ValueError):
+                await reader.read()
+
+
+@respx.mock
+def test_sync_binary_reader_mixed_operations_and_lifecycle(mock_env_clear: None) -> None:
+    respx.post("https://sandbox.test/v3/sandboxes").mock(
+        return_value=httpx.Response(200, json=_sandbox_response())
+    )
+    complete = _TrackedSyncStream([b"ab", b"c\nx", b"yz\n", b"tail"])
+    early = _TrackedSyncStream([b"first", b"unread"])
+    respx.post("https://sandbox.test/v2/sandboxes/sessions/sbx_1/fs/read").mock(
+        side_effect=[httpx.Response(200, stream=complete), httpx.Response(200, stream=early)]
+    )
+
+    with session(service_options=_session_options()):
+        box = sandbox_sync.create_sandbox(name="preview")
+        reader = box.fs.open("data.bin", "rb")
+        with reader:
+            assert reader.read(2) == b"ab"
+            with pytest.raises((TypeError, BufferError)):
+                reader.readinto(memoryview(bytearray(8))[::2])
+            assert reader.readline(2) == b"c\n"
+            target = bytearray(2)
+            assert reader.readinto(target) == 2
+            assert target == b"xy"
+            assert reader.readline(1) == b"z"
+            assert reader.readline() == b"\n"
+            assert reader.read(20) == b"tail"
+            assert complete.close_called
+            assert not reader.closed
+            assert reader.read() == b""
+            assert reader.readline() == b""
+            assert reader.readinto(bytearray(1)) == 0
+        assert reader.closed
+        with pytest.raises(ValueError):
+            reader.read()
+
+        with box.fs.open("data.bin", "rb") as reader:
+            assert reader.read(1) == b"f"
+            assert not early.close_called
+            reader.close()
+            assert early.close_called
+            assert reader.closed
+            with pytest.raises(ValueError):
+                reader.read()
+
+
+@pytest.mark.parametrize("sync", [False, True], ids=["async", "sync"])
+@respx.mock
+def test_user_binary_reader_uses_user_scoped_stream(mock_env_clear: None, sync: bool) -> None:
+    payload = b"\x00\xffone\nrest"
+    encoded = base64.b64encode(payload).decode()
+    respx.post("https://sandbox.test/v3/sandboxes").mock(
+        return_value=httpx.Response(200, json=_sandbox_response())
+    )
+    commands: list[dict[str, Any]] = []
+
+    def command(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        commands.append(body)
+        if body["command"] == "getent":
+            state = _command_response("lookup")["command"]
+            assert isinstance(state, dict)
+            return command_stream_response(
+                {"command": state},
+                {"stream": "stdout", "data": "alice:x:1001:1002::/home/alice:/bin/bash\n"},
+                {"command": {**state, "exitCode": 0}},
+            )
+        return httpx.Response(200, json=_command_response("read"))
+
+    respx.post("https://sandbox.test/v2/sandboxes/sessions/sbx_1/cmd").mock(side_effect=command)
+    respx.get("https://sandbox.test/v2/sandboxes/sessions/sbx_1/cmd/read").mock(
+        return_value=httpx.Response(200, json=_command_response("read", exit_code=0))
+    )
+    respx.get("https://sandbox.test/v2/sandboxes/sessions/sbx_1/cmd/read/logs").mock(
+        return_value=command_stream_response(
+            {"stream": "stdout", "data": encoded[:3]},
+            {"stream": "stdout", "data": encoded[3:9]},
+            {"stream": "stdout", "data": encoded[9:]},
+        )
+    )
+    direct = respx.post("https://sandbox.test/v2/sandboxes/sessions/sbx_1/fs/read").mock(
+        return_value=httpx.Response(500)
+    )
+
+    if sync:
+        with session(service_options=_session_options(sync=True)):
+            box = sandbox_sync.create_sandbox(name="preview")
+            with box.as_user("alice").fs.open("data.bin", "rb") as reader:
+                assert reader.read(2) == payload[:2]
+                assert reader.readline() == payload[2:6]
+                target = bytearray(4)
+                assert reader.readinto(target) == 4
+                assert target == payload[6:]
+                assert reader.read() == b""
+    else:
+
+        async def read_async() -> None:
+            async with session(service_options=_session_options(sync=False)):
+                box = await sandbox.create_sandbox(name="preview")
+                async with box.as_user("alice").fs.open("data.bin", "rb") as reader:
+                    assert await reader.read(2) == payload[:2]
+                    assert await reader.readline() == payload[2:6]
+                    target = bytearray(4)
+                    assert await reader.readinto(target) == 4
+                    assert target == payload[6:]
+                    assert await reader.read() == b""
+
+        anyio.run(read_async)
+
+    assert not direct.called
+    assert len(commands) == 2
+    assert commands[1]["command"] == "/usr/bin/setpriv"
+    assert "alice" in commands[1]["args"]
+    assert "base64" in commands[1]["args"]
+    assert "./data.bin" in commands[1]["args"]
 
 
 @given(

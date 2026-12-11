@@ -556,7 +556,6 @@ class SyncSandboxFilesystem:
         normalized_cwd = None if cwd is None else _coerce_remote_path(cwd)
         binding = FilesystemHandleBinding(
             service=self._service,
-            runtime=self._service.staging_file_runtime,
             execution=self._execution,
             write_files_cwd=self._write_files_cwd,
             path=path,
