@@ -90,12 +90,6 @@ The service delivers `sandbox.session.started`, `stopped`, and `expiring` team w
 
 Creation, forking, get-or-create, and updates accept `expiry_notification_lead_time` as seconds or a duration, sent in milliseconds as `expiryNotificationLeadTime`, and [[src/vercel-sandbox/vercel/sandbox/_internal/runtime_common.py#SandboxHandleBase#expiry_notification_lead_time]] reads it back. The service owns the allowed range and default. [[src/vercel-sandbox/vercel/sandbox/_internal/runtime_common.py#RuntimeSessionHandleBase#stop_reason]] reports why a session stopped as a [[src/vercel-sandbox/vercel/sandbox/_internal/models.py#SessionStopReason]]. It is an open enum: `_missing_` turns a reason the service adds later into a pseudo-member with that value instead of failing. [[src/vercel-sandbox/tests/test_sandbox_public_flow.py#test_expiry_notification_lead_time_is_sent_and_read_back|Public API tests]] cover the request encoding and readback.
 
-### Process preservation
-
-Sandboxes can opt into preserving running processes across stops through `persistent="processes"` and read back the stored mode and per-session restore outcome.
-
-Creation, forking, get-or-create, and updates accept [[src/vercel-sandbox/vercel/sandbox/_internal/models.py#SandboxPersistence]] (`bool | Literal["processes"]`) on `persistent`, validated by Pydantic on request and deferred-operation models. Passing explicit `True` or `False` on `update()` or `fork_sandbox()` disables process preservation instead of keeping or inheriting it. [[src/vercel-sandbox/vercel/sandbox/_internal/runtime_common.py#SandboxHandleBase#processes]] exposes the sandbox's [[src/vercel-sandbox/vercel/sandbox/_internal/models.py#SandboxProcesses]] setting (`"preserve"` or `"stop"`, or `None`), and [[src/vercel-sandbox/vercel/sandbox/_internal/runtime_common.py#RuntimeSessionHandleBase#processes_restored]] reports whether a session restored preserved processes. [[src/vercel-sandbox/tests/test_sandbox_public_flow.py#test_process_preservation_is_sent_and_read_back|Public API tests]] and [[src/vercel-sandbox/tests/test_sandbox_api_client.py#test_process_preservation_requests_and_response_fields|API client tests]] cover request serialization, state readback, and validation.
-
 ## Managed credentials
 
 Sandbox creation can opt into Vercel-managed npm credentials without exposing tokens inside the sandbox.
