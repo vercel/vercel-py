@@ -44,8 +44,6 @@ NO_PRIVATE_PARAMETERS: Final[PrivateSandboxParameters] = MappingProxyType({})
 DurationInput: TypeAlias = int | float | timedelta | None
 FailoverRegionsInput: TypeAlias = Iterable[str] | None
 RemotePath: TypeAlias = str | PurePosixPath
-SandboxPersistence: TypeAlias = bool | Literal["processes"]
-SandboxProcesses: TypeAlias = Literal["preserve", "stop"]
 _MIN_SNAPSHOT_EXPIRATION = timedelta(days=1)
 _MAX_SNAPSHOT_EXPIRATION = timedelta(days=365 * 10)
 _ZERO_DELTA = timedelta(0)
