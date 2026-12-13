@@ -512,8 +512,8 @@ or process lookup/listing methods are exposed by user handles. Group management
 is not included. Custom images need Bash with coprocess support, getent,
 useradd, setpriv with `--pdeathsig` support (util-linux), GNU find, and coreutils
 (including env's `--default-signal`), with setpriv, env, and sleep available
-under `/usr/bin`. User file reads use base64 command output to preserve binary
-contents; uploads stream through the native file endpoint. Command time limits
+under `/usr/bin`. User file reads stream binary command output from `cat`;
+uploads stream through the native file endpoint. Command time limits
 and `KILL` clean up the command's process group inside the selected account so
 child processes release their output streams promptly. Catchable signals such
 as `INT`, `TERM`, and `USR1` allow command handlers to finish and report their
