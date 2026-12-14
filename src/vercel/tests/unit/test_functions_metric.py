@@ -91,6 +91,10 @@ def test_metric_never_raises_on_broken_runtime_import(
         del name
         raise ModuleNotFoundError("broken dep", name="missing_dep")
 
-    monkeypatch.setattr("vercel.functions.metric.import_module", raise_import_error)
+    monkeypatch.setattr(
+        sys.modules["vercel.functions.metric"],
+        "import_module",
+        raise_import_error,
+    )
 
     metric("tinybird.query_ms", 100)
