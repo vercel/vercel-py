@@ -1,0 +1,45 @@
+name: Temporary Windows Celery import probe
+
+on:
+  push:
+    branches: [fix/ci-test-stability]
+
+permissions: {}
+
+jobs:
+  probe:
+    name: Windows Python 3.12, runner ${{ matrix.replica }}
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        replica: [1, 2, 3, 4]
+    defaults:
+      run:
+        shell: bash
+    env:
+      UV_NO_SYNC: '1'
+      ANYIO_VERSION: lowest
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+        with:
+          version: '0.13.5'
+          enable-cache: false
+
+      - name: Match the CI Python and AnyIO boundary
+        run: |
+          uv sync --all-packages --locked --python 3.12
+          requirement=$(uv run --no-sync python scripts/anyio_version.py "$ANYIO_VERSION")
+          uv pip install "$requirement"
+
+      - name: Compare fresh imports and worker collection
+        env:
+          REPLICA: ${{ matrix.replica }}
+        run: uv run --no-sync python -u .github/scripts/celery_import_probe.py
