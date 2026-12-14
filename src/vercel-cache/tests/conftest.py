@@ -16,6 +16,7 @@ def mock_env_clear(monkeypatch: pytest.MonkeyPatch) -> Generator[None, None, Non
         "BLOB_READ_WRITE_TOKEN",
         "BLOB_STORE_ID",
         "VERCEL_OIDC_TOKEN",
+        "VERCEL_OIDC_TOKEN_FILE",
         "VERCEL_OIDC_TOKEN_HEADER",
         "VERCEL_CACHE_API_TOKEN",
         "VERCEL_CACHE_API_URL",

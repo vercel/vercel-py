@@ -31,12 +31,14 @@ class BuildCache(Cache):
         headers: Mapping[str, str],
         on_error: Callable[[Exception], None] | None = None,
         strict: bool = False,
+        auth: httpx.Auth | None = None,
     ) -> None:
         self._endpoint = endpoint.rstrip("/") + "/"
         self._headers = dict(headers)
         self._on_error = on_error
         self._strict = strict
-        self._client = httpx.Client(timeout=httpx.Timeout(30.0))
+        # `auth` authenticates every request, where `headers` hold no credential.
+        self._client = httpx.Client(timeout=httpx.Timeout(30.0), auth=auth)
 
     def get(self, key: str):
         try:
@@ -163,13 +165,18 @@ class AsyncBuildCache(AsyncCache):
         endpoint: str,
         headers: Mapping[str, str],
         on_error: Callable[[Exception], None] | None = None,
+        auth: httpx.Auth | None = None,
     ) -> None:
         self._endpoint = endpoint.rstrip("/") + "/"
         self._headers = dict(headers)
         self._on_error = on_error
+        # `auth` authenticates every request, where `headers` hold no credential.
+        self._auth = auth
 
     def _client(self) -> httpx.AsyncClient:
-        return httpx.AsyncClient(timeout=httpx.Timeout(DEFAULT_TIMEOUT), limits=ASYNC_CLIENT_LIMITS)
+        return httpx.AsyncClient(
+            timeout=httpx.Timeout(DEFAULT_TIMEOUT), limits=ASYNC_CLIENT_LIMITS, auth=self._auth
+        )
 
     async def get(self, key: str):
         try:

@@ -8,6 +8,7 @@ from .cache_in_memory import AsyncInMemoryCache, InMemoryCache
 from .context import get_context
 from .types import AsyncCache, Cache
 from .utils import create_key_transformer
+from .workload_identity import WorkloadAuth, has_workload_token
 
 _in_memory_cache_instance: InMemoryCache | None = None
 _async_in_memory_cache_instance: AsyncInMemoryCache | None = None
@@ -16,6 +17,10 @@ _async_build_cache_instance: AsyncBuildCache | None = None
 _cached_cache_instance: Cache | None = None
 _cached_async_cache_instance: AsyncCache | None = None
 _warned_cache_unavailable = False
+# Authenticates the build cache clients as the workload, where the environment
+# configures no request headers. Every client shares it, so that one exchanged
+# token serves them all.
+_workload_auth = WorkloadAuth()
 
 
 class RuntimeCache(Cache):
@@ -153,6 +158,11 @@ def _get_cache_implementation(
         )
 
     if not endpoint or not headers:
+        # Configured headers say how requests are authenticated, even when they
+        # hold no credential. Without them, the clients authenticate as the
+        # workload, which takes a Vercel OIDC token.
+        if endpoint and has_workload_token():
+            return _build_cache(endpoint, {}, auth=_workload_auth, sync=sync, strict=strict)
         cached = _cached_cache_instance if sync else _cached_async_cache_instance
         if cached is not None:
             return cached
@@ -185,6 +195,7 @@ def _build_cache(
     endpoint: str,
     headers: Mapping[str, str],
     *,
+    auth: WorkloadAuth | None = None,
     sync: bool,
     strict: bool,
 ) -> Cache | AsyncCache:
@@ -197,11 +208,12 @@ def _build_cache(
                 endpoint=endpoint,
                 headers=headers,
                 on_error=lambda e: print(e),
+                auth=auth,
             )
         if not strict:
             remember_cache(_build_cache_instance, sync=True)
             return _build_cache_instance
-        cache = BuildCache(endpoint=endpoint, headers=headers, strict=True)
+        cache = BuildCache(endpoint=endpoint, headers=headers, strict=True, auth=auth)
         remember_cache(cache, sync=True)
         return cache
     else:
@@ -210,6 +222,7 @@ def _build_cache(
                 endpoint=endpoint,
                 headers=headers,
                 on_error=lambda e: print(e),
+                auth=auth,
             )
         remember_cache(_async_build_cache_instance, sync=False)
         return _async_build_cache_instance
