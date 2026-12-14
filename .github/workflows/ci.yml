@@ -18,12 +18,12 @@ jobs:
       contents: read
     steps:
       - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Install uv
-        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: '0.13.5'
           enable-cache: false
@@ -45,24 +45,19 @@ jobs:
       contents: read
     steps:
       - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      # Validates links, source-symbol references, and section structure in
-      # lat.md/. Lat has not tagged a release of this action yet, so it is
-      # pinned to a commit and the checker version is pinned explicitly.
       - name: Check knowledge graph
-        uses: vercel-labs/lat.md@1525a41cd6b51e9aa0ddddd6d849b1ba57e54d97 # main
+        uses: vercel-labs/lat.md@af04d0afaf6c5573df460044ce12eb8936c0b2af # v0.13.14
         with:
-          version: '0.1.1'
+          version: '0.13.14'
 
   test:
-    name: Test (${{ matrix.os.name }}, py${{ matrix.python-version }}, anyio ${{ matrix.anyio }})
+    name: Test (${{ matrix.os.name }})
     runs-on: ${{ matrix.os.runner }}
-    # A healthy run finishes in under 7 minutes on every OS. Without a cap, a
-    # single hung test holds its matrix slot until GitHub's 6-hour default.
-    timeout-minutes: 20
+    timeout-minutes: 100
     environment:
       name: ci
       deployment: false
@@ -87,8 +82,6 @@ jobs:
             runner: windows-latest
             redis-image: ""
             redis-url: ""
-        python-version: ["3.11", "3.12", "3.13", "3.14", "3.15"]
-        anyio: [lowest, latest]
     services:
       # The vercel-apscheduler driver tests exercise their Lua scripts against
       # a real Redis on Linux; without this service they skip silently.
@@ -97,9 +90,6 @@ jobs:
         ports:
           - 6379:6379
     env:
-      # Keep nested task runners from restoring the locked AnyIO version.
-      UV_NO_SYNC: "1"
-      ANYIO_VERSION: ${{ matrix.anyio }}
       APSCHEDULER_TEST_REDIS_URL: ${{ matrix.os.redis-url }}
       BLOB_READ_WRITE_TOKEN: ${{ secrets.BLOB_READ_WRITE_TOKEN }}
       VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
@@ -107,12 +97,12 @@ jobs:
       VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
     steps:
       - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Install uv
-        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: '0.13.5'
           enable-cache: false
@@ -120,7 +110,7 @@ jobs:
       # The devalue interop tests run the real JS package against the Python
       # port. They skip when node is absent locally, but are mandatory here.
       - name: Install Node
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
 
@@ -153,16 +143,8 @@ jobs:
           npm install workflow@5.5.0 --no-save --no-audit --no-fund
           --ignore-scripts --prefix "$RUNNER_TEMP/workflow-cli"
 
-      - name: Sync dependencies
-        run: uv sync --all-packages --locked --python ${{ matrix.python-version }}
-
-      - name: Select AnyIO boundary
-        run: |
-          requirement=$(uv run --no-sync python scripts/anyio_version.py "$ANYIO_VERSION")
-          uv pip install "$requirement"
-
-      - name: Test
-        run: uv run poe test
+      - name: Test Python and dependency bounds
+        run: bash .github/scripts/test_matrix.sh test
         env:
           VERCEL_DEVALUE_JS: ${{ runner.temp }}/devalue
           VERCEL_WORKFLOW_CLI: ${{ runner.temp }}/workflow-cli/node_modules/workflow
@@ -170,30 +152,20 @@ jobs:
           # diagnose hangs before the job timeout. ggt ignores this variable.
           PYTEST_ADDOPTS: -o faulthandler_timeout=120
 
-      - name: Test examples
-        if: matrix.python-version == '3.12'
-        run: uv run poe test-examples
-
   build:
-    name: Build packages (anyio ${{ matrix.anyio }})
-    strategy:
-      fail-fast: false
-      matrix:
-        anyio: [lowest, latest]
-    env:
-      ANYIO_VERSION: ${{ matrix.anyio }}
+    name: Build packages
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
     steps:
       - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Install uv
-        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: '0.13.5'
           enable-cache: false
@@ -204,13 +176,8 @@ jobs:
       - name: Build package
         run: uv run poe dist
 
-      - name: Test bundled packages with shared AnyIO
-        run: |
-          VERCEL_TEST_ANYIO=$(uv run --no-sync python scripts/anyio_version.py "$ANYIO_VERSION")
-          export VERCEL_TEST_ANYIO
-          for package in vercel-internal-core vercel-queue vercel-sandbox; do
-            uv run python scripts/bundle_release.py test-wheel --package "$package" --dist-dir dist
-          done
+      - name: Test bundled packages at both dependency bounds
+        run: bash .github/scripts/test_matrix.sh wheels
 
   release-dry-run:
     name: Release publish dry run
@@ -223,12 +190,12 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
 
-      - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: '0.13.5'
           enable-cache: false

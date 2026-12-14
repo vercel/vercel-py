@@ -18,11 +18,15 @@ Repo-managed hooks run the same checks against exactly what is being committed o
 
 `uv run poe setup` installs hooks from `scripts/githooks/`. Pre-commit runs against a snapshot of the staged index and pre-push against the pushed commit tree, selected with `WORKSPACE_POE_GIT_SCOPE`. CI uses the pull request's base commit and remains authoritative.
 
-### AnyIO compatibility matrix
+### Dependency compatibility matrix
 
-CI tests Python 3.11 through 3.15 against the lowest and latest AnyIO versions allowed by the queue SDK's declared dependency range and the workspace's uv configuration.
+[[.github/workflows/ci.yml]] allocates one test runner per OS. [[.github/scripts/test_matrix.sh]] runs Python 3.11 through 3.15 at both dependency bounds, including examples on 3.12, and reports failures after all combinations run.
 
-[[scripts/anyio_version.py#resolve_boundary]] runs `uv pip compile` from the repository root, preserving `exclude-newer`, package-specific exceptions, and index settings from [[pyproject.toml]]. Both the test matrix and bundled-wheel checks use this resolver. [[tests/unit/test_anyio_version.py#test_boundary_respects_project_config|Regression tests]] resolve against a local index with upload timestamps to cover recent releases, exceptions, range bounds, and unsatisfiable cutoffs independently of PyPI.
+[[scripts/dependency_versions.py#runtime_requirements]] reads installed workspace metadata, including extras and interpreter markers, omitting local peers. [[scripts/dependency_versions.py#workspace_requirements]] keeps development tools locked while allowing shared runtime requirements to vary.
+
+[[scripts/dependency_versions.py#resolve_boundary]] selects the lowest or latest jointly compatible direct dependencies with wheels for the current interpreter. Transitive dependencies use compatible recent releases. [[tests/unit/test_dependency_versions.py#test_boundary_respects_project_config|Local index tests]] verify uv's release cutoffs and exceptions. Bundled wheels use the same pins as constraints, without installing unrelated dependencies.
+
+Workflow SHA pins and transitive actions are recorded in [[.github/workflows/actions.lock]]. Regenerate with `gh actions-lock --no-narrow` to preserve inline SHAs for the offline security audit.
 
 ## Releases
 
