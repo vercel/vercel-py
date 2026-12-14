@@ -1,3 +1,4 @@
+from .exchange import exchange_vercel_oidc_token_async as exchange_vercel_oidc_token
 from .token import (
     fetch_vercel_oidc_token_async as fetch_vercel_oidc_token,
     get_vercel_oidc_token_async as get_vercel_oidc_token,
@@ -9,6 +10,7 @@ from .verify import (
 )
 
 __all__ = [
+    "exchange_vercel_oidc_token",
     "get_vercel_oidc_token",
     "refresh_token",
     "fetch_vercel_oidc_token",

@@ -27,6 +27,29 @@ VERCEL_OIDC_TOKEN=$(vc project token some-project) some-command
 
 Use `vercel.oidc.get_vercel_oidc_token()` for synchronous code.
 
+## Token Exchange
+
+The audience of the token, its `aud` claim, is `https://vercel.com/<team>`. When
+a service expects a different audience, exchange the token for one that has it:
+
+```python
+from vercel.oidc import exchange_vercel_oidc_token, get_vercel_oidc_token
+
+exchanged = exchange_vercel_oidc_token(
+    get_vercel_oidc_token(),
+    audience="https://api.example.com",
+)
+headers = {"Authorization": f"Bearer {exchanged.token}"}
+```
+
+The new token identifies the same workload. Its issuer is always
+`https://oidc.vercel.com/<team>`, even when the project uses the global issuer.
+
+`exchange_vercel_oidc_token()` sends a request to Vercel on every call. Keep the
+result and use it until `exchanged.expires_at`, then exchange the current token
+again. `vercel.oidc.aio.exchange_vercel_oidc_token()` is the async twin. Both are
+the Python counterpart of `exchangeVercelOidcToken` in `@vercel/oidc`.
+
 ## Verification
 
 Requires the `verify` extra, which adds `pyjwt[crypto]`:
