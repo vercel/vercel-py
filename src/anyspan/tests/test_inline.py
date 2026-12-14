@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import os
 import random
@@ -246,58 +245,22 @@ def test_callbacks_are_looked_up_at_each_push(
     assert seen == ["start", "event", "end"]
 
 
-def test_an_adapter_can_hand_spans_to_an_asyncio_worker_task() -> None:
-    # The pattern for a backend with an async client: the callbacks only
-    # queue, and a task of the event loop awaits the backend.
-    sent: list[tuple[str, str]] = []
+def test_inline_adapter_base_supplies_callbacks_that_do_nothing() -> None:
+    ended: list[str] = []
 
-    class AsyncBackend:
-        def __init__(self) -> None:
-            self._loop = asyncio.get_running_loop()
-            self._queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
-            self._worker = self._loop.create_task(self._send())
+    class OnlyEnds(anyspan.InlineAdapter):
+        def on_span_end(self, span: anyspan.Span, /) -> None:
+            ended.append(span.name)
 
-        def on_span_start(self, span: anyspan.Span) -> None:
-            pass
-
-        def on_span_event(self, span: anyspan.Span, event: Any) -> None:
-            pass
-
-        def on_span_end(self, span: anyspan.Span) -> None:
-            # Copy here, as data, and cross to the loop's thread safely:
-            # a span can end in any thread.
-            record = span.model_dump(mode="json")
-            self._loop.call_soon_threadsafe(self._queue.put_nowait, record)
-
-        async def _send(self) -> None:
-            while (record := await self._queue.get()) is not None:
-                await asyncio.sleep(0)  # the request to the backend
-                task = asyncio.current_task()
-                assert task is not None
-                sent.append((record["name"], task.get_name()))
-
-        async def aclose(self) -> None:
-            self._loop.call_soon_threadsafe(self._queue.put_nowait, None)
-            await self._worker
-
-    def blocking_work() -> None:
-        with anyspan.span("in a thread"):
-            pass
-
-    async def main() -> None:
-        backend = AsyncBackend()
-        backend._worker.set_name("worker")
-        anyspan.register(backend)
-        try:
-            with anyspan.span("on the loop"):
-                await asyncio.sleep(0)
-            await asyncio.to_thread(blocking_work)
-        finally:
-            anyspan.unregister(backend)
-            await backend.aclose()
-
-    asyncio.run(main())
-    assert sent == [("on the loop", "worker"), ("in a thread", "worker")]
+    adapter = OnlyEnds()
+    anyspan.register(adapter)
+    try:
+        with anyspan.span("work") as sp:
+            sp.add_event("tick")
+            # Called in this thread, before the block ends.
+        assert ended == ["work"]
+    finally:
+        anyspan.unregister(adapter)
 
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")

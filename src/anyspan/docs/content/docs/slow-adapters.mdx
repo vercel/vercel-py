@@ -3,7 +3,7 @@ title: "Async code and slow adapters"
 description: "Open spans with `with` in any code, and keep a slow backend out of it."
 ---
 
-anyspan has one API for blocking and async code. Open a span with `with`, also inside `async def`. Nothing in anyspan needs `await`. anyspan starts no thread and no task of its own. It calls your adapters in the code that pushes the span, so an adapter must be quick. This page shows how to send spans to a slow backend.
+anyspan has one API for blocking and async code. Open a span with `with`, also inside `async def`. Nothing in anyspan needs `await`. An adapter is one of three kinds. The kind says where anyspan calls it, so that a slow backend does not slow the code that opens spans.
 
 ## Use `with` in async code
 
@@ -43,19 +43,36 @@ weather  0.01s
 
 `async with anyspan.span(...)` raises `TypeError`. `register` raises `TypeError` for an adapter with `async def` callbacks.
 
-## Adapters run in your code
+## Choose the kind of adapter
 
-`span`, `Span.push`, and the exit of the `with` block call each registered adapter before they return, in the thread or on the event loop that runs them:
+Each kind is a base class. Subclass one and write the callbacks that you need. The others do nothing.
 
-- When the `with` block ends, the adapters have the finished span. You do not wait or flush.
+| Base class | Callbacks | anyspan calls them |
+|---|---|---|
+| `InlineAdapter` | `def`, quick | In the code that pushes the span, before the push returns |
+| `BlockingAdapter` | `def`, can block | In a thread that `register` starts for the adapter |
+| `NonBlockingAdapter` | `async def` | In a task of your event loop |
+
+Choose by what the callbacks do:
+
+- They keep the span in memory, or pass it to a library that sends it from a thread of its own: `InlineAdapter`. `OtelAdapter` with `BatchSpanProcessor` and `ConsoleAdapter` are of this kind.
+- They write a file, send a request, or call a blocking client: `BlockingAdapter`.
+- They await an async client: `NonBlockingAdapter`.
+
+An object with the three callbacks and no base class is called like an `InlineAdapter`.
+
+## `InlineAdapter`: called in your code
+
+`span`, `Span.push`, and the exit of the `with` block call the adapter before they return, in the thread or on the event loop that runs them:
+
+- When the `with` block ends, the adapter has the finished span. You do not wait or flush.
 - The adapter gets the span itself, not a copy. A push costs a few microseconds.
-- A callback that blocks stops your code for that time. On an event loop, it stops all tasks.
+- The callbacks run in the context of the code that opened the span. A tracing library that keeps its current span in that context works as it does without anyspan.
+- A callback that blocks stops your code for that time. On an event loop, it stops all tasks. For such a callback, use one of the other two kinds.
 
-An adapter that only keeps the span in memory, or passes it to a library that has its own thread, is quick enough. `OtelAdapter` with `BatchSpanProcessor` is such an adapter. An adapter that writes a file or sends a request in its callbacks is not. For that adapter, use one of the next two sections.
+## `BlockingAdapter`: called in a thread
 
-## Run a blocking adapter on a thread
-
-`anyspan.threaded(adapter)` wraps an adapter. The wrapper is quick: its callbacks copy the span and put it on a queue. One thread of the wrapper takes the queue in order and calls your adapter:
+`register` starts one thread for the adapter. Each callback of the adapter that anyspan itself calls only copies the span and puts it on a queue. The thread takes the queue in order and calls your callbacks:
 
 ```python
 import time
@@ -63,29 +80,20 @@ import time
 import anyspan
 
 
-class SlowBackend:
-    def on_span_start(self, span: anyspan.Span) -> None:
-        pass
-
-    def on_span_event(
-        self, span: anyspan.Span, event: anyspan.SpanEvent
-    ) -> None:
-        pass
-
+class SlowBackend(anyspan.BlockingAdapter):
     def on_span_end(self, span: anyspan.Span) -> None:
         time.sleep(0.2)  # a blocking request
         print("sent", span.name)
 
 
-backend = anyspan.threaded(SlowBackend())
-anyspan.register(backend)
+anyspan.register(SlowBackend())
 
 started = time.perf_counter()
 with anyspan.span("request"):
     pass
 print("span closed after", round(time.perf_counter() - started, 1), "s")
 
-backend.close()  # sends what is queued, then stops the thread
+anyspan.flush()  # waits for the thread
 ```
 
 ```text
@@ -93,15 +101,17 @@ span closed after 0.0 s
 sent request
 ```
 
-- Your adapter gets its callbacks in the same order, one at a time, from the thread of the wrapper.
-- Your adapter gets a copy of the span. The copy is the same object in each callback of one span.
-- `flush(timeout=None)` waits until your adapter has received all that is queued. `close(timeout=None)` does the same and stops the thread. Both return `False` if the time passes first.
-- At interpreter exit, each wrapper flushes for up to 10 seconds.
-- A generator adapter runs each span in a context of its own, copied from the parent span. A vendor SDK that keeps its current span in a context variable sees the right nesting.
+- Your callbacks run in the same order, one at a time, in the thread of the adapter.
+- Your callbacks get a copy of the span. The copy is the same object in each callback of one span.
+- `anyspan.flush()` waits until the adapter has received all that is queued. If the adapter has a `flush(timeout)` method, `anyspan.flush()` calls it after that.
+- After `unregister`, the thread sends what is queued and ends. At interpreter exit, each thread gets up to 10 seconds to send what is queued.
+- Each span runs in a context of its own, copied from the parent span. A vendor SDK that keeps its current span in a context variable sees the right nesting.
 
-## Hand spans to a worker task
+For an adapter that you cannot change, `anyspan.threaded(adapter)` does the same. Register the object that it returns. It has `flush()` and `close()`.
 
-For a backend with an async client, write an adapter whose callbacks only put the span on a queue. A task of your event loop takes the queue and awaits the client. A span can end in any thread, so cross to the loop with `call_soon_threadsafe`:
+## `NonBlockingAdapter`: called in a task
+
+Write the callbacks with `async def`. Enter the adapter with `async with` on the event loop that runs them, and register it. One task on that loop calls your callbacks:
 
 ```python
 import asyncio
@@ -109,41 +119,20 @@ import asyncio
 import anyspan
 
 
-class AsyncBackend:
-    def __init__(self) -> None:
-        self.loop = asyncio.get_running_loop()
-        self.queue: asyncio.Queue[dict | None] = asyncio.Queue()
-        self.worker = asyncio.create_task(self.send())
-
-    def on_span_start(self, span: anyspan.Span) -> None:
-        pass
-
-    def on_span_event(
-        self, span: anyspan.Span, event: anyspan.SpanEvent
-    ) -> None:
-        pass
-
-    def on_span_end(self, span: anyspan.Span) -> None:
-        record = span.model_dump(mode="json")  # a copy, as data
-        self.loop.call_soon_threadsafe(self.queue.put_nowait, record)
-
-    async def send(self) -> None:
-        while (record := await self.queue.get()) is not None:
-            await asyncio.sleep(0.1)  # an async request
-            print("sent", record["name"])
-
-    async def aclose(self) -> None:
-        self.loop.call_soon_threadsafe(self.queue.put_nowait, None)
-        await self.worker
+class AsyncBackend(anyspan.NonBlockingAdapter):
+    async def on_span_end(self, span: anyspan.Span) -> None:
+        await asyncio.sleep(0.1)  # an async request
+        print("sent", span.name)
 
 
 async def main() -> None:
-    backend = AsyncBackend()
-    anyspan.register(backend)
-    with anyspan.span("request"):
-        await asyncio.sleep(0)
-    print("span closed")
-    await backend.aclose()
+    async with AsyncBackend() as backend:
+        anyspan.register(backend)
+        with anyspan.span("request"):
+            await asyncio.sleep(0)
+        print("span closed")
+        anyspan.unregister(backend)
+    print("backend closed")
 
 
 asyncio.run(main())
@@ -152,13 +141,20 @@ asyncio.run(main())
 ```text
 span closed
 sent request
+backend closed
 ```
 
-Keep a copy of what you queue, as `model_dump` does here. The code that owns the span changes it after the callback returns. An `asyncio.Queue` has no size limit unless you give it one. [`examples/13_slow_backends.py`](https://github.com/anbuzin/anyspan/blob/main/examples/13_slow_backends.py) runs both kinds of adapter together.
+- Your callbacks run in the same order, one at a time, in one task, with copies of the spans.
+- A span can end in any thread. The adapter passes it to the loop.
+- The end of the `async with` block sends what is queued and ends the task. Put the block where your application starts and stops, for example in the lifespan of a web application.
+- A span that you push while the adapter is not entered waits on the queue.
+- The adapter works with asyncio and with Trio.
+
+[`examples/13_slow_backends.py`](https://github.com/anbuzin/anyspan/blob/main/examples/13_slow_backends.py) runs the three kinds of adapter together.
 
 ## Wait for an adapter with `flush`
 
-Most code does not call `flush`. You need it only for an adapter that keeps spans to send them later: a `threaded` wrapper, an adapter of your own with a queue, or `OtelAdapter` with `BatchSpanProcessor`. Call it in these places:
+Most code does not call `flush`. You need it only for an adapter that keeps spans to send them later: a `BlockingAdapter`, a `NonBlockingAdapter`, or `OtelAdapter` with `BatchSpanProcessor`. Call it in these places:
 
 - Before a serverless function returns its response. The platform can stop the process after that, and what the adapter still holds is lost.
 - Before you read what such an adapter wrote, for example in a test.
@@ -170,18 +166,18 @@ await asyncio.to_thread(anyspan.flush)
 delivered = await asyncio.to_thread(anyspan.flush, 5.0)  # with a timeout
 ```
 
-With Trio or AnyIO, use `anyio.to_thread.run_sync` in the same way. `unregister` does not wait. A `threaded` wrapper sends what it has queued after you unregister it.
+With Trio or AnyIO, use `anyio.to_thread.run_sync` in the same way. On the event loop itself, `flush` cannot wait for a `NonBlockingAdapter`, and returns `False` if that adapter has spans on its queue. `unregister` does not wait.
 
 ## Limits
 
 anyspan itself holds one number for each span that has started and not ended. A span that never ends keeps that number, and each adapter keeps what it holds for the span, for the life of the process. End each span that you start. See [Open a span that outlives a block](./when-spans-record.mdx#open-a-span-that-outlives-a-block).
 
-A `threaded` wrapper limits what it holds. `threaded(adapter, limit=10000)` sets the limit:
+A `BlockingAdapter` and a `NonBlockingAdapter` limit what they hold. The class attribute `limit` sets the limit. The default is 10,000:
 
-- At most `limit` spans can be in progress in the wrapper. A span is in progress from its start until your adapter has received its end. At the limit, the wrapper ignores a new span, with its events and its end. Other adapters still get that span. The wrapper logs a warning at the first span that it ignores and at each 1,000th. `rejected` counts them.
-- A span that is in progress always reaches your adapter with its end. Your adapter can clean up what it set up at the start.
-- At most `limit` starts and events wait on the queue. When more arrive, the oldest is dropped. This loses nothing. The copy from the end of a span holds the whole span, and your adapter gets the events that it missed, in order, before the end. `dropped` counts them.
-- After `os.fork`, the wrapper in the child process starts its own thread at its first span. What was on the queue at the fork is sent by the parent only.
+- At most `limit` spans can be in progress in the adapter. A span is in progress from its start until your callbacks have received its end. At the limit, the adapter ignores a new span, with its events and its end. Other adapters still get that span. anyspan logs a warning at the first span that the adapter ignores and at each 1,000th.
+- A span that is in progress always reaches your callbacks with its end. Your adapter can clean up what it set up at the start.
+- At most `limit` starts and events wait on the queue. When more arrive, the oldest is dropped. This loses nothing. The copy from the end of a span holds the whole span, and your callbacks get the events that they missed, in order, before the end.
+- After `os.fork`, a `BlockingAdapter` in the child process starts its own thread at its first span. What was on the queue at the fork is sent by the parent only.
 
 ## Changes from 0.0.4
 
@@ -190,5 +186,5 @@ Version 0.0.4 had two APIs, `anyspan` with `async with` and `anyspan.sync` with 
 - Replace `async with anyspan.span(...)` with `with anyspan.span(...)`. Do the same for `use_sink`, `use_span`, `use_time`, and `use_random`.
 - Replace `await span.push()` and `await anyspan.push_all(...)` with the plain calls.
 - Replace `anyspan.sync` with `anyspan` in each import. `anyspan.sync` does not exist now.
-- Write adapter callbacks, sinks, and generator adapters with `def`. If an adapter awaited a client, hand its spans to a worker task. If it blocks, wrap it in `threaded`.
+- An adapter with `async def` callbacks must subclass `NonBlockingAdapter`, and you must enter it with `async with`. An adapter with `def` callbacks that block must subclass `BlockingAdapter`. Write sinks and generator adapters with `def`.
 - A sink and an adapter now get the span itself. Copy it if you keep it.

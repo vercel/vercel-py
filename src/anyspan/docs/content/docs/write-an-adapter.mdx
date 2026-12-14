@@ -3,11 +3,11 @@ title: "Write an adapter"
 description: "Send spans to your backend with a class or generator adapter."
 ---
 
-An adapter sends spans to your backend. Write it as a class with three callbacks, or as a generator with the `adapter` decorator, then pass it to `register`. anyspan calls an adapter in the code that pushes the span, so its callbacks must be quick.
+An adapter sends spans to your backend. Write it as a class with three callbacks, or as a generator with the `adapter` decorator, then pass it to `register`. First choose the kind of adapter: `InlineAdapter` for quick callbacks, `BlockingAdapter` for callbacks that block, or `NonBlockingAdapter` for `async def` callbacks. See [Choose the kind of adapter](./slow-adapters.mdx#choose-the-kind-of-adapter).
 
 ## Write a class with three callbacks
 
-Give the class `on_span_start`, `on_span_event`, and `on_span_end`. Write each callback with `def`. `register` raises `TypeError` for an `async def` callback. A callback gets the span itself: read it, do not change it, and copy it if you keep it.
+Subclass the base class of the kind, and write the callbacks that you need: `on_span_start`, `on_span_event`, and `on_span_end`. The others do nothing.
 
 This adapter writes each finished span as one line of JSON to `spans.jsonl`:
 
@@ -17,17 +17,9 @@ import json
 import anyspan
 
 
-class JsonLinesAdapter:
+class JsonLinesAdapter(anyspan.BlockingAdapter):
     def __init__(self, path: str) -> None:
         self.path = path
-
-    def on_span_start(self, span: anyspan.Span) -> None:
-        pass
-
-    def on_span_event(
-        self, span: anyspan.Span, event: anyspan.SpanEvent
-    ) -> None:
-        pass
 
     def on_span_end(self, span: anyspan.Span) -> None:
         record = span.model_dump(mode="json")
@@ -35,11 +27,10 @@ class JsonLinesAdapter:
             file.write(json.dumps(record) + "\n")
 
 
-adapter = anyspan.threaded(JsonLinesAdapter("spans.jsonl"))
-anyspan.register(adapter)
+anyspan.register(JsonLinesAdapter("spans.jsonl"))
 with anyspan.span("invoice") as span:
     span.set_attrs(invoice_id="inv_123")
-adapter.flush()
+anyspan.flush()
 with open("spans.jsonl") as file:
     print(json.loads(file.readline())["data"])
 ```
@@ -48,13 +39,13 @@ with open("spans.jsonl") as file:
 {'kind': 'custom', 'attrs': {'invoice_id': 'inv_123'}}
 ```
 
-The callback writes a file, which blocks. `anyspan.threaded` moves the adapter to a thread of its own, so the write does not stop the code that opens the span, and it does not stop an event loop. `adapter.flush()` waits for the write before the script reads the file. See [Async code and slow adapters](slow-adapters.mdx).
+The callback writes a file, which blocks, so the adapter is a `BlockingAdapter`. anyspan calls it in a thread of its own. The write does not stop the code that opens the span, and it does not stop an event loop. `anyspan.flush()` waits for the write before the script reads the file.
 
-A callback that only keeps the span in memory needs no wrapper. Several threads can push spans at the same time, so the callbacks of an adapter without a wrapper can run at the same time.
+A callback of an `InlineAdapter` gets the span itself: read it, do not change it, and copy it if you keep it. Several threads can push spans at the same time, so the callbacks of an `InlineAdapter` can run at the same time. The callbacks of the other two kinds get a copy and run one at a time.
 
 ## Write a generator adapter
 
-A generator adapter keeps the state of one span in local variables. This form fits a vendor SDK that opens its own span with `with`. The code before the loop runs at span start. Each event resumes the `yield` with a `SpanEvent`. At span end, the `yield` returns `None`, and the code after the loop runs:
+A generator adapter is an `InlineAdapter` that keeps the state of one span in local variables. This form fits a vendor SDK that opens its own span with `with`. The code before the loop runs at span start. Each event resumes the `yield` with a `SpanEvent`. At span end, the `yield` returns `None`, and the code after the loop runs:
 
 ```python
 import anyspan
@@ -110,17 +101,9 @@ If a callback raises, anyspan logs the exception with `logging` and continues. T
 import anyspan
 
 
-class StartPrinter:
+class StartPrinter(anyspan.InlineAdapter):
     def on_span_start(self, span: anyspan.Span) -> None:
         print("start", span.name, span.trace_attrs)
-
-    def on_span_event(
-        self, span: anyspan.Span, event: anyspan.SpanEvent
-    ) -> None:
-        pass
-
-    def on_span_end(self, span: anyspan.Span) -> None:
-        pass
 
 
 anyspan.register(StartPrinter())

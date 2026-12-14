@@ -76,7 +76,7 @@ Recording is off until you register an adapter or route a sink. A span made whil
 
 ## Documentation
 
-- [Async code and slow adapters](https://anyspan.vercel.app/docs/slow-adapters) explains where adapters run and how to send spans to a slow backend.
+- [Async code and slow adapters](https://anyspan.vercel.app/docs/slow-adapters) explains the three kinds of adapter and how to send spans to a slow backend.
 - [When spans record](https://anyspan.vercel.app/docs/when-spans-record) explains the off path, sinks, and threads.
 - [Write an adapter](https://anyspan.vercel.app/docs/write-an-adapter) shows how to send spans to your own backend.
 - [Export to OpenTelemetry](https://anyspan.vercel.app/docs/opentelemetry) shows how to send spans to an OTLP endpoint.
@@ -97,7 +97,7 @@ uv run --frozen ty check
 uv run --frozen pytest -q
 ```
 
-The public API is in `src/anyspan/anyspan/_core.py`. `src/anyspan/anyspan/_threaded.py` is the `threaded` wrapper: a queue and a thread for an adapter that blocks.
+The public API is in `src/anyspan/anyspan/_core.py`. `src/anyspan/anyspan/_delivery.py` holds `BlockingAdapter` and `NonBlockingAdapter`: a queue with a thread or a task for an adapter that is slow.
 
 ## License
 

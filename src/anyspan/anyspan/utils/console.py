@@ -17,7 +17,7 @@ import sys
 from typing import TYPE_CHECKING
 
 from .. import data as telemetry
-from .._core import Span  # noqa: TC001 - runtime type hints
+from .._core import InlineAdapter, Span
 
 if TYPE_CHECKING:
     from typing import TextIO
@@ -47,7 +47,7 @@ def _line(sp: Span, label: str) -> str:
     return f"{replay}{label}  {duration:.2f}s{error}"
 
 
-class ConsoleAdapter:
+class ConsoleAdapter(InlineAdapter):
     """Print spans to ``out`` (default: stdout)."""
 
     def __init__(self, *, out: TextIO | None = None) -> None:

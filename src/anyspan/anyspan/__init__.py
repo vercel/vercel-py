@@ -5,6 +5,7 @@ from ._core import (
     AdapterMixin,
     AdapterProtocol,
     DictSink,
+    InlineAdapter,
     Sink,
     Span,
     adapter,
@@ -20,7 +21,12 @@ from ._core import (
     use_span,
     use_time,
 )
-from ._threaded import ThreadedAdapter, threaded
+from ._delivery import (
+    BlockingAdapter,
+    NonBlockingAdapter,
+    ThreadedAdapter,
+    threaded,
+)
 from .data import (
     FIRST_TOKEN,
     HOOK_CANCELLED,
@@ -45,8 +51,11 @@ __all__ = [
     "AdapterCallable",
     "AdapterMixin",
     "AdapterProtocol",
+    "BlockingAdapter",
     "CustomSpanData",
     "DictSink",
+    "InlineAdapter",
+    "NonBlockingAdapter",
     "Sink",
     "Span",
     "SpanData",
