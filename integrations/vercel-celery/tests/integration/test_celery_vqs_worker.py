@@ -9,7 +9,9 @@ from dataclasses import dataclass
 from datetime import timedelta
 
 import pytest
-from celery import Celery
+
+# The top-level lazy export masks AttributeError during Celery startup.
+from celery.app import Celery
 from celery.contrib.testing.worker import start_worker
 from kombu import Queue
 
