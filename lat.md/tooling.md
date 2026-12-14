@@ -28,7 +28,7 @@ Repo-managed hooks run the same checks against exactly what is being committed o
 
 Workflow SHA pins and transitive actions are recorded in [[.github/workflows/actions.lock]]. Regenerate with `gh actions-lock --no-narrow` to preserve inline SHAs for the offline security audit.
 
-The branch-only [[.github/workflows/celery-import-probe.yml|Windows Celery probe]] compares fresh public and direct imports under serial and concurrent worker-test collection. Its [[.github/scripts/celery_import_probe.py#main|fixed sample batches]] report all failures before exiting. Regular CI remains the full-workspace baseline.
+The branch-only [[.github/workflows/celery-import-probe.yml|Windows Celery probe]] compares public and direct imports in real workspace tests with public-import serial and Celery-only controls. The [[.github/scripts/celery_import_probe.py#report|job summary]] separates collection from the overall Poe outcome. Serial mode changes both package scheduling and the inner `ggt` worker count.
 
 ## Releases
 

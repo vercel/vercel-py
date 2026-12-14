@@ -1,4 +1,4 @@
-name: Temporary Windows Celery import probe
+name: Temporary Windows Celery workspace probe
 
 on:
   push:
@@ -8,21 +8,23 @@ permissions: {}
 
 jobs:
   probe:
-    name: Windows Python 3.12, runner ${{ matrix.replica }}
+    name: Windows Python 3.12, ${{ matrix.condition }}, replica ${{ matrix.replica }}
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 22
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        replica: [1, 2, 3, 4]
+        condition: [public-workspace, diagnostic-workspace, public-serial, public-celery-only]
+        replica: [1, 2]
     defaults:
       run:
         shell: bash
     env:
       UV_NO_SYNC: '1'
       ANYIO_VERSION: lowest
+      CONDITION: ${{ matrix.condition }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -33,13 +35,44 @@ jobs:
           version: '0.13.5'
           enable-cache: false
 
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+
+      - name: Match the workspace interop dependencies
+        if: matrix.condition != 'public-celery-only'
+        run: |
+          git clone --depth 1 --branch v5.9.0 https://github.com/sveltejs/devalue.git "$RUNNER_TEMP/devalue"
+          npm install workflow@5.5.0 --no-save --no-audit --no-fund --ignore-scripts --prefix "$RUNNER_TEMP/workflow-cli"
+
       - name: Match the CI Python and AnyIO boundary
         run: |
           uv sync --all-packages --locked --python 3.12
           requirement=$(uv run --no-sync python scripts/anyio_version.py "$ANYIO_VERSION")
           uv pip install "$requirement"
 
-      - name: Compare fresh imports and worker collection
+      - name: Select and verify the import in the actual worker module
+        run: uv run --no-sync python .github/scripts/celery_import_probe.py prepare
+
+      - name: Run the real Poe test task
+        id: poe
+        timeout-minutes: 18
         env:
-          REPLICA: ${{ matrix.replica }}
-        run: uv run --no-sync python -u .github/scripts/celery_import_probe.py
+          VERCEL_DEVALUE_JS: ${{ runner.temp }}/devalue
+          VERCEL_WORKFLOW_CLI: ${{ runner.temp }}/workflow-cli/node_modules/workflow
+          PYTEST_ADDOPTS: -o faulthandler_timeout=120
+        run: |
+          set -o pipefail
+          scope=()
+          case "$CONDITION" in
+            public-serial) export WORKSPACE_POE_PARALLEL=0 ;;
+            public-celery-only) scope=(vercel-celery) ;;
+          esac
+          uv run poe test "${scope[@]}" 2>&1 | tee "$RUNNER_TEMP/poe.log"
+
+      - name: Report Celery collection separately from the Poe outcome
+        if: always() && steps.poe.outcome != 'skipped'
+        env:
+          POE_OUTCOME: ${{ steps.poe.outcome }}
+        run: uv run --no-sync python .github/scripts/celery_import_probe.py report
