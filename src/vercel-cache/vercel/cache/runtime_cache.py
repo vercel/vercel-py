@@ -1,6 +1,6 @@
 import json
 import os
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Literal, cast, overload
 
 from .cache_build import AsyncBuildCache, BuildCache, RuntimeCacheError
@@ -127,7 +127,7 @@ def _get_cache_implementation(
     strict: bool = False,
 ) -> Cache | AsyncCache:
     global _in_memory_cache_instance, _async_in_memory_cache_instance
-    global _build_cache_instance, _async_build_cache_instance, _warned_cache_unavailable
+    global _warned_cache_unavailable
 
     # Prepare a single shared InMemoryCache backing store and an async wrapper over it
     if _in_memory_cache_instance is None:
@@ -178,24 +178,37 @@ def _get_cache_implementation(
             ) from e
         return _in_memory_cache_instance if sync else _async_in_memory_cache_instance  # type: ignore[return-value]
 
+    return _build_cache(endpoint, parsed_headers, sync=sync, strict=strict)
+
+
+def _build_cache(
+    endpoint: str,
+    headers: Mapping[str, str],
+    *,
+    sync: bool,
+    strict: bool,
+) -> Cache | AsyncCache:
+    """Return the client for the endpoint that the environment configures."""
+    global _build_cache_instance, _async_build_cache_instance
+
     if sync:
         if _build_cache_instance is None:
             _build_cache_instance = BuildCache(
                 endpoint=endpoint,
-                headers=parsed_headers,
+                headers=headers,
                 on_error=lambda e: print(e),
             )
         if not strict:
             remember_cache(_build_cache_instance, sync=True)
             return _build_cache_instance
-        cache = BuildCache(endpoint=endpoint, headers=parsed_headers, strict=True)
+        cache = BuildCache(endpoint=endpoint, headers=headers, strict=True)
         remember_cache(cache, sync=True)
         return cache
     else:
         if _async_build_cache_instance is None:
             _async_build_cache_instance = AsyncBuildCache(
                 endpoint=endpoint,
-                headers=parsed_headers,
+                headers=headers,
                 on_error=lambda e: print(e),
             )
         remember_cache(_async_build_cache_instance, sync=False)
