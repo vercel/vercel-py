@@ -10,6 +10,8 @@ One installer wires Celery's defaults to Vercel, without overriding anything the
 
 [[integrations/vercel-celery/vercel/integrations/celery/__init__.py#install_vercel_celery_integration]] sets `broker_url` to `vercel://` and `result_backend` to `vercel-runtime-cache://`, but only where Celery has no default yet; each can be opted out. It also registers the app's queues as [[vercel-queue#Subscriptions]], so the Vercel build can compile a `[[tool.vercel.subscribers]]` entry pointing at the Celery app into a queue-triggered Function. [[integrations/vercel-celery/vercel/integrations/celery/_broker.py#register_celery_app_queues]] does this manually when automatic registration is off.
 
+The minimum in [[integrations/vercel-celery/pyproject.toml]] excludes Celery 5.3.0, whose shared configuration observers retain closed apps after [[integrations/vercel-celery/vercel/integrations/celery/_broker.py#_app_queue_names]] reads their AMQP queues.
+
 ## Topics and consumer groups
 
 Celery queues map onto Vercel Queue topics, and consumer groups decide between competing workers and fan-out.

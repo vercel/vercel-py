@@ -224,6 +224,8 @@ async def test_step_start_retries_before_the_request_is_sent(
     error_type: type[httpx.TransportError],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # OIDC refresh can create its own client, unrelated to the retry loop.
+    monkeypatch.setattr(vercel_mod, "get_vercel_oidc_token", AsyncMock(return_value="test-oidc"))
     client_factory = Mock(wraps=httpx.AsyncClient)
     monkeypatch.setattr(httpx, "AsyncClient", client_factory)
     world = vercel_mod.VercelWorld(token="test-token")
