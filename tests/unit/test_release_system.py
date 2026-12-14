@@ -1805,6 +1805,12 @@ name = "vercel-fallback"
     assert bundle_release.is_vendored_eligible(fallback)
 
 
+@pytest.mark.parametrize("name", ["vercel-cron"])
+def test_packages_extracted_from_vercel_stay_unbundled(name: str) -> None:
+    assert name in bundle_release.UNBUNDLED_PACKAGES
+    assert not bundle_release.is_vendored_eligible(workspace.packages()[name])
+
+
 def test_unbundled_packages_are_excluded_despite_looking_eligible(tmp_path: Path) -> None:
     # An opt-out has to be pinned, because the failure is silent: eligibility is
     # structural, so a package with a single `vercel/...` wheel root qualifies
