@@ -38,6 +38,8 @@ Release mechanics are documented in [[RELEASING.md]]. Package discovery and orde
 
 Every user-visible package change carries a fragment at `changes/<package>/<id>.<type>.md`, which becomes exactly one changelog entry.
 
+In the interactive editor, [[scripts/clogedit.py#ChangelogApp#action_next|Enter]] first saves the package selection, then edits each selected package at its highlighted change level. The [[tests/unit/test_clogapp.py#test_clogedit_edits_each_selected_package_at_its_highlighted_level|multi-package test]] checks the editor calls and resulting drafts using explicit widget choices.
+
 Types map to bumps: `breaking` is major (minor while a package is `0.x`), `feature` is minor, and `bugfix`, `docs`, and `internal` are patch; the largest bump per package wins. [[scripts/release.py#compute_releases]] adds dependency-only patch releases for dependents whose workspace lower bounds must move.
 
 Packages at the unpublished `0.0.0` sentinel are exempt from enforcement and cascades; their first fragment promotes them to `0.1.0`. A package adopting a distribution name that already has PyPI releases declares the last one as `previous-version`, and [[scripts/release.py#previous_version]] makes its first release continue from there. CI enforces fragments with `uv run poe check-news-fragments`.

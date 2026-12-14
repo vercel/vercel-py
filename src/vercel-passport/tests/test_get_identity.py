@@ -745,18 +745,15 @@ async def test_does_not_synthesize_unless_opted_in(
 async def test_warns_about_the_development_identity_once(
     surface: Surface, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import warnings
-
     monkeypatch.setenv("VERCEL_PASSPORT_DEV", "1")
 
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
+    with pytest.warns(PassportDevelopmentIdentityWarning) as caught:
         await surface.get_identity()
         await surface.get_identity()
 
-    assert [w.category for w in caught] == [PassportDevelopmentIdentityWarning]
     # Attributed to the caller, not to the package internals.
-    assert caught[0].filename.endswith("conftest.py") or caught[0].filename == __file__
+    (warning,) = [w for w in caught if w.category is PassportDevelopmentIdentityWarning]
+    assert warning.filename.endswith("conftest.py") or warning.filename == __file__
 
 
 async def test_synthesizes_a_development_identity_from_the_environment(

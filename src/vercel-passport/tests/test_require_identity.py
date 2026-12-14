@@ -68,10 +68,13 @@ async def test_rejects_a_development_identity(
     monkeypatch.setenv("VERCEL_PASSPORT_DEV", "1")
 
     with (
-        pytest.warns(PassportDevelopmentIdentityWarning),
+        pytest.warns(PassportDevelopmentIdentityWarning) as caught,
         pytest.raises(PassportIdentityError, match="token was not found"),
     ):
         await surface.require_identity({})
+
+    (warning,) = [w for w in caught if w.category is PassportDevelopmentIdentityWarning]
+    assert warning.filename.endswith("conftest.py") or warning.filename == __file__
 
 
 async def test_rejects_a_local_identity(surface: Surface) -> None:
@@ -98,19 +101,3 @@ async def test_propagates_verification_failures(
         await surface.require_identity(
             {PASSPORT_HEADER_NAME: sign(project_id="prj_other")}, **EXPECTATIONS
         )
-
-
-async def test_attributes_the_development_warning_to_the_caller(
-    surface: Surface, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import warnings
-
-    monkeypatch.setenv("VERCEL_PASSPORT_DEV", "1")
-
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        with pytest.raises(PassportIdentityError):
-            await surface.require_identity({})
-
-    assert [w.category for w in caught] == [PassportDevelopmentIdentityWarning]
-    assert caught[0].filename.endswith("conftest.py") or caught[0].filename == __file__
