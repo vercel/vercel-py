@@ -40,7 +40,8 @@ run_cell() {
     fi
 }
 
-failures=()
+total=$((${#versions[@]} * ${#bounds[@]}))
+failed=0
 for python in "${versions[@]}"; do
     for bound in "${bounds[@]}"; do
         label="Python $python / $bound"
@@ -49,12 +50,10 @@ for python in "${versions[@]}"; do
         status=$?
         echo '::endgroup::'
         if ((status)); then
-            echo "::error::$label failed (exit $status)"
-            failures+=("$label")
+            echo "::error title=$label::$mode failed on ${RUNNER_OS:-local} (exit $status)"
+            failed=$((failed + 1))
         fi
     done
 done
-if ((${#failures[@]})); then
-    printf 'Failed: %s\n' "${failures[@]}"
-    exit 1
-fi
+echo "::notice title=${RUNNER_OS:-local} $mode matrix::$((total - failed)) of $total combinations passed."
+exit "$((failed > 0))"

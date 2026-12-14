@@ -20,7 +20,7 @@ Repo-managed hooks run the same checks against exactly what is being committed o
 
 ### Dependency compatibility matrix
 
-[[.github/workflows/ci.yml]] allocates one test runner per OS. [[.github/scripts/test_matrix.sh]] runs Python 3.11 through 3.15 at both dependency bounds, including examples on 3.12, and reports failures after all combinations run.
+[[.github/workflows/ci.yml]] allocates one test runner per OS. [[.github/scripts/test_matrix.sh]] runs Python 3.11 through 3.15 at both dependency bounds, including examples on 3.12. Each runner annotates failed combinations and posts one pass count.
 
 [[scripts/dependency_versions.py#runtime_requirements]] reads installed workspace metadata, including extras and interpreter markers, omitting local peers. [[scripts/dependency_versions.py#workspace_requirements]] keeps development tools locked while allowing shared runtime requirements to vary.
 

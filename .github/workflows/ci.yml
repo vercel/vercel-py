@@ -52,7 +52,8 @@ jobs:
       - name: Check knowledge graph
         uses: vercel-labs/lat.md@af04d0afaf6c5573df460044ce12eb8936c0b2af # v0.13.14
         with:
-          version: '0.13.14'
+          # @lat.md/core is versioned separately from the action.
+          version: '0.1.6'
 
   test:
     name: Test (${{ matrix.os.name }})
@@ -237,10 +238,15 @@ jobs:
     permissions: {}
     steps:
       - name: Check CI results
-        if: >-
-          needs.build.result != 'success' ||
-          needs.lat-check.result != 'success' ||
-          needs.lint-and-typecheck.result != 'success' ||
-          needs.test.result != 'success' ||
-          (needs.release-dry-run.result != 'success' && needs.release-dry-run.result != 'skipped')
-        run: exit 1
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          failures=$(jq -r '
+            to_entries[] | select(.value.result != "success") |
+            select(.key != "release-dry-run" or .value.result != "skipped") |
+            "::error title=CI Overall::\(.key): \(.value.result)"
+          ' <<< "$RESULTS")
+          if [[ -n "$failures" ]]; then
+            echo "$failures"
+            exit 1
+          fi
