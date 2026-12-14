@@ -58,7 +58,7 @@ jobs:
   test:
     name: Test (${{ matrix.os.name }})
     runs-on: ${{ matrix.os.runner }}
-    timeout-minutes: 100
+    timeout-minutes: 60
     environment:
       name: ci
       deployment: false

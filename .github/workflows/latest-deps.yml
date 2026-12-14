@@ -11,7 +11,7 @@ jobs:
   lint-test-and-build:
     name: Latest dependencies
     runs-on: ubuntu-latest
-    timeout-minutes: 100
+    timeout-minutes: 60
     environment:
       name: ci
       deployment: false
