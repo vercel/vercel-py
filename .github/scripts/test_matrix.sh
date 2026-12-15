@@ -1,16 +1,43 @@
 #!/usr/bin/env bash
-# Run each cell in a subshell so a failure does not skip subsequent cells.
-set -u
+set -uo pipefail
 mode=${1:?expected test, wheels or upgrade}
-versions=(3.11 3.12 3.13 3.14 3.15)
-bounds=(lowest latest)
-case "$mode" in
-    test) ;;
-    wheels) versions=(3.12) ;;
-    upgrade) bounds=(upgrade) ;;
-    *) exit 2 ;;
-esac
+results="$RUNNER_TEMP/$mode-matrix"
 
+summarize() {
+    local bounds=(lowest latest) total=0 passed=0 dir bound result
+    {
+        echo "### ${RUNNER_OS:-local} $mode matrix"
+        echo
+        if [[ $mode == upgrade ]]; then
+            bounds=(upgrade)
+            echo '| Python | Upgrade |'
+            echo '| --- | --- |'
+        else
+            echo '| Python | Lowest | Latest |'
+            echo '| --- | --- | --- |'
+        fi
+        for dir in "$results"/*; do
+            printf '| %s |' "${dir##*/}"
+            for bound in "${bounds[@]}"; do
+                result=$(<"$dir/$bound")
+                printf ' %s |' "$result"
+                total=$((total + 1))
+                if [[ $result == Passed ]]; then passed=$((passed + 1)); fi
+            done
+            echo
+        done
+    } >> "$GITHUB_STEP_SUMMARY"
+    echo "::notice title=${RUNNER_OS:-local} $mode matrix::$passed of $total combinations passed."
+}
+
+if [[ $2 == summary ]]; then
+    set -e
+    summarize
+    exit 0
+fi
+
+python=${2:?expected Python version}
+bound=${3:?expected dependency bound}
 run_cell() {
     if [[ $mode == upgrade ]]; then
         uv sync --all-packages --upgrade --python "$python"
@@ -25,12 +52,21 @@ run_cell() {
             done
             return
         fi
-        uv pip install -r "$pins"
-        uv pip check
+        interpreter=$(uv run --no-sync python -c 'import sys; print(sys.executable)')
+        uv pip install --python "$interpreter" -r "$pins"
+        uv pip check --python "$interpreter"
     fi
 
     # Nested Poe commands must not restore the locked versions.
     export UV_NO_SYNC=1
+    # Keep warnings, errors and Poe's failure summary, not every passing test.
+    export LOGRAIL=warning
+    if [[ $mode == test ]]; then
+        export VERCEL_DEVALUE_JS="$RUNNER_TEMP/devalue"
+        export VERCEL_WORKFLOW_CLI="$RUNNER_TEMP/workflow-cli/node_modules/workflow"
+        export PYTEST_ADDOPTS="-o faulthandler_timeout=120"
+    fi
+    echo "Running tests on Python $python with $bound dependencies"
     uv run poe test
     if [[ $python == 3.12 ]]; then
         uv run poe test-examples
@@ -40,45 +76,16 @@ run_cell() {
     fi
 }
 
-total=$((${#versions[@]} * ${#bounds[@]}))
-failed=0
-summary=${GITHUB_STEP_SUMMARY:-/dev/null}
-report="$RUNNER_TEMP/failed-tasks.txt"
-{
-    echo "### ${RUNNER_OS:-local} $mode matrix"
-    echo
-    if [[ $mode == upgrade ]]; then
-        echo '| Python | Upgrade |'
-        echo '| --- | --- |'
-    else
-        echo '| Python | Lowest | Latest |'
-        echo '| --- | --- | --- |'
-    fi
-} >> "$summary"
-
-for python in "${versions[@]}"; do
-    row="| $python |"
-    for bound in "${bounds[@]}"; do
-        label="Python $python / $bound"
-        echo "::group::$label"
-        : > "$report"
-        (
-            set -e
-            export WORKSPACE_POE_FAILED_TASKS="$report"
-            run_cell
-        )
-        status=$?
-        echo '::endgroup::'
-        result=Passed
-        if ((status)); then
-            tasks=$(<"$report")
-            result="Failed: ${tasks:-exit $status}"
-            echo "::error title=$label::${RUNNER_OS:-local} $mode — $result"
-            failed=$((failed + 1))
-        fi
-        row+=" $result |"
-    done
-    echo "$row" >> "$summary"
-done
-echo "::notice title=${RUNNER_OS:-local} $mode matrix::$((total - failed)) of $total combinations passed."
-exit "$((failed > 0))"
+mkdir -p "$results/$python" || exit 1
+export WORKSPACE_POE_FAILED_TASKS="$results/$python/$bound.tasks"
+: > "$WORKSPACE_POE_FAILED_TASKS"
+(set -e; run_cell)
+status=$?
+result=Passed
+if ((status)); then
+    tasks=$(<"$WORKSPACE_POE_FAILED_TASKS")
+    result="Failed: ${tasks:-exit $status}"
+    echo "::error title=Python $python / $bound::${RUNNER_OS:-local} $mode — $result"
+fi
+echo "$result" > "$results/$python/$bound"
+exit "$status"

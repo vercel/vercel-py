@@ -140,18 +140,44 @@ jobs:
       # the native postinstalls of @swc/core, esbuild and cbor-extract, which
       # the read-only `inspect` path does not use.
       - name: Install the workflow CLI
+        id: setup
         run: >-
           npm install workflow@5.5.0 --no-save --no-audit --no-fund
           --ignore-scripts --prefix "$RUNNER_TEMP/workflow-cli"
 
-      - name: Test Python and dependency bounds
-        run: bash .github/scripts/test_matrix.sh test
-        env:
-          VERCEL_DEVALUE_JS: ${{ runner.temp }}/devalue
-          VERCEL_WORKFLOW_CLI: ${{ runner.temp }}/workflow-cli/node_modules/workflow
-          # For tests using pytest, dump thread stacks after 120 seconds to
-          # diagnose hangs before the job timeout. ggt ignores this variable.
-          PYTEST_ADDOPTS: -o faulthandler_timeout=120
+      - name: Python 3.11 / lowest
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: bash .github/scripts/test_matrix.sh test 3.11 lowest
+      - name: Python 3.11 / latest
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: bash .github/scripts/test_matrix.sh test 3.11 latest
+      - name: Python 3.12 / lowest
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: bash .github/scripts/test_matrix.sh test 3.12 lowest
+      - name: Python 3.12 / latest
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: bash .github/scripts/test_matrix.sh test 3.12 latest
+      - name: Python 3.13 / lowest
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: bash .github/scripts/test_matrix.sh test 3.13 lowest
+      - name: Python 3.13 / latest
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: bash .github/scripts/test_matrix.sh test 3.13 latest
+      - name: Python 3.14 / lowest
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: bash .github/scripts/test_matrix.sh test 3.14 lowest
+      - name: Python 3.14 / latest
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: bash .github/scripts/test_matrix.sh test 3.14 latest
+      - name: Python 3.15 / lowest
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: bash .github/scripts/test_matrix.sh test 3.15 lowest
+      - name: Python 3.15 / latest
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: bash .github/scripts/test_matrix.sh test 3.15 latest
+      - name: Summarize matrix
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: bash .github/scripts/test_matrix.sh test summary
 
   build:
     name: Build packages
@@ -175,10 +201,18 @@ jobs:
         run: uv sync --all-packages --locked --python 3.12
 
       - name: Build package
+        id: setup
         run: uv run poe dist
 
-      - name: Test bundled packages at both dependency bounds
-        run: bash .github/scripts/test_matrix.sh wheels
+      - name: Python 3.12 / lowest
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: bash .github/scripts/test_matrix.sh wheels 3.12 lowest
+      - name: Python 3.12 / latest
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: bash .github/scripts/test_matrix.sh wheels 3.12 latest
+      - name: Summarize matrix
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: bash .github/scripts/test_matrix.sh wheels summary
 
   release-dry-run:
     name: Release publish dry run
