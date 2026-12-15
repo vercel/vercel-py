@@ -6,7 +6,6 @@ Run: uv run --frozen python examples/14_async_adapter.py
 import asyncio
 import logging
 import threading
-import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -64,9 +63,10 @@ def blocking_work() -> None:
 
 async def main() -> None:
     sent: list[tuple[str, str]] = []
+    allow_send = asyncio.Event()
 
     async def slow_send(record: dict[str, Any]) -> None:
-        await asyncio.sleep(0.05)  # stands in for an async HTTP request
+        await allow_send.wait()  # stands in for a slow async HTTP request
         task = asyncio.current_task()
         task_name = task.get_name() if task is not None else "?"
         sent.append((record["name"], task_name))
@@ -75,19 +75,19 @@ async def main() -> None:
     adapter = AsyncAdapter(slow_send)
     anyspan.register(adapter)
     try:
-        started = time.perf_counter()
         with anyspan.span("on-loop"):
             await asyncio.sleep(0)
         await asyncio.to_thread(blocking_work)
-        elapsed = time.perf_counter() - started
         where = threading.current_thread().name
-        print(f"both spans closed in {elapsed * 1000:.0f} ms on {where}")
-        assert elapsed < 0.05
+        print(f"both spans closed on {where} while backend was still waiting")
+        assert not sent
+        allow_send.set()
         assert not anyspan.flush(0.1)  # cannot block the loop thread
         assert await asyncio.to_thread(anyspan.flush, 5.0)
         assert [name for name, _ in sent] == ["on-loop", "in-thread"]
         assert all(task == "span-sender" for _, task in sent)
     finally:
+        allow_send.set()
         anyspan.unregister(adapter)
         await adapter.aclose()
 
