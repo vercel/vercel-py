@@ -123,7 +123,6 @@ trio = [
 name = "anyspan"
 source = { editable = "src/anyspan" }
 dependencies = [
-    { name = "anyio" },
     { name = "pydantic" },
     { name = "typing-extensions" },
 ]
@@ -142,7 +141,6 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "anyio", specifier = ">=4.11.0,<5" },
     { name = "opentelemetry-exporter-otlp-proto-http", marker = "extra == 'otel'", specifier = ">=1.30" },
     { name = "opentelemetry-sdk", marker = "extra == 'otel'", specifier = ">=1.30" },
     { name = "pydantic", specifier = ">=2.7.0,<3" },

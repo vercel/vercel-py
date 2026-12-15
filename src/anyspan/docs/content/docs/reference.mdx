@@ -8,7 +8,7 @@ This page lists each public name of `anyspan`, and the console and OpenTelemetry
 ## Support
 
 - Python 3.11 or later.
-- Dependencies: `anyio>=4.11.0,<5`, `pydantic>=2.7.0,<3`, and `typing-extensions>=4.6.0,<5`.
+- Dependencies: `pydantic>=2.7.0,<3` and `typing-extensions>=4.6.1,<5`.
 - The `otel` extra adds `opentelemetry-sdk` and `opentelemetry-exporter-otlp-proto-http`, version 1.30 or later.
 - Supported imports: `anyspan`, `anyspan.otel`, and `anyspan.utils.console`. Use the names of `__all__` and the adapter classes on this page. Other modules, such as `anyspan.data`, `anyspan.ids`, `anyspan.errors`, and `anyspan.utils.viewer`, are internal and can change in any release.
 
@@ -18,13 +18,13 @@ This page lists each public name of `anyspan`, and the console and OpenTelemetry
 
 - `anyspan.register(adapter)`
 
-Adds an adapter. Recording is then on for all code. A `BlockingAdapter` gets a thread of its own. A `NonBlockingAdapter` is called by a task of the event loop that it was entered on. Any other object is called in the pushing thread, like an `InlineAdapter`. Raises `TypeError` if such an object has a missing callback or an `async def` callback.
+Adds an adapter. Recording is then on for all code. Each push calls the adapter, in the pushing thread. Raises `TypeError` if a callback is missing or is an `async def`.
 
 ### `unregister`
 
 - `anyspan.unregister(adapter)`
 
-Removes an adapter. Raises `ValueError` if the adapter is not registered. It does not wait for an adapter that still holds spans. Call `flush` before it for that. The thread of a `BlockingAdapter` sends what is queued and ends.
+Removes an adapter. Raises `ValueError` if the adapter is not registered. It does not wait for an adapter that still holds spans. Call `flush` before it for that.
 
 ### `flush`
 
@@ -166,7 +166,7 @@ Five string constants for common event names: `FIRST_TOKEN` (`"first_token"`), `
 
 ### `AdapterProtocol`
 
-The protocol of an adapter. An adapter has three callbacks, `on_span_start(span)`, `on_span_event(span, event)`, and `on_span_end(span)`. The three base classes give you callbacks that do nothing, so you write only the ones that you need. The pushes of a span become callbacks:
+The protocol of an adapter. An adapter has three callbacks, `on_span_start(span)`, `on_span_event(span, event)`, and `on_span_end(span)`. Write them with `def`. A push calls them in the pushing thread, before it returns, so they must not block. `InlineAdapter` gives you callbacks that do nothing, so you write only the ones that you need. The pushes of a span become callbacks:
 
 - `on_span_start` runs at the first push that has `started_at` set.
 - `on_span_event` runs one time for each new event, in list order.
@@ -179,16 +179,6 @@ An adapter can also have `flush(timeout=None)`, which `anyspan.flush` calls.
 ### `InlineAdapter`
 
 Base class of an adapter with quick `def` callbacks. A push calls them in the pushing thread, before it returns, with the span itself. They must not block. See [`InlineAdapter`: called in your code](./slow-adapters.mdx#inlineadapter-called-in-your-code).
-
-### `BlockingAdapter`
-
-Base class of an adapter with `def` callbacks that can block. `register` starts a thread for the adapter, and the thread calls the callbacks in order with copies of the spans. The class attribute `limit` is the number of spans that can be in progress. See [`BlockingAdapter`: called in a thread](./slow-adapters.mdx#blockingadapter-called-in-a-thread).
-
-### `NonBlockingAdapter`
-
-- `async with adapter:`
-
-Base class of an adapter with `async def` callbacks. A task of the event loop calls them in order with copies of the spans. The `async with` block starts the task, and its end sends what is queued and ends the task. The class attribute `limit` is the number of spans that can be in progress. See [`NonBlockingAdapter`: called in a task](./slow-adapters.mdx#nonblockingadapter-called-in-a-task).
 
 ### `adapter`
 
@@ -203,17 +193,6 @@ The class that `adapter` adds to a decorated class. It turns the three callbacks
 ### `AdapterCallable`
 
 The type of a class that `adapter` decorated. Its `__call__(span)` returns a generator or `None`. `register` accepts it, so a type checker accepts an instance of a decorated class.
-
-### `threaded`
-
-- `anyspan.threaded(adapter, *, limit=10000) -> ThreadedAdapter`
-
-Gives a thread to an adapter that blocks and that you cannot make a `BlockingAdapter`, for example one from another library. The wrapper is an adapter that copies and queues in its callbacks, and calls `adapter` in the same order from one thread of its own. Register the wrapper. See [`BlockingAdapter`: called in a thread](./slow-adapters.mdx#blockingadapter-called-in-a-thread).
-
-- `flush(timeout=None) -> bool` waits until `adapter` has received all that is queued, then calls `adapter.flush(timeout)` if `adapter` has this method.
-- `close(timeout=None) -> bool` waits in the same way and then stops the thread. A later span starts a new thread.
-- `limit` is the number of spans that can be in progress. `rejected` counts the spans that the wrapper ignored at the limit, and `dropped` counts the starts and events that it dropped. See [Limits](./slow-adapters.mdx#limits).
-- `target` is the wrapped adapter.
 
 ### `ConsoleAdapter`
 

@@ -83,18 +83,11 @@ Adapters dispatch on the type of ``span.data``.  An adapter that crashes
 is logged and skipped, it never kills the run.
 
 Adapter callbacks run in the thread that pushes the span, before the push
-returns, so they must be quick and must not block.  There are three
-kinds of adapter, as base classes:
-
-- :class:`InlineAdapter` is called like that.  Use it when the callbacks
-  only keep the span in memory or pass it to a library that has a thread
-  of its own, as the OpenTelemetry adapter does.
-- :class:`BlockingAdapter` has callbacks that block.  :func:`register`
-  gives it a thread of its own.
-- :class:`NonBlockingAdapter` has ``async def`` callbacks, which a task of
-  your event loop makes.
-
-:func:`flush` waits for the last two.
+returns, so they must be quick and must not block.  Subclass
+:class:`InlineAdapter` to get default no-op callbacks and override only
+the ones you need.  For a slow backend, queue a copy of the span in the
+callbacks and deliver it on a thread or event-loop task of your own, and
+define ``flush(timeout=None)`` so :func:`flush` can wait for it.
 
 :func:`adapter` builds an adapter from a generator function or
 class, using the pytest fixture-style trick.
@@ -135,7 +128,6 @@ from typing import Any, Protocol, cast, overload, runtime_checkable
 from typing_extensions import TypeVar
 
 from . import data, ids
-from ._delivery import BlockingAdapter, NonBlockingAdapter
 from ._scope import Scope, scope
 from .data import (
     CustomSpanData,
@@ -197,8 +189,7 @@ class AdapterProtocol(Protocol):
     They are called in the thread that pushes the span, before the push
     returns, and from several threads at once if several push.  They get
     the span itself: read it, do not change it, and copy it if you keep
-    it.  They must not block.  For an adapter that does I/O, subclass
-    :class:`BlockingAdapter` or :class:`NonBlockingAdapter`.
+    it.  They must not block.
 
     An adapter may also define ``flush(timeout=None)``, which
     :func:`flush` calls, to wait for what it has buffered.
@@ -289,32 +280,12 @@ def current_span() -> Span | None:
     return _current.get()
 
 
-def _entry(adapter: object) -> Any:
-    # A blocking or a non-blocking adapter is represented in the registry
-    # by its quick front.
-    if isinstance(adapter, BlockingAdapter | NonBlockingAdapter):
-        return adapter._anyspan_front()
-    return adapter
-
-
 def register(
-    adapter: AdapterProtocol | AdapterCallable | NonBlockingAdapter,
+    adapter: AdapterProtocol | AdapterCallable,
 ) -> None:
-    """Add an adapter.
-
-    What happens at each push depends on the kind of adapter:
-
-    - A :class:`BlockingAdapter` gets a thread of its own, which makes its
-      callbacks.
-    - A :class:`NonBlockingAdapter` has ``async def`` callbacks, made by a
-      task of the event loop that it was entered on.
-    - Any other object with the three callbacks, such as an
-      :class:`InlineAdapter`, is called in the pushing thread, before the
-      push returns.  Its callbacks must be plain ``def`` and quick.
-    """
-    entry = _entry(adapter)
+    """Add an adapter; each push calls it, in the pushing thread."""
     for name in ("on_span_start", "on_span_event", "on_span_end"):
-        method = getattr(entry, name, None)
+        method = getattr(adapter, name, None)
         if (
             not callable(method)
             or inspect.iscoroutinefunction(method)
@@ -322,26 +293,17 @@ def register(
         ):
             raise TypeError(
                 "anyspan.register requires plain def callbacks, "
-                f"not async def: {name}; subclass NonBlockingAdapter for "
-                "async def callbacks, and "
+                f"not async def: {name}; "
                 "decorate generator classes with @adapter"
             )
-    _adapters.append(entry)
+    _adapters.append(cast("AdapterProtocol", adapter))
 
 
 def unregister(
-    adapter: AdapterProtocol | AdapterCallable | NonBlockingAdapter,
+    adapter: AdapterProtocol | AdapterCallable,
 ) -> None:
-    """Remove a previously registered adapter.
-
-    Does not wait for a :class:`BlockingAdapter` or a
-    :class:`NonBlockingAdapter` to deliver what it has queued.  The thread
-    of a blocking adapter delivers it and then ends.
-    """
-    entry = _entry(adapter)
-    _adapters.remove(entry)
-    if isinstance(adapter, BlockingAdapter):
-        entry.stop()
+    """Remove a previously registered adapter."""
+    _adapters.remove(cast("AdapterProtocol", adapter))
 
 
 def is_enabled() -> bool:
@@ -554,11 +516,10 @@ def flush(timeout: float | None = None) -> bool:
 
     Adapters are called before a push returns, so most code never needs
     this.  It matters for an adapter that hands spans on to something
-    else, such as a :class:`BlockingAdapter`, a
-    :class:`NonBlockingAdapter`, or an OpenTelemetry batch processor:
-    call it before a serverless invocation returns, or in a test before
-    reading what such an adapter recorded.  It calls ``flush(timeout)``
-    on each registered adapter that has one.
+    else, such as an OpenTelemetry batch processor: call it before a
+    serverless invocation returns, or in a test before reading what such
+    an adapter recorded.  It calls ``flush(timeout)`` on each registered
+    adapter that has one.
 
     It blocks the calling thread.  In async code, await it in a worker
     thread so the event loop keeps running::
@@ -770,9 +731,7 @@ class InlineAdapter(AdapterProtocol):
     They run before the push returns, in the thread or on the event loop
     that pushes the span, so they must be quick and must not block: keep
     the span in memory, or pass it to a library that sends it from a
-    thread of its own.  For callbacks that block, subclass
-    :class:`BlockingAdapter`; for ``async def`` callbacks, subclass
-    :class:`NonBlockingAdapter`.
+    thread of its own.
 
     The callbacks get the span itself, in the context of the code that
     opened it.  Read it, do not change it, and copy it if you keep it.

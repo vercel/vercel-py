@@ -3,11 +3,11 @@ title: "Write an adapter"
 description: "Send spans to your backend with a class or generator adapter."
 ---
 
-An adapter sends spans to your backend. Write it as a class with three callbacks, or as a generator with the `adapter` decorator, then pass it to `register`. First choose the kind of adapter: `InlineAdapter` for quick callbacks, `BlockingAdapter` for callbacks that block, or `NonBlockingAdapter` for `async def` callbacks. See [Choose the kind of adapter](./slow-adapters.mdx#choose-the-kind-of-adapter).
+An adapter sends spans to your backend. Write it as a class with three callbacks, or as a generator with the `adapter` decorator, then pass it to `register`. anyspan calls an adapter in the code that pushes the span, so its callbacks must be quick.
 
 ## Write a class with three callbacks
 
-Subclass the base class of the kind, and write the callbacks that you need: `on_span_start`, `on_span_event`, and `on_span_end`. The others do nothing.
+Subclass `InlineAdapter`, and write the callbacks that you need: `on_span_start`, `on_span_event`, and `on_span_end`. The others do nothing. Write each callback with `def`. `register` raises `TypeError` for an `async def` callback.
 
 This adapter writes each finished span as one line of JSON to `spans.jsonl`:
 
@@ -17,7 +17,7 @@ import json
 import anyspan
 
 
-class JsonLinesAdapter(anyspan.BlockingAdapter):
+class JsonLinesAdapter(anyspan.InlineAdapter):
     def __init__(self, path: str) -> None:
         self.path = path
 
@@ -30,7 +30,6 @@ class JsonLinesAdapter(anyspan.BlockingAdapter):
 anyspan.register(JsonLinesAdapter("spans.jsonl"))
 with anyspan.span("invoice") as span:
     span.set_attrs(invoice_id="inv_123")
-anyspan.flush()
 with open("spans.jsonl") as file:
     print(json.loads(file.readline())["data"])
 ```
@@ -39,9 +38,9 @@ with open("spans.jsonl") as file:
 {'kind': 'custom', 'attrs': {'invoice_id': 'inv_123'}}
 ```
 
-The callback writes a file, which blocks, so the adapter is a `BlockingAdapter`. anyspan calls it in a thread of its own. The write does not stop the code that opens the span, and it does not stop an event loop. `anyspan.flush()` waits for the write before the script reads the file.
+anyspan calls `on_span_end` before the `with` block exits, so the line is already in `spans.jsonl`. Writing a file blocks the pushing thread and any event loop on it. For a slow backend, queue a copy of the span and deliver it from a worker thread or task. See [Async code and slow adapters](slow-adapters.mdx).
 
-A callback of an `InlineAdapter` gets the span itself: read it, do not change it, and copy it if you keep it. Several threads can push spans at the same time, so the callbacks of an `InlineAdapter` can run at the same time. The callbacks of the other two kinds get a copy and run one at a time.
+A callback gets the span itself. Read it, do not change it, and copy it if you keep it. Several threads can push spans at the same time, so callbacks can run at the same time.
 
 ## Write a generator adapter
 

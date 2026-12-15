@@ -21,12 +21,6 @@ from ._core import (
     use_span,
     use_time,
 )
-from ._delivery import (
-    BlockingAdapter,
-    NonBlockingAdapter,
-    ThreadedAdapter,
-    threaded,
-)
 from .data import (
     FIRST_TOKEN,
     HOOK_CANCELLED,
@@ -51,17 +45,14 @@ __all__ = [
     "AdapterCallable",
     "AdapterMixin",
     "AdapterProtocol",
-    "BlockingAdapter",
     "CustomSpanData",
     "DictSink",
     "InlineAdapter",
-    "NonBlockingAdapter",
     "Sink",
     "Span",
     "SpanData",
     "SpanError",
     "SpanEvent",
-    "ThreadedAdapter",
     "adapter",
     "create_span",
     "current_span",
@@ -72,7 +63,6 @@ __all__ = [
     "register",
     "register_span_data",
     "span",
-    "threaded",
     "unregister",
     "use_random",
     "use_sink",
