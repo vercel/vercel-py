@@ -14,7 +14,7 @@ The project points `proxy.entrypoint` in `vercel.json` at a `module:attribute`, 
 
 A `Proxy` is an ASGI app that sends each request to the first matching route, in registration order, falling back when nothing matches.
 
-[[src/vercel-proxy/vercel/proxy/proxy.py#Proxy]] matches paths with typed placeholders (`str`, `int`, `float`, `uuid`, `path`), and can also match on HTTP methods and host patterns. Matching first tries the path exactly as sent, then with the trailing slash toggled, unless `strict=True`. The fallback continues unmatched requests unchanged by default, or can be a fixed response or a handler.
+[[src/vercel-proxy/vercel/proxy/proxy.py#Proxy]] matches paths with typed placeholders (`str`, `int`, `float`, `uuid`, `path`), and can also match on HTTP methods and host patterns. [[src/vercel-proxy/vercel/proxy/proxy.py#_match_route]] returns lowercase host string captures for case-insensitive host matches, leaving path values and the original header unchanged. Matching first tries the path exactly as sent, then with the trailing slash toggled, unless `strict=True`. The fallback continues unmatched requests unchanged by default, or can be a fixed response or a handler.
 
 Sync handlers run in a worker thread. WebSocket upgrades are routed like bodiless `GET` requests and answered as plain HTTP through the ASGI WebSocket denial-response extension, which the server must support; the destination accepts the socket. Captured path values are decoded, so handlers must quote them before building URLs.
 
