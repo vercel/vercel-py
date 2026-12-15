@@ -1046,7 +1046,9 @@ SANDBOX_GITHUB_CREDENTIAL_ACTIONS: Final[tuple[SandboxGitHubCredentialAction, ..
 
 
 class SandboxGitHubCredential(_InputModel):
-    """Grant Git or GitHub API actions on the listed owner/repository names.
+    """Grant Git or GitHub API actions on specific repositories.
+
+    Omit ``repositories`` to use the HTTPS GitHub repository in ``source``.
 
     ``SANDBOX_GITHUB_CREDENTIAL_ACTIONS`` lists every supported action.
 
@@ -1057,7 +1059,7 @@ class SandboxGitHubCredential(_InputModel):
     ``git:read``.
     """
 
-    repositories: list[str]
+    repositories: list[str] | None = None
     actions: list[SandboxGitHubCredentialAction]
     act_as: str | None = Field(
         default=None,

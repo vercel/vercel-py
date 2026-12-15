@@ -122,6 +122,14 @@ def test_managed_github_grants() -> None:
         )
 
 
+def test_github_credentials_preserve_omission_and_empty_lists() -> None:
+    inferred = sandbox.SandboxGitHubCredential(actions=["git:read"])
+    explicit = sandbox.SandboxGitHubCredential(actions=["git:read"], repositories=[])
+    assert inferred.to_api_dict() == {"actions": ["git:read"]}
+    assert explicit.to_api_dict() == {"actions": ["git:read"], "repositories": []}
+    assert sandbox.SandboxManagedCredentials(github=[]).to_api_dict() == {"github": []}
+
+
 def test_github_credential_actions_lists_every_supported_action() -> None:
     actions = sandbox.SANDBOX_GITHUB_CREDENTIAL_ACTIONS
     assert sandbox.sync.SANDBOX_GITHUB_CREDENTIAL_ACTIONS is actions

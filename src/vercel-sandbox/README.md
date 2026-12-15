@@ -64,6 +64,8 @@ async with session():
         ...
 ```
 
+With an HTTPS GitHub source, omit `repositories` to let the API infer the source repository. Otherwise, provide a nonempty list of `owner/repository` names. The API returns HTTP 400 for `repositories=[]` or omission without an eligible source. Use `github=[]` to create no grants.
+
 Managed GitHub grants are experimental and can be combined with `npm=True`. When a user creates the sandbox, for example with `VERCEL_TOKEN`, omit `act_as` to use that user's connected GitHub account. A caller that is not a user, such as one using a project OIDC token (`VERCEL_OIDC_TOKEN`), must pass `act_as` for any action other than `git:read`.
 
 `sandbox.SANDBOX_GITHUB_CREDENTIAL_ACTIONS` lists every supported action. Request only what the task needs: `git:write` lets the sandbox push, but not change GitHub Actions workflow files (`.github/workflows`) and not force-push. Those need `git:write-workflows` and `git:force-push`, each of which includes `git:write`. Every write action includes `git:read`.

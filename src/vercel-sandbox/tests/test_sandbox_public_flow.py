@@ -519,9 +519,7 @@ async def test_public_create_sandbox_encodes_protocol_and_observed_state(
             "resources": {"vcpus": 2, "memory": 4096},
             "credentials": {
                 "npm": True,
-                "github": [
-                    {"repositories": ["acme/web"], "actions": ["git:read"], "actAs": "@dev"}
-                ],
+                "github": [{"actions": ["git:read"], "actAs": "@dev"}],
             },
             "snapshotExpiration": 86400000,
             "keepLastSnapshots": {
@@ -592,11 +590,7 @@ async def test_public_create_sandbox_encodes_protocol_and_observed_state(
             resources=SandboxResources(vcpus=2, memory=4096),
             credentials=sandbox.SandboxManagedCredentials(
                 npm=True,
-                github=[
-                    sandbox.SandboxGitHubCredential(
-                        repositories=["acme/web"], actions=["git:read"], act_as="@dev"
-                    )
-                ],
+                github=[sandbox.SandboxGitHubCredential(actions=["git:read"], act_as="@dev")],
             ),
             snapshot_expiration=SnapshotExpiration(timedelta(days=1)),
             snapshot_retention=SnapshotRetention(
