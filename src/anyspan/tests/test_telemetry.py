@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import dataclasses
+import gc
 import random
 import time
 from collections.abc import Callable
@@ -18,7 +20,7 @@ from anyspan import ids, use_random
 from .conftest import Recorder
 
 if TYPE_CHECKING:
-    from collections.abc import Generator
+    from collections.abc import AsyncIterator, Generator
 
 
 class LocalSpanData(pydantic.BaseModel):
@@ -172,6 +174,55 @@ def test_out_of_order_close_raises(recorder: Recorder) -> None:
     # The span was still ended for adapters before raising.
     assert [s.name for s in recorder.ended] == ["a"]
     cm_b.__exit__(None, None, None)
+
+
+def test_out_of_order_close_names_ended_stale_span(
+    recorder: Recorder,
+) -> None:
+    async def stream() -> AsyncIterator[int]:
+        with telemetry.span("stream"):
+            yield 0
+            yield 1
+
+    async def run() -> None:
+        loop = asyncio.get_running_loop()
+        loop.set_exception_handler(lambda _loop, _ctx: None)
+        with telemetry.span("turn"):
+            async for _ in stream():
+                break
+            gc.collect()
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+
+    with pytest.raises(RuntimeError, match="closed out of order") as exc:
+        asyncio.run(run())
+
+    message = str(exc.value)
+    assert "The current span is 'stream', which has ended." in message
+    assert "another task or thread" in message
+    assert [s.name for s in recorder.ended] == ["stream", "turn"]
+    assert telemetry.current_span() is None
+
+
+def test_out_of_order_close_in_one_task_claims_no_other_task(
+    recorder: Recorder,
+) -> None:
+    cm_a = telemetry.span("a")
+    cm_b = telemetry.span("b")
+    cm_c = telemetry.span("c")
+    cm_a.__enter__()
+    cm_b.__enter__()
+    cm_c.__enter__()
+    with pytest.raises(RuntimeError, match="closed out of order"):
+        cm_b.__exit__(None, None, None)
+    cm_c.__exit__(None, None, None)
+    with pytest.raises(RuntimeError, match="closed out of order") as exc:
+        cm_a.__exit__(None, None, None)
+
+    message = str(exc.value)
+    assert "The current span is 'b', which has ended." in message
+    assert "it was closed in another task or thread" not in message
+    assert [s.name for s in recorder.ended] == ["b", "c", "a"]
 
 
 def test_failing_adapter_is_isolated(recorder: Recorder) -> None:

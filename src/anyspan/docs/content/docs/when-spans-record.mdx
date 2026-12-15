@@ -128,7 +128,22 @@ parent: True
 ended: ['turn', 'session']
 ```
 
-Open and close the span in the same task. If other spans run beside the span and not inside it, pass `set_as_current=False`.
+A span that makes itself current must end in the task and thread where it started. If other spans run beside the span and not inside it, pass `set_as_current=False`. For a span inside a generator, close the generator in its consumer with `contextlib.aclosing`, or open the span with `set_as_current=False`. With `set_as_current=False`, work inside the generator nests below the parent of the span.
+
+```python
+import contextlib
+import anyspan
+
+async def stream():
+    with anyspan.span("stream"):
+        yield "a"
+
+async def consume():
+    with anyspan.span("turn"):
+        async with contextlib.aclosing(stream()) as chunks:
+            async for _ in chunks:
+                break
+```
 
 ### Use `create_span` with `try` and `finally`
 

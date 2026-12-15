@@ -664,6 +664,9 @@ def span(
     work done while it is open parents to *its* parent instead. Use it for
     a span that stays open while other work runs beside it, for example a
     streaming response, so that work does not become its child.
+
+    A current span must end in its opening task and thread. Close a generator
+    with ``contextlib.aclosing`` or open the span with ``set_as_current=False``.
     """
     # type checkers can't apply ``scope``
     # to an overloaded function directly.
@@ -708,9 +711,18 @@ def _span_impl(
         # a span that set itself as current must be closed while it is
         # still current, in the task that opened it.
         misordered = False
+        stale = ""
         if token is not None:
-            if _current.get() is not sp:
+            current = _current.get()
+            if current is not sp:
                 misordered = True
+                if current is not None and current.ended_at is not None:
+                    stale = (
+                        f" The current span is {current.name!r}, which has "
+                        "ended. A span stays current after its end if it "
+                        "ends out of order, or in another task or thread, "
+                        "as the span of an abandoned generator does."
+                    )
             else:
                 try:
                     _current.reset(token)
@@ -726,7 +738,7 @@ def _span_impl(
                 "task than it was opened in. A span that sets itself "
                 "as current must be closed innermost-first in the "
                 "opening task; open overlapping spans with "
-                "set_as_current=False."
+                "set_as_current=False." + stale
             )
 
 
