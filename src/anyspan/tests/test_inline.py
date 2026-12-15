@@ -279,3 +279,57 @@ def test_a_forked_child_does_not_repeat_the_parents_ids() -> None:
     os.close(read)
     assert child_id
     assert child_id != ids.generate_id()
+
+
+def test_register_same_adapter_twice_keeps_one_entry() -> None:
+    calls: list[str] = []
+
+    class Counter(anyspan.InlineAdapter):
+        __hash__ = None  # type: ignore[assignment]
+
+        def __eq__(self, other: object) -> bool:
+            return isinstance(other, Counter)
+
+        def on_span_start(self, span: anyspan.Span, /) -> None:
+            calls.append(f"start:{span.name}")
+
+        def on_span_event(
+            self, span: anyspan.Span, event: anyspan.SpanEvent, /
+        ) -> None:
+            calls.append(f"event:{event.name}")
+
+        def on_span_end(self, span: anyspan.Span, /) -> None:
+            calls.append(f"end:{span.name}")
+
+    first = Counter()
+    second = Counter()
+    anyspan.register(first)
+    anyspan.register(first)
+    try:
+        with anyspan.span("work") as sp:
+            sp.add_event("tick")
+            sp.push()
+    finally:
+        anyspan.unregister(first)
+
+    with pytest.raises(ValueError):
+        anyspan.unregister(first)
+
+    assert calls == ["start:work", "event:tick", "end:work"]
+
+    calls.clear()
+    anyspan.register(first)
+    anyspan.register(second)
+    try:
+        with anyspan.span("both"):
+            pass
+    finally:
+        anyspan.unregister(second)
+        anyspan.unregister(first)
+
+    assert calls == [
+        "start:both",
+        "start:both",
+        "end:both",
+        "end:both",
+    ]

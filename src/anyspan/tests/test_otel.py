@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -377,3 +378,34 @@ def test_span_inside_raw_span_keeps_ambient_otel_parent(
     assert raw.parent.span_id == spans["a"].context.span_id
     assert child.parent is not None
     assert child.parent.span_id == raw.context.span_id
+
+
+def test_register_same_otel_adapter_twice_exports_once(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    adapter = otel.OtelAdapter(tracer_provider=provider)
+    telemetry.register(adapter)
+    telemetry.register(adapter)
+    try:
+        with (
+            caplog.at_level(logging.WARNING),
+            telemetry.span("outer"),
+            telemetry.span("inner"),
+        ):
+            pass
+    finally:
+        telemetry.unregister(adapter)
+
+    with pytest.raises(ValueError):
+        telemetry.unregister(adapter)
+
+    finished = exporter.get_finished_spans()
+    assert len(finished) == 2
+    by_name = {s.name: s for s in finished}
+    assert by_name["outer"].parent is None
+    assert by_name["inner"].parent is not None
+    assert by_name["inner"].parent.span_id == by_name["outer"].context.span_id
+    assert caplog.records == []

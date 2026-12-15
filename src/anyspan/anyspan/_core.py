@@ -283,7 +283,11 @@ def current_span() -> Span | None:
 def register(
     adapter: AdapterProtocol | AdapterCallable,
 ) -> None:
-    """Add an adapter; each push calls it, in the pushing thread."""
+    """Add an adapter; each push calls it, in the pushing thread.
+
+    Registering an adapter object that is already registered does
+    nothing.
+    """
     for name in ("on_span_start", "on_span_event", "on_span_end"):
         method = getattr(adapter, name, None)
         if (
@@ -296,6 +300,8 @@ def register(
                 f"not async def: {name}; "
                 "decorate generator classes with @adapter"
             )
+    if any(entry is adapter for entry in _adapters):
+        return
     _adapters.append(cast("AdapterProtocol", adapter))
 
 

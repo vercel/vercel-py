@@ -18,7 +18,7 @@ This page lists each public name of `anyspan`, and the console and OpenTelemetry
 
 - `anyspan.register(adapter)`
 
-Adds an adapter. Recording is then on for all code. Each push calls the adapter, in the pushing thread. Raises `TypeError` if a callback is missing or is an `async def`.
+Adds an adapter. Recording is then on for all code. Each push calls the adapter, in the pushing thread. Raises `TypeError` if a callback is missing or is an `async def`. Registering an adapter object that is already registered does nothing.
 
 ### `unregister`
 
