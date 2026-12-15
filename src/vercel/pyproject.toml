@@ -20,7 +20,6 @@ dependencies = [
     "pydantic>=2.7.0,<3",
     "anyio>=4.11.0,<5",
     "python-dotenv>=1.0.0,<2",
-    "websockets>=12.0,<17",
     "vercel-blob>=0.5.0,<0.7.0",
     "vercel-cache>=0.6.0",
     "vercel-cron>=0.1.0",
