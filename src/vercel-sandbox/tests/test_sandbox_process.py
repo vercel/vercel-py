@@ -908,7 +908,7 @@ def test_sync_run_command_closes_response_when_sink_flush_fails(
 @pytest.mark.parametrize(
     ("records", "error", "match"),
     [
-        ([b"\xff"], sandbox.SandboxResponseError, "malformed CBOR"),
+        ([b"\x1c"], sandbox.SandboxResponseError, "malformed CBOR"),
         (["not-an-item"], sandbox.SandboxResponseError, "malformed item"),
         ([_process_response(), [7, b""]], sandbox.SandboxResponseError, "unexpected item"),
         (
