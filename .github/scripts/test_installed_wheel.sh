@@ -428,6 +428,9 @@ if [ -n "$pytest_filter" ]; then
 fi
 
 if [ -d "$test_root/tests" ]; then
+    if [ -n "${VERCEL_TEST_CONSTRAINTS:-}" ]; then
+        printf '%s\n' "-c $VERCEL_TEST_CONSTRAINTS" >> "$test_root/requirements.txt"
+    fi
     # shellcheck disable=SC2086
     uv run \
         --no-cache \
@@ -436,7 +439,7 @@ if [ -d "$test_root/tests" ]; then
         --directory "$test_root" \
         --with "$wheel_path" \
         --with pytest \
-        --with "${VERCEL_TEST_ANYIO:-anyio>=4.11.0,<5}" \
+        --with "anyio>=4.11.0,<5" \
         --with-requirements "$test_root/requirements.txt" \
         $extra_wheel_args \
         pytest \

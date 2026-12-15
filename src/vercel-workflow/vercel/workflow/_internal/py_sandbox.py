@@ -917,6 +917,8 @@ def clear_pydantic_generics_cache(context: SandboxCleanupContext) -> None:
     generics = _real_sys_modules.get("pydantic._internal._generics")
     if generics is not None:
         cache = getattr(generics, "_GENERIC_TYPES_CACHE", None)
+        if isinstance(cache, contextvars.ContextVar):
+            cache = cache.get(None)
         if cache is not None:
             cache.clear()
 
