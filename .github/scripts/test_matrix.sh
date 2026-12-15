@@ -42,18 +42,43 @@ run_cell() {
 
 total=$((${#versions[@]} * ${#bounds[@]}))
 failed=0
+summary=${GITHUB_STEP_SUMMARY:-/dev/null}
+report="$RUNNER_TEMP/failed-tasks.txt"
+{
+    echo "### ${RUNNER_OS:-local} $mode matrix"
+    echo
+    if [[ $mode == upgrade ]]; then
+        echo '| Python | Upgrade |'
+        echo '| --- | --- |'
+    else
+        echo '| Python | Lowest | Latest |'
+        echo '| --- | --- | --- |'
+    fi
+} >> "$summary"
+
 for python in "${versions[@]}"; do
+    row="| $python |"
     for bound in "${bounds[@]}"; do
         label="Python $python / $bound"
         echo "::group::$label"
-        (set -e; run_cell)
+        : > "$report"
+        (
+            set -e
+            export WORKSPACE_POE_FAILED_TASKS="$report"
+            run_cell
+        )
         status=$?
         echo '::endgroup::'
+        result=Passed
         if ((status)); then
-            echo "::error title=$label::$mode failed on ${RUNNER_OS:-local} (exit $status)"
+            tasks=$(<"$report")
+            result="Failed: ${tasks:-exit $status}"
+            echo "::error title=$label::${RUNNER_OS:-local} $mode — $result"
             failed=$((failed + 1))
         fi
+        row+=" $result |"
     done
+    echo "$row" >> "$summary"
 done
 echo "::notice title=${RUNNER_OS:-local} $mode matrix::$((total - failed)) of $total combinations passed."
 exit "$((failed > 0))"

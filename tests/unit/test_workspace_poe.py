@@ -401,7 +401,9 @@ def test_failure_tail_lines_use_status_detail_for_quiet_entries() -> None:
     assert workspace_poe.failure_tail_lines(entries) == ["F401 imported but unused"]
 
 
-def test_print_failure_summary_uses_category_and_subject(capsys) -> None:
+def test_print_failure_summary_uses_category_and_subject(capsys, monkeypatch, tmp_path) -> None:
+    report = tmp_path / "failed-tasks"
+    monkeypatch.setenv("WORKSPACE_POE_FAILED_TASKS", str(report))
     process = SimpleNamespace(
         success=False,
         spec=SimpleNamespace(category="test", subject="root", name="test/root", process=None),
@@ -410,7 +412,8 @@ def test_print_failure_summary_uses_category_and_subject(capsys) -> None:
         exit_code=1,
     )
 
-    workspace_poe.print_failure_summary((process,))
+    workspace_poe.print_failure_summary((process, SimpleNamespace(success=True)))
+    assert report.read_text() == "root"
 
     captured = capsys.readouterr()
     assert "==> test/root" in captured.err
