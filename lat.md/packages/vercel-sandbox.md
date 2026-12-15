@@ -198,7 +198,7 @@ Sandbox imports [[vercel-drives]] internals for this, so it bounds that dependen
 
 ## Interactive PTY sessions
 
-PTY sessions run over a WebSocket and expose terminal I/O as the native byte stream of each mode.
+PTY sessions run over a WebSocket and expose terminal I/O as the native byte stream of each mode. [[src/vercel-sandbox/pyproject.toml]] requires HTTPX2 2.6 or later for the `ws` extra.
 
 [[src/vercel-sandbox/vercel/sandbox/_internal/interactive_session.py]] implements the framing and transport. The async session's stream is an AnyIO `ByteStream` ([[src/vercel-sandbox/vercel/sandbox/_internal/async_runtime.py#InteractiveStream]]); the sync one is an `io.RawIOBase` ([[src/vercel-sandbox/vercel/sandbox/_internal/sync_runtime.py#SyncInteractiveStream]]).
 
