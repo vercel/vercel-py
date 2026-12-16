@@ -8,10 +8,13 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from lograil import Remap
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 RESOLVER = SCRIPT_DIR / "workspace_poe_resolve.py"
@@ -508,6 +511,9 @@ def print_failure_summary(processes: Sequence[Any]) -> None:
     failed = [process for process in processes if not process.success]
     if not failed:
         return
+    if report := os.environ.get("WORKSPACE_POE_FAILED_TASKS"):
+        tasks = sorted(process.spec.name.removeprefix("test/") for process in failed)
+        Path(report).write_text(", ".join(tasks), encoding="utf-8")
     print("\nFailures:", file=sys.stderr)
     for process in failed:
         spec = process.spec
@@ -572,7 +578,7 @@ def _quiet_entry(entry: dict[str, Any]) -> dict[str, Any]:
     return entry
 
 
-def _ggt_entry_remap() -> Callable[[dict[str, Any]], dict[str, Any]]:
+def _ggt_entry_remap() -> Remap:
     """Keep package identity and retain failures past lograil's bounded tail."""
     failures: list[str] = []
 

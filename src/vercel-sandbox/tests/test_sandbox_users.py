@@ -7,6 +7,8 @@ import re
 import subprocess
 import sys
 import tarfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import timedelta
 from inspect import isawaitable, iscoroutinefunction, signature
 from typing import TYPE_CHECKING, Any
@@ -308,6 +310,18 @@ def test_selection_is_lazy_and_handle_properties_are_read_only(username: str) ->
             assert isinstance(user.fs, fs_protocol)
 
 
+@contextmanager
+def _warns_about_process_alias(legacy: str, promoted: str) -> Iterator[None]:
+    message = re.compile(rf"{legacy}.*{promoted}")
+    with pytest.warns(DeprecationWarning, match=message) as caught:
+        yield
+    assert [
+        w.filename
+        for w in caught
+        if issubclass(w.category, DeprecationWarning) and message.search(str(w.message))
+    ] == [__file__]
+
+
 @pytest.mark.parametrize("legacy", ["run_process", "create_process"])
 @pytest.mark.parametrize("fails", [False, True], ids=["returns", "raises"])
 async def test_deprecated_process_methods_preserve_command_contract(
@@ -342,7 +356,7 @@ async def test_deprecated_process_methods_preserve_command_contract(
             )
             with monkeypatch.context() as patch:
                 patch.setattr(type(handle), promoted, delegate)
-                with pytest.warns(DeprecationWarning, match=rf"{legacy}.*{promoted}") as warnings:
+                with _warns_about_process_alias(legacy, promoted):
                     if fails:
                         with pytest.raises(RuntimeError) as raised:
                             value = old_method("python", ("-V",), **kwargs)
@@ -354,8 +368,6 @@ async def test_deprecated_process_methods_preserve_command_contract(
                         if isawaitable(value):
                             value = await value
                         assert value is result
-                assert len(warnings) == 1
-                assert warnings[0].filename == __file__
             delegate.assert_called_once_with("python", ("-V",), **kwargs)
             if isinstance(delegate, AsyncMock):
                 delegate.assert_awaited_once()
@@ -380,7 +392,7 @@ async def test_deprecated_process_lookups_delegate_to_commands(
             kwargs = {"process_id": "cmd_test", "wait": True} if legacy == "get_process" else {}
             with monkeypatch.context() as patch:
                 patch.setattr(type(handle), promoted, delegate)
-                with pytest.warns(DeprecationWarning, match=rf"{legacy}.*{promoted}") as warnings:
+                with _warns_about_process_alias(legacy, promoted):
                     if fails:
                         with pytest.raises(RuntimeError) as raised:
                             value = old_method(**kwargs)
@@ -392,8 +404,6 @@ async def test_deprecated_process_lookups_delegate_to_commands(
                         if isawaitable(value):
                             value = await value
                         assert value is result
-                assert len(warnings) == 1
-                assert warnings[0].filename == __file__
             if legacy == "get_process":
                 delegate.assert_called_once_with("cmd_test", wait=True)
             else:

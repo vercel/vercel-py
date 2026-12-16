@@ -11,6 +11,14 @@ import pytest
 from scripts import bundle_release, publish, release, workspace
 
 
+@pytest.fixture(autouse=True)
+def publish_summary(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    # The CLI subprocesses inherit this too. Never publish simulated failures to CI.
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    return summary
+
+
 def package(
     name: str,
     *,
@@ -140,7 +148,7 @@ def test_bundle_build_and_verification_must_both_finish_before_plan_completion(
 
 
 def test_publish_failure_blocks_dependents_but_allows_independent_packages(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, publish_summary: Path
 ) -> None:
     release_plan = plan(
         package("base"),
@@ -165,6 +173,7 @@ def test_publish_failure_blocks_dependents_but_allows_independent_packages(
         == 1
     )
     assert calls == ["base", "independent"]
+    assert "1 succeeded, 1 failed, 1 blocked" in publish_summary.read_text(encoding="utf-8")
     text = output.read_text(encoding="utf-8")
     assert "independent-v1.0.0" in text
     assert "base-v1.0.0" not in text

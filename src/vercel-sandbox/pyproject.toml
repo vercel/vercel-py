@@ -27,7 +27,7 @@ dependencies = [
     "vercel-oidc>=0.6.0",
     "anyio>=4.11.0,<5",
     "cbor2>=6.0,<7",
-    "httpx2[ws]>=2",
+    "httpx2[ws]>=2.6",
     "pydantic>=2.7.0,<3",
 ]
 
