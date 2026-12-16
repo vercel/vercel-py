@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.13.7 - 2026-12-16
+
+### Internal
+
+- The cron helpers now ship in the separate `vercel-cron` distribution, which
+  `vercel` depends on, so `vercel.cron` imports keep working without installing
+  anything extra. (#581)
+
+- The REST API clients (`vercel.deployments`, `vercel.projects`,
+  `vercel.project_routes`, and `vercel.client`) now ship in the separate
+  `vercel-platform` distribution, which `vercel` depends on, so their imports keep
+  working without installing anything extra. (#582)
+
+- Drop the unused `websockets` dependency. (#607)
+
 ## 0.13.6 - 2026-12-11
 
 - Update dependencies.

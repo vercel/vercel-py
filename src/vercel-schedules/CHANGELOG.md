@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.5 - 2026-12-16
+
+- Update dependencies.
+
 ## 0.1.4 - 2026-12-11
 
 - Update dependencies.

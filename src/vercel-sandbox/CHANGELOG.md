@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.5.0 - 2026-12-16
+
+### Features
+
+- Request repository-scoped GitHub access during sandbox creation, independently or alongside npm credentials. `SANDBOX_GITHUB_CREDENTIAL_ACTIONS` lists the supported actions. (#579)
+
+### Bug Fixes
+
+- Require HTTPX2 2.6 or later so minimal installations include WebSocket support for interactive sessions. (#606)
+
 ## 1.4.1 - 2026-12-11
 
 ### Bug Fixes
