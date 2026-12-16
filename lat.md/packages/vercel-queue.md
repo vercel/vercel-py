@@ -18,6 +18,8 @@ The queue client carries its own HTTP layer rather than the shared [[vercel-inte
 
 [[src/vercel-queue/vercel/queue/_internal/client.py#BaseQueueClient]] holds the business logic, and the async [[src/vercel-queue/vercel/queue/_internal/client.py#QueueClient]] and [[src/vercel-queue/vercel/queue/_internal/client_sync.py#QueueClient|sync QueueClient]] specialize it. The sync client runs the shared coroutines through the package's own [[src/vercel-queue/vercel/queue/_internal/asynctools.py#iter_coroutine]]. Requests go through [[src/vercel-queue/vercel/queue/_internal/http.py#BaseQueueRuntime]], which accepts any HTTPX-compatible client factory. It parses multipart receive responses and streams bodies itself, and borrows only the legacy `httpx` client detection from [[vercel-internal-core]].
 
+[[src/vercel-queue/vercel/queue/_internal/multipart.py#_MultipartParser]] passes header count and size limits to `python-multipart`. The minimum in [[src/vercel-queue/pyproject.toml]] is the first release that accepts both limits.
+
 Configuration resolves from arguments first, then the environment:
 
 - [[src/vercel-queue/vercel/queue/_internal/config.py#resolve_region]] uses `VERCEL_REGION`.
@@ -79,5 +81,7 @@ Off Vercel, or for self-hosted workers, consumers poll the service instead of be
 An in-process emulation of the queue service exercises the same client, push, lease, and acknowledgement paths without a deployment.
 
 [[src/vercel-queue/vercel/queue/_internal/embedded.py#embedded_queue_service]] runs [[src/vercel-queue/vercel/queue/_internal/embedded.py#EmbeddedQueueServer]] with a dispatcher that invokes subscribers through `accept_and_handle`, using synthetic push headers. Failures retry through lease expiry or visibility changes, just as they do in production. [[vercel-workflow]]'s local world is built on it.
+
+Like the service, [[src/vercel-queue/vercel/queue/_internal/embedded.py#EmbeddedQueueServer#put]] deduplicates by idempotency key alone within a topic and deployment, whatever the payload, for as long as the original message lives. A duplicate is never delivered, and receiving it by ID redirects to the original.
 
 The [[src/vercel-queue/vercel/queue/testing/pytest.py#embedded_queue_server]] fixture shares one server per test session and resets it between tests. If that server stops serving mid-session, the fixture fails each later test with the reason it stopped ([[src/vercel-queue/vercel/queue/_internal/embedded.py#EmbeddedQueueDevServer#ensure_running]]), rather than letting them fail one by one on connection errors. The `devserver` extra serves the same emulation over HTTP (`python -m vercel.queue.devserver`) for cross-process and cross-language development.

@@ -23,7 +23,6 @@ from vercel.sandbox._internal.models import (
     NetworkPolicyReadback,
     RemotePath,
     SandboxMount,
-    SandboxProcesses,
     SandboxStatus,
     SessionStopReason,
     _WriteFile,
@@ -462,15 +461,6 @@ class RuntimeSessionHandleBase:
         """
         return self._payload.stop_reason
 
-    @property
-    def processes_restored(self) -> bool | None:
-        """Whether processes saved by the previous session were restored.
-
-        ``None`` when the sandbox does not preserve processes or the service
-        did not report a restore outcome.
-        """
-        return self._payload.processes_restored
-
     def _apply_payload(self, payload: SandboxRuntimeSessionState) -> None:
         if payload.id != self._payload.id:
             raise SandboxResponseError(
@@ -560,15 +550,6 @@ class SandboxHandleBase(Generic[RuntimeSessionHandleT]):
     @property
     def persistent(self) -> bool | None:
         return self._payload.persistent
-
-    @property
-    def processes(self) -> SandboxProcesses | None:
-        """What the sandbox does with running processes across a stop.
-
-        ``"preserve"`` keeps running processes for the next session. ``None``
-        or ``"stop"`` stops them when the session stops.
-        """
-        return self._payload.processes
 
     @property
     def current_snapshot_id(self) -> str | None:

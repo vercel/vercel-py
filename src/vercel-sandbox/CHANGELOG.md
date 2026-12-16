@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.4.1 - 2026-12-11
+
+### Bug Fixes
+
+- Remove unreleased Sandbox process-preservation API surface (`persistent="processes"`, `Sandbox.processes`, and `SandboxRuntimeSession.processes_restored`); `persistent` is a plain `bool` again. (#595)
+- Use the shared binary reader for filesystem reads and validate readinto destinations before consuming bytes. (#594)
+
+## 1.4.0 - 2026-12-07
+
+### Features
+
+- Request managed AI Gateway access during sandbox creation with `ai_gateway=True`. (#578)
+
 ## 1.3.0 - 2026-12-03
 
 ### Features

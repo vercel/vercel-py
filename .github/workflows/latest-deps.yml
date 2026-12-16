@@ -9,18 +9,14 @@ permissions: {}
 
 jobs:
   lint-test-and-build:
-    name: latest deps (py${{ matrix.python-version }})
+    name: Latest dependencies
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 60
     environment:
       name: ci
       deployment: false
     permissions:
       contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ["3.11", "3.12", "3.13", "3.14", "3.15"]
     env:
       BLOB_READ_WRITE_TOKEN: ${{ secrets.BLOB_READ_WRITE_TOKEN }}
       VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
@@ -28,25 +24,32 @@ jobs:
       VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
     steps:
       - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Install uv
-        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+        id: setup
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: '0.13.5'
           enable-cache: false
 
-      - name: Sync dependencies
-        run: uv sync --all-packages --upgrade --python ${{ matrix.python-version }}
-
-      - name: Run tests, including lint and typecheck
-        run: ./scripts/test.sh
-
-      - name: Test examples
-        if: matrix.python-version == '3.12'
-        run: uv run poe test-examples
-
-      - name: Build package
-        run: ./scripts/build.sh
+      - name: Python 3.11 / upgrade
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: bash .github/scripts/test_matrix.sh upgrade 3.11 upgrade
+      - name: Python 3.12 / upgrade
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: bash .github/scripts/test_matrix.sh upgrade 3.12 upgrade
+      - name: Python 3.13 / upgrade
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: bash .github/scripts/test_matrix.sh upgrade 3.13 upgrade
+      - name: Python 3.14 / upgrade
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: bash .github/scripts/test_matrix.sh upgrade 3.14 upgrade
+      - name: Python 3.15 / upgrade
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: bash .github/scripts/test_matrix.sh upgrade 3.15 upgrade
+      - name: Summarize matrix
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: bash .github/scripts/test_matrix.sh upgrade summary

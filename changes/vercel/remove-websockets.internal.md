@@ -1,0 +1,1 @@
+Drop the unused `websockets` dependency.

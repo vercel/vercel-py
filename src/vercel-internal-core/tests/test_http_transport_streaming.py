@@ -1,4 +1,6 @@
+import asyncio
 import threading
+from datetime import timedelta
 from typing import cast
 
 import anyio
@@ -214,6 +216,76 @@ async def test_async_response_read_consumes_remaining_body_and_closes(
     assert stream.response.status_code == 202
     assert stream.response.headers["x-result"] == "ok"
     assert body.closed
+
+
+@pytest.mark.parametrize("read", [True, False])
+def test_sync_response_elapsed_after_read_or_close(read: bool) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, stream=_SyncChunks([b"data"]))
+
+    with SyncTransport(httpx.Client(transport=httpx.MockTransport(handler))) as transport:
+        stream = iter_coroutine(transport.open_response_stream("GET", "https://example.com"))
+        with pytest.raises(RuntimeError, match="elapsed"):
+            _ = stream.response.elapsed
+        if read:
+            assert iter_coroutine(stream.read()) == b"data"
+        else:
+            iter_coroutine(stream.aclose())
+        assert stream.response.elapsed >= timedelta(0)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("read", [True, False])
+async def test_async_response_elapsed_after_read_or_close(read: bool) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, stream=_AsyncChunks([b"data"]))
+
+    async with AsyncTransport(
+        httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    ) as transport:
+        stream = await transport.open_response_stream("GET", "https://example.com")
+        with pytest.raises(RuntimeError, match="elapsed"):
+            _ = stream.response.elapsed
+        if read:
+            assert await stream.read() == b"data"
+        else:
+            await stream.aclose()
+        assert stream.response.elapsed >= timedelta(0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("read", [True, False])
+async def test_native_cancellation_during_response_cleanup(read: bool) -> None:
+    closing = asyncio.Event()
+    release = asyncio.Event()
+
+    class PausedClose(_AsyncChunks):
+        calls = 0
+
+        async def aclose(self) -> None:
+            self.calls += 1
+            closing.set()
+            await release.wait()
+            await super().aclose()
+
+    body = PausedClose([b"data"])
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, stream=body)
+
+    async with AsyncTransport(
+        httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    ) as transport:
+        stream = await transport.open_response_stream("GET", "https://example.com")
+        task = asyncio.create_task(stream.read() if read else stream.aclose())
+        await asyncio.wait_for(closing.wait(), timeout=5)
+        task.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert body.closed
+        assert body.calls == 1
+        assert stream.response.is_closed
 
 
 def test_sync_response_read_closes_on_failure() -> None:

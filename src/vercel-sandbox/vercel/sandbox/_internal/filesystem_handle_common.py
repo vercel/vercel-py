@@ -65,13 +65,6 @@ def _validate_open_options(
     )
 
 
-def _validate_read_size(size: int) -> None:
-    if not isinstance(size, int):
-        raise TypeError("size must be an integer")
-    if size < -1:
-        raise ValueError("size must be -1 or non-negative")
-
-
 class _ExactSizeValidator:
     __slots__ = ("_declared", "_name", "_written")
 

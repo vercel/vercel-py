@@ -17,7 +17,17 @@ from typing import Protocol, TypeAlias, cast
 
 import anyio
 
+from vercel._internal.core.buffered_byte_reader import BufferedByteReader, ByteChunkSource
 from vercel._internal.core.polyfills import Buffer
+
+
+async def _close_byte_source_inline(source: ByteChunkSource) -> None:
+    await source.aclose()
+
+
+async def _close_byte_source_shielded(source: ByteChunkSource) -> None:
+    with anyio.CancelScope(shield=True):
+        await source.aclose()
 
 
 class SyncByteReader(Protocol):
@@ -200,6 +210,11 @@ class SyncByteStreamRuntime:
             raise TypeError("sync byte stream runtime does not support async readers")
         return _SyncReader(cast(SyncByteReader, source))
 
+    @staticmethod
+    def buffered_reader(source: ByteChunkSource) -> BufferedByteReader:
+        """Take ownership of an open, non-suspending chunk source."""
+        return BufferedByteReader(source, close_source=_close_byte_source_inline)
+
     def temporary_file(self) -> AbstractAsyncContextManager[StagingByteFile]:
         return _sync_temporary_file()
 
@@ -221,6 +236,11 @@ class AsyncByteStreamRuntime:
         if not inspect.iscoroutinefunction(read):
             raise TypeError("async byte stream runtime does not support sync readers")
         return _AsyncReader(source)
+
+    @staticmethod
+    def buffered_reader(source: ByteChunkSource) -> BufferedByteReader:
+        """Take ownership of an open chunk source with cancellation-safe cleanup."""
+        return BufferedByteReader(source, close_source=_close_byte_source_shielded)
 
     def temporary_file(self) -> AbstractAsyncContextManager[StagingByteFile]:
         return cast(

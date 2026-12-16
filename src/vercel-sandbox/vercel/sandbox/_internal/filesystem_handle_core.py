@@ -4,15 +4,12 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Any, TypeVar, cast
 
-from vercel._internal.core.byte_stream import (
-    StagingFileRuntime,
-)
+from vercel._internal.core.buffered_byte_reader import BufferedByteReader, validate_read_size
 from vercel._internal.core.http import StreamingResponse
 from vercel.sandbox._internal.filesystem_handle_common import (
     _HandleInfo,
     _TextEncoder,
     _TextReadBuffer,
-    _validate_read_size,
 )
 from vercel.sandbox._internal.filesystem_write import (
     _BoundWrite,
@@ -70,14 +67,12 @@ class FilesystemHandleBinding:
         self,
         *,
         service: SandboxService,
-        runtime: StagingFileRuntime,
         execution: FilesystemOperationBinding,
         write_files_cwd: Callable[[RemotePath | None], str],
         path: str,
         cwd: RemotePath | None,
     ) -> None:
         self.service = service
-        self.runtime = runtime
         self._execution = execution
         self._write_files_cwd = write_files_cwd
         self.path = path
@@ -109,7 +104,7 @@ class FilesystemHandleBinding:
         if size is None:
             return _SpooledWriteTargetSource(
                 name=self.path,
-                runtime=self.runtime,
+                runtime=self.service.byte_stream_runtime,
                 execution=self._execution.execute,
                 bound_write=self.bound_write,
                 permissions=permissions,
@@ -130,79 +125,37 @@ class BinaryReaderCore(_HandleInfo):
     def __init__(self, binding: FilesystemHandleBinding) -> None:
         super().__init__(binding.path, "rb")
         self._binding = binding
-        self._response: StreamingResponse | None = None
-        self._buffer = bytearray()
-        self._eof = False
+        self._reader: BufferedByteReader | None = None
 
     async def enter(self) -> None:
         self._enter()
         try:
-            self._response = await self._binding.open_response()
+            source = await self._binding.open_response()
+            self._reader = self._binding.service.byte_stream_runtime.buffered_reader(source)
         except BaseException:
             self._mark_closed()
             raise
-
-    async def _pump(self) -> None:
-        if self._eof:
-            return
-        assert self._response is not None
-        try:
-            chunk = await anext(self._response)
-        except StopAsyncIteration:
-            self._eof = True
-            await self._close_response()
-        except BaseException:
-            self._eof = True
-            await self._close_response()
-            raise
-        else:
-            self._buffer.extend(chunk)
 
     async def read(self, size: int = -1) -> bytes:
         self._ensure_active()
-        _validate_read_size(size)
-        while not self._eof and (size < 0 or len(self._buffer) < size):
-            await self._pump()
-        if size < 0:
-            result = bytes(self._buffer)
-            self._buffer.clear()
-            return result
-        result = bytes(self._buffer[:size])
-        del self._buffer[:size]
-        return result
+        assert self._reader is not None
+        return await self._reader.read(size)
 
     async def readline(self, size: int = -1) -> bytes:
         self._ensure_active()
-        _validate_read_size(size)
-        while True:
-            limit = len(self._buffer) if size < 0 else min(size, len(self._buffer))
-            newline = self._buffer.find(b"\n", 0, limit)
-            if newline >= 0:
-                return await self.read(newline + 1)
-            if (size >= 0 and len(self._buffer) >= size) or self._eof:
-                return await self.read(limit)
-            await self._pump()
+        assert self._reader is not None
+        return await self._reader.readline(size)
 
     async def readinto(self, buffer: object) -> int:
         self._ensure_active()
-        view = memoryview(buffer)  # type: ignore[arg-type]
-        if view.readonly:
-            raise TypeError("readinto() argument must be read-write bytes-like object")
-        data = await self.read(view.nbytes)
-        view.cast("B")[: len(data)] = data
-        return len(data)
-
-    async def _close_response(self) -> None:
-        response, self._response = self._response, None
-        if response is not None:
-            await response.aclose()
+        assert self._reader is not None
+        return await self._reader.readinto(buffer)
 
     async def close(self) -> None:
         if not self.closed:
-            self._buffer.clear()
-            self._eof = True
-            await self._close_response()
             self._mark_closed()
+            if self._reader is not None:
+                await self._reader.aclose()
 
 
 class TextReaderCore(_HandleInfo):
@@ -231,14 +184,14 @@ class TextReaderCore(_HandleInfo):
 
     async def read(self, size: int = -1) -> str:
         self._ensure_active()
-        _validate_read_size(size)
+        validate_read_size(size)
         while not self._text._eof and (size < 0 or len(self._text._buffer) < size):
             await self._pump()
         return self._text.take(size)
 
     async def readline(self, size: int = -1) -> str:
         self._ensure_active()
-        _validate_read_size(size)
+        validate_read_size(size)
         while True:
             end = self._text.line_end(size)
             if end is not None:
@@ -250,8 +203,8 @@ class TextReaderCore(_HandleInfo):
 
     async def close(self) -> None:
         if not self.closed:
-            await self._binary.close()
             self._mark_closed()
+            await self._binary.close()
 
 
 class BinaryWriterCore(_HandleInfo):

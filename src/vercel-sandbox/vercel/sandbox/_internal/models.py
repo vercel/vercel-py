@@ -15,6 +15,7 @@ from typing import (
     TypeAlias,
     TypeVar,
     cast,
+    get_args,
 )
 
 from pydantic import (
@@ -44,8 +45,6 @@ NO_PRIVATE_PARAMETERS: Final[PrivateSandboxParameters] = MappingProxyType({})
 DurationInput: TypeAlias = int | float | timedelta | None
 FailoverRegionsInput: TypeAlias = Iterable[str] | None
 RemotePath: TypeAlias = str | PurePosixPath
-SandboxPersistence: TypeAlias = bool | Literal["processes"]
-SandboxProcesses: TypeAlias = Literal["preserve", "stop"]
 _MIN_SNAPSHOT_EXPIRATION = timedelta(days=1)
 _MAX_SNAPSHOT_EXPIRATION = timedelta(days=365 * 10)
 _ZERO_DELTA = timedelta(0)
@@ -1019,6 +1018,54 @@ def validate_architecture(
     return architecture
 
 
+SandboxGitHubCredentialAction: TypeAlias = Literal[
+    "git:read",
+    "git:write",
+    "git:write-workflows",
+    "git:force-push",
+    "github:pull-request:create",
+    "github:pull-request:get",
+    "github:pull-request:update",
+    "github:pull-request:comment",
+    "github:issues:read",
+    "github:issues:create",
+    "github:issues:update",
+    "github:issues:comment",
+    "github:labels:read",
+    "github:labels:write",
+    "github:ci-status:read",
+    "github:repository:read",
+    "github:repository-permissions:read",
+]
+
+SANDBOX_GITHUB_CREDENTIAL_ACTIONS: Final[tuple[SandboxGitHubCredentialAction, ...]] = get_args(
+    SandboxGitHubCredentialAction
+)
+
+
+class SandboxGitHubCredential(_InputModel):
+    """Grant Git or GitHub API actions on specific repositories.
+
+    Omit ``repositories`` to use the HTTPS GitHub repository in ``source``.
+
+    ``SANDBOX_GITHUB_CREDENTIAL_ACTIONS`` lists every supported action.
+
+    The Git actions build on each other. ``git:write`` lets the sandbox push,
+    but not change GitHub Actions workflow files (``.github/workflows``) and
+    not force-push. Those need ``git:write-workflows`` and ``git:force-push``,
+    each of which includes ``git:write``. Every write action includes
+    ``git:read``.
+    """
+
+    repositories: list[str] | None = None
+    actions: list[SandboxGitHubCredentialAction]
+    act_as: str | None = Field(
+        default=None,
+        serialization_alias="actAs",
+        description="Optional GitHub account: a numeric ID string or an @username.",
+    )
+
+
 class SandboxManagedCredentials(_InputModel):
     """Configure Vercel-managed credential providers for a sandbox."""
 
@@ -1032,6 +1079,9 @@ class SandboxManagedCredentials(_InputModel):
         description=(
             "Allow the sandbox to install private packages using the team's npm credentials."
         ),
+    )
+    github: list[SandboxGitHubCredential] | None = Field(
+        default=None, description="Experimental managed GitHub grants."
     )
 
 
