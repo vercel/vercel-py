@@ -78,6 +78,10 @@ Set `WORKSPACE_POE_PARALLEL=0` to run workspace and shared package checks
 sequentially. `false` and `no` are accepted as equivalent opt-outs. This also
 disables the default pytest-xdist worker flag.
 
+The CI matrix sets `WORKSPACE_POE_TEST_BATCH_SIZE` to limit concurrent
+packages within each `test` or `test-examples` invocation. Each package then
+uses a single test worker. All batches run before Poe reports failed tasks.
+
 ## Tool Wrappers
 
 `poe.toml` exposes these environment variables:

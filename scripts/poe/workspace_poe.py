@@ -478,6 +478,12 @@ def run_group(
             "lograil is required; run `uv sync` after adding ../lograil as an editable dependency"
         ) from exc
     configure_logging()
+    batch_size = len(commands)
+    limit = os.environ.get("WORKSPACE_POE_TEST_BATCH_SIZE") if category in PYTEST_TASKS else None
+    if limit:
+        batch_size = int(limit)
+        if batch_size < 1:
+            raise SystemExit("WORKSPACE_POE_TEST_BATCH_SIZE must be positive")
     specs = []
     for command in commands:
         remaps = list(DEFAULT_REMAPS)
@@ -489,7 +495,9 @@ def run_group(
             ProcessSpec(
                 command.argv,
                 cwd=str(command.cwd),
-                env=command.env,
+                # Keep lograil's package reporting, but don't give every package
+                # its own CPU-sized ggt or pytest pool inside a matrix cell.
+                env={**command.env, "WORKSPACE_POE_PARALLEL": "0"} if limit else command.env,
                 name=command.label,
                 process=command.display_label if compact_labels else None,
                 category=command.category or category,
@@ -501,10 +509,14 @@ def run_group(
                 layout=("progress" if command.category in PYTEST_TASKS else "auto"),
             )
         )
-    result = run_process_group(specs)
-    if not result.success:
-        print_failure_summary(result.processes)
-    return 0 if result.success else 1
+    failures: list[Any] = []
+    for start in range(0, len(specs), batch_size):
+        result = run_process_group(specs[start : start + batch_size])
+        failures.extend(process for process in result.processes if not process.success)
+    if failures:
+        print_failure_summary(failures)
+        return 1
+    return 0
 
 
 def print_failure_summary(processes: Sequence[Any]) -> None:

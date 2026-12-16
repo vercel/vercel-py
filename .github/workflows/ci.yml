@@ -73,25 +73,11 @@ jobs:
         os:
           - name: Linux
             runner: ubuntu-latest
-            redis-image: redis:7-alpine
-            redis-url: redis://localhost:6379/9
           - name: macOS
             runner: macos-latest
-            redis-image: ""
-            redis-url: ""
           - name: Windows
             runner: windows-latest
-            redis-image: ""
-            redis-url: ""
-    services:
-      # The vercel-apscheduler driver tests exercise their Lua scripts against
-      # a real Redis on Linux; without this service they skip silently.
-      redis:
-        image: ${{ matrix.os.redis-image }} # zizmor: ignore[unpinned-images]
-        ports:
-          - 6379:6379
     env:
-      APSCHEDULER_TEST_REDIS_URL: ${{ matrix.os.redis-url }}
       BLOB_READ_WRITE_TOKEN: ${{ secrets.BLOB_READ_WRITE_TOKEN }}
       VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
       VERCEL_TEAM_ID: ${{ secrets.VERCEL_TEAM_ID }}
@@ -132,7 +118,7 @@ jobs:
       # The local-world interop test runs the real `workflow` CLI against the
       # `.workflow-data` files the Python local world writes. Installed here
       # rather than left to the test's own npm fallback, so npm runs once per
-      # job in a visible step instead of inside five test processes.
+      # job in a visible step instead of inside each test process.
       #
       # A git checkout (as for devalue above) is not an option: the CLI is
       # TypeScript and needs a pnpm workspace install plus a tsc build, so the
@@ -145,36 +131,11 @@ jobs:
           npm install workflow@5.5.0 --no-save --no-audit --no-fund
           --ignore-scripts --prefix "$RUNNER_TEMP/workflow-cli"
 
-      - name: Python 3.11 / lowest
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: bash .github/scripts/test_matrix.sh test 3.11 lowest
-      - name: Python 3.11 / latest
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: bash .github/scripts/test_matrix.sh test 3.11 latest
-      - name: Python 3.12 / lowest
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: bash .github/scripts/test_matrix.sh test 3.12 lowest
-      - name: Python 3.12 / latest
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: bash .github/scripts/test_matrix.sh test 3.12 latest
-      - name: Python 3.13 / lowest
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: bash .github/scripts/test_matrix.sh test 3.13 lowest
-      - name: Python 3.13 / latest
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: bash .github/scripts/test_matrix.sh test 3.13 latest
-      - name: Python 3.14 / lowest
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: bash .github/scripts/test_matrix.sh test 3.14 lowest
-      - name: Python 3.14 / latest
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: bash .github/scripts/test_matrix.sh test 3.14 latest
-      - name: Python 3.15 / lowest
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: bash .github/scripts/test_matrix.sh test 3.15 lowest
-      - name: Python 3.15 / latest
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: bash .github/scripts/test_matrix.sh test 3.15 latest
+      - name: Run Python test matrix
+        env:
+          TEST_MATRIX_WORKERS: ${{ vars.TEST_MATRIX_WORKERS }}
+        # Pass the runner's Bash explicitly (Git Bash, not WSL, on Windows).
+        run: uv run --no-project --python 3.12 python scripts/run_test_matrix.py "$BASH"
       - name: Summarize matrix
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: bash .github/scripts/test_matrix.sh test summary

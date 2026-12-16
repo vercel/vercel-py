@@ -20,9 +20,11 @@ Repo-managed hooks run the same checks against exactly what is being committed o
 
 ### Dependency compatibility matrix
 
-[[.github/workflows/ci.yml]] allocates one test runner per OS. Each Python and dependency combination runs as a separate step, so a failure has its own log without preventing later combinations from running.
+[[.github/workflows/ci.yml]] allocates one test runner per OS. [[scripts/run_test_matrix.py#main]] runs two combinations concurrently by default. The `TEST_MATRIX_WORKERS` Actions variable selects one to ten workers per runner.
 
-[[.github/scripts/test_matrix.sh]] runs one combination at a time, including examples on Python 3.12. Test logs retain warnings and failures instead of listing every passing test. A final step reads the per-step results and reports failed packages by Python version and dependency bound.
+[[scripts/run_test_matrix.py#run_cell]] gives each combination a detached worktree, virtual environment and temporary directory. Cells share uv's cache and the installed JavaScript fixtures. With multiple cells, [[scripts/poe/workspace_poe.py#run_group]] batches packages with one test worker each, preserving failures across batches.
+
+[[.github/scripts/test_matrix.sh]] runs the tests, including examples on Python 3.12. The pool groups each cell's output without cancelling siblings on failure. A final step reads the per-cell results and reports failed packages by Python version and dependency bound.
 
 [[scripts/dependency_versions.py#runtime_requirements]] reads installed workspace metadata, including extras and interpreter markers, omitting local peers. [[scripts/dependency_versions.py#workspace_requirements]] keeps development tools locked while allowing shared runtime requirements to vary.
 
