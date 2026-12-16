@@ -11,11 +11,21 @@ Every operation resolves its backend lazily, so one cache object behaves correct
 [[src/vercel-cache/vercel/cache/runtime_cache.py#resolve_cache]] picks, in order:
 
 1. A cache injected into the current request context by the runtime.
-2. A build cache client created from `RUNTIME_CACHE_ENDPOINT` and `RUNTIME_CACHE_HEADERS`.
+2. A build cache client for `RUNTIME_CACHE_ENDPOINT`. It sends the headers in `RUNTIME_CACHE_HEADERS`, or else authenticates through [[vercel-cache#Workload identity]] when the workload has a Vercel OIDC token.
 3. The last live client seen in this process, so worker threads outside a request still reach Runtime Cache.
 4. A process-wide in-memory cache, with a one-time warning.
 
 `RUNTIME_CACHE_DISABLE_BUILD_CACHE=true` forces the in-memory cache. Strict mode raises `RuntimeCacheError` instead of falling back. The framework integrations construct their caches with `strict=True`, because silently storing results in process memory would lose them between invocations. [[src/vercel-cache/vercel/cache/runtime_cache.py#prime_runtime_cache]] records the request's client early so later background work can reuse it.
+
+## Workload identity
+
+Where the environment configures an endpoint but no request headers, the build cache clients authenticate with the Vercel OIDC token of the workload.
+
+[[src/vercel-cache/vercel/cache/workload_identity.py#WorkloadAuth]] exchanges that token for one whose audience is [[src/vercel-cache/vercel/cache/workload_identity.py#AUDIENCE]], through the [[vercel-oidc#Token exchange]], and sends the result as a bearer token. Configured headers always take precedence, even an empty object, because they say how requests are authenticated. [[src/vercel-cache/vercel/cache/workload_identity.py#has_workload_token]] checks for a token on every operation, without sending a request, and resolution moves on to the next backend when there is none.
+
+One instance serves every sync and async client of the process, because a strict cache creates a client for each operation. The token is reused until [[src/vercel-cache/vercel/cache/workload_identity.py#EXPIRY_MARGIN]] before it expires, or for half of its lifetime when that is shorter, and a token of unknown expiry is not reused. Nothing renews it in the background: the first operation after that point starts an exchange, with the token the workload has then.
+
+Operations that need a new token at the same time share one exchange. It runs on a thread of its own, with the headers of the request that started it, so it finishes even when the async operation that started it is cancelled, and [[src/vercel-cache/vercel/cache/workload_identity.py#EXCHANGE_TIMEOUT]] bounds each of its network waits. A failure reaches the operations that waited as a `RuntimeCacheError`, before any request is sent to Runtime Cache, and is not remembered, so the next operation tries again.
 
 ## Keys and namespaces
 
