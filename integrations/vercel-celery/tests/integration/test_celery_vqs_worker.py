@@ -7,9 +7,7 @@ from contextlib import contextmanager
 from datetime import timedelta
 
 import pytest
-
-# The top-level lazy export masks AttributeError during Celery startup.
-from celery.app import Celery
+from celery import Celery
 from celery.contrib.testing.app import setup_default_app
 from celery.contrib.testing.worker import start_worker
 from kombu import Queue
