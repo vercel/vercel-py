@@ -24,7 +24,7 @@ Transports are the only place HTTP requests are built and sent, so service code 
 
 [[src/vercel-internal-core/vercel/_internal/core/http/transport.py#BaseTransport]] exposes one async-shaped API: plain `send`, plus scoped request and response streaming. [[src/vercel-internal-core/vercel/_internal/core/http/transport.py#SyncTransport]] implements it with blocking I/O and never suspends, which is what makes [[runtime#Sync and async parity]] work. Request bodies are explicit types (`JSONBody`, `BytesBody`, `RawBody`), and `ReadResponsePolicy` controls when a streamed response body is read eagerly.
 
-[[src/vercel-internal-core/vercel/_internal/core/http/transport.py#_SyncResponseStream]] and [[src/vercel-internal-core/vercel/_internal/core/http/transport.py#_AsyncResponseStream]] shield async cleanup and defer HTTPX2 close failures until EOF. This preserves read errors and cancellation without retrying failed closes. Legacy streams retain their native HTTPX types.
+[[src/vercel-internal-core/vercel/_internal/core/http/transport.py#_SyncResponseStream]] and [[src/vercel-internal-core/vercel/_internal/core/http/transport.py#_AsyncResponseStream]] forward HTTPX2 response timing and defer close failures until EOF so cleanup does not mask read errors. Async cleanup runs in a shielded child task so cancelling the caller cannot interrupt the close. Legacy streams retain their native HTTPX types.
 
 Finishing a request stream returns the server's response even when the server stopped reading early and a prior write failed, so callers can map the real error instead of a broken pipe. A success response that arrives before the body is complete raises `anyio.BrokenResourceError` rather than looking like a finished upload.
 

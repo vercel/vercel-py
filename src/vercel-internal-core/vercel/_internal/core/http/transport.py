@@ -246,6 +246,10 @@ class _SyncResponseStream(httpx.SyncByteStream):
     def __init__(self, stream: httpx.SyncByteStream) -> None:
         self._stream = stream
 
+    @property
+    def elapsed(self) -> timedelta | None:
+        return getattr(self._stream, "elapsed", None)
+
     def __iter__(self) -> Iterator[bytes]:
         return iter(self._stream)
 
@@ -262,15 +266,28 @@ class _AsyncResponseStream(httpx.AsyncByteStream):
     def __init__(self, stream: httpx.AsyncByteStream) -> None:
         self._stream = stream
 
+    @property
+    def elapsed(self) -> timedelta | None:
+        return getattr(self._stream, "elapsed", None)
+
     def __aiter__(self) -> AsyncIterator[bytes]:
         return aiter(self._stream)
 
     async def aclose(self) -> None:
+        # A native Task.cancel() can interrupt the caller even inside a shield.
+        # Join a shielded child before letting HTTPX2 mark the close complete.
         try:
-            with anyio.CancelScope(shield=True):
-                await self._stream.aclose()
-        except BaseException as exc:
+            async with anyio.create_task_group() as tasks:
+                tasks.start_soon(self._close)
+        except anyio.get_cancelled_exc_class() as exc:
             self.close_error = exc
+
+    async def _close(self) -> None:
+        with anyio.CancelScope(shield=True):
+            try:
+                await self._stream.aclose()
+            except BaseException as exc:
+                self.close_error = exc
 
 
 class StreamingResponse(abc.ABC):
@@ -697,8 +714,15 @@ class _AsyncStreamingResponse(StreamingResponse):
             try:
                 with anyio.CancelScope(shield=True):
                     await self.response.aclose()
+            except anyio.get_cancelled_exc_class():
+                raise
             except BaseException:
                 pass
+            stream = self.response.stream
+            if isinstance(stream, _AsyncResponseStream) and isinstance(
+                stream.close_error, anyio.get_cancelled_exc_class()
+            ):
+                raise stream.close_error
 
 
 class SyncTransport(BaseTransport):
