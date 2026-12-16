@@ -24,7 +24,7 @@ Adds an adapter. Recording is then on for all code. Each push calls the adapter,
 
 - `anyspan.unregister(adapter)`
 
-Removes an adapter. Raises `ValueError` if the adapter is not registered. It does not wait for an adapter that still holds spans. Call `flush` before it for that.
+Removes a registered adapter object by identity. Raises `ValueError` if that object is not registered. It does not wait for an adapter that still holds spans. Call `flush` before it for that.
 
 ### `flush`
 

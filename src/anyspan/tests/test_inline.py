@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import os
 import random
 import threading
@@ -333,3 +334,29 @@ def test_register_same_adapter_twice_keeps_one_entry() -> None:
         "end:both",
         "end:both",
     ]
+
+
+def test_unregister_removes_adapter_by_identity() -> None:
+    @dataclasses.dataclass
+    class EqualAdapter(anyspan.InlineAdapter):
+        seen: list[str] = dataclasses.field(default_factory=list)
+
+        def on_span_end(self, span: anyspan.Span, /) -> None:
+            self.seen.append(span.name)
+
+    first = EqualAdapter()
+    second = EqualAdapter()
+    assert first == second
+    anyspan.register(first)
+    anyspan.register(second)
+    try:
+        anyspan.unregister(second)
+        with pytest.raises(ValueError, match="not registered"):
+            anyspan.unregister(second)
+        with anyspan.span("after"):
+            pass
+    finally:
+        anyspan.unregister(first)
+
+    assert first.seen == ["after"]
+    assert second.seen == []

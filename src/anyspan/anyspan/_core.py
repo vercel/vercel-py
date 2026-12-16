@@ -309,7 +309,11 @@ def unregister(
     adapter: AdapterProtocol | AdapterCallable,
 ) -> None:
     """Remove a previously registered adapter."""
-    _adapters.remove(cast("AdapterProtocol", adapter))
+    for index, entry in enumerate(_adapters):
+        if entry is adapter:
+            del _adapters[index]
+            return
+    raise ValueError("adapter is not registered")
 
 
 def is_enabled() -> bool:
