@@ -6,13 +6,11 @@ Lives in [[src/vercel-oidc]] and is exposed as [[src/vercel-oidc/vercel/oidc/__i
 
 ## Token resolution
 
-Lookup prefers ambient sources and refreshes from the Vercel CLI only in a linked local project.
+Lookup honors request headers first and re-reads the configured token file without caching it. CLI refresh is available only in a linked local project.
 
-[[src/vercel-oidc/vercel/oidc/token.py#get_vercel_oidc_token_from_context]] checks the request header, then `VERCEL_OIDC_TOKEN`, then the file named by `VERCEL_OIDC_TOKEN_FILE`. A header token is cached and reused while it is unexpired, so a later call in a different context still finds a token.
+[[src/vercel-oidc/vercel/oidc/token.py#get_vercel_oidc_token_from_context]] checks the request header, then the file named by `VERCEL_OIDC_TOKEN_FILE`, then the cached request token or `VERCEL_OIDC_TOKEN`. An unreadable or empty configured file does not fall back to the environment token.
 
 [[src/vercel-oidc/vercel/oidc/token.py#get_vercel_oidc_token]] goes further when the ambient token is missing or expired. If a `.vercel` project link exists, it exchanges the CLI's login token for a fresh OIDC token, caches it on disk per project, and exports it as `VERCEL_OIDC_TOKEN`. Without a project link it fails with an actionable error instead of guessing.
-
-The file source is re-read shortly before the cached token expires and backs off after a failed read, so a rotating file does not cause a read on every call.
 
 ## Credentials
 
