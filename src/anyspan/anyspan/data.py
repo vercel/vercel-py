@@ -255,10 +255,14 @@ class SpanRecord(pydantic.BaseModel, Generic[DataT_co]):
         """Set ``started_at`` from the ambient clock; return the span.
 
         Only writes the field; nothing is reported until :meth:`push`.
+        A no-op span (empty ``id``) reads no clock and leaves
+        ``started_at`` unset.
         Returns the span so minting reads as one expression::
 
             payload = create_span("turn").stamp_start().model_dump()
         """
+        if not self.id:
+            return self
         self.started_at = now_ns()
         return self
 
@@ -269,11 +273,14 @@ class SpanRecord(pydantic.BaseModel, Generic[DataT_co]):
 
         Also records ``error`` when one is given by converting an exception
         to a serializable :class:`SpanError`.  ``error=None``
-        keeps any error already on the span.  Only writes fields;
+        keeps any error already on the span.  A no-op span (empty ``id``)
+        reads no clock and leaves ``ended_at`` unset.  Only writes fields;
         push to report::
 
             sp.stamp_end(error=exc).push()
         """
+        if not self.id:
+            return self
         self.ended_at = now_ns()
         if isinstance(error, BaseException):
             self.error = SpanError.from_exception(error)

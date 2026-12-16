@@ -1349,6 +1349,32 @@ def test_stamp_start_and_end(recorder: Recorder) -> None:
     assert sp2.error is err
 
 
+def test_stamp_start_and_end_noop_reads_no_clock() -> None:
+    assert not telemetry.is_enabled()
+
+    def forbid_clock() -> int:
+        raise AssertionError("clock must not be read when recording is off")
+
+    with telemetry.use_time(forbid_clock):
+        sp = telemetry.create_span("x")
+        assert sp.stamp_start() is sp
+        assert sp.stamp_end() is sp
+        sp.push()
+
+    assert sp.id == ""
+    assert sp.started_at is None
+    assert sp.ended_at is None
+
+    sink = telemetry.DictSink()
+    with telemetry.use_sink(sink), telemetry.use_time(_ticking_clock(100)):
+        live = telemetry.create_span("x").stamp_start().stamp_end()
+        live.push()
+
+    assert live.started_at == 110
+    assert live.ended_at == 120
+    assert [s.name for s in sink.finished_spans] == ["x"]
+
+
 def test_add_event_appends_without_pushing() -> None:
     sink = telemetry.DictSink()
     with telemetry.use_sink(sink):

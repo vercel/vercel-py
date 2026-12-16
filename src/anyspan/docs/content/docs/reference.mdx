@@ -115,8 +115,8 @@ Methods:
 - `span.push()`. Passes the span to the registered adapters, or to the sink of `use_sink`, before it returns. A no-op span delivers nothing.
 - `span.set_attrs(attrs=None, /, **kwargs)`. Adds attributes to a span with `CustomSpanData`. Use the mapping for names that are not Python identifiers, such as `"output.value"`. Raises `TypeError` for typed span data.
 - `span.add_event(name, attrs=None, /, **kwargs) -> SpanEvent`. Appends an event with the time of `now_ns()`. The next push delivers it.
-- `span.stamp_start() -> Span`. Sets `started_at`.
-- `span.stamp_end(*, error=None) -> Span`. Sets `ended_at`. `error` takes an exception or a `SpanError`.
+- `span.stamp_start() -> Span`. Sets `started_at`. Does nothing on a no-op span.
+- `span.stamp_end(*, error=None) -> Span`. Sets `ended_at`. `error` takes an exception or a `SpanError`. Does nothing on a no-op span.
 
 To restore a span from JSON, use `Span.model_validate(data)`. For typed data, use `Span[MyData].model_validate(data)`, or register the model with `register_span_data`.
 
