@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.5 - 2026-12-16
+
+### Bug Fixes
+
+- Require `celery>=5.3.1` to prevent queue registration from keeping closed Celery apps alive. (#606)
+
 ## 0.8.4 - 2026-12-11
 
 - Update dependencies.

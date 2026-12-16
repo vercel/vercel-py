@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.4 - 2026-12-16
+
+### Bug Fixes
+
+- Preserve streaming read errors and cancellation across HTTPX2 versions, and report cleanup failures at EOF without closing twice. (#606)
+
 ## 0.3.3 - 2026-12-11
 
 ### Internal

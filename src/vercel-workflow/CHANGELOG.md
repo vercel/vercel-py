@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.13.5 - 2026-12-16
+
+### Bug Fixes
+
+- Release sandbox classes during cleanup when Pydantic stores its generic model cache in a context variable. (#606)
+
 ## 0.13.4 - 2026-12-11
 
 - Update dependencies.
