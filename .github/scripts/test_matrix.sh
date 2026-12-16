@@ -4,7 +4,7 @@ mode=${1:?expected test, wheels or upgrade}
 results="$RUNNER_TEMP/$mode-matrix"
 
 summarize() {
-    local bounds=(lowest latest) total=0 passed=0 dir bound result
+    local bounds=(lowest latest) total=0 passed=0 skipped=0 dir bound result
     {
         echo "### ${RUNNER_OS:-local} $mode matrix"
         echo
@@ -23,11 +23,14 @@ summarize() {
                 printf ' %s |' "$result"
                 total=$((total + 1))
                 if [[ $result == Passed ]]; then passed=$((passed + 1)); fi
+                if [[ $result == Skipped ]]; then skipped=$((skipped + 1)); fi
             done
             echo
         done
     } >> "$GITHUB_STEP_SUMMARY"
-    echo "::notice title=${RUNNER_OS:-local} $mode matrix::$passed of $total combinations passed."
+    local notice="$passed of $total combinations passed."
+    if ((skipped)); then notice+=" $skipped skipped after failure."; fi
+    echo "::notice title=${RUNNER_OS:-local} $mode matrix::$notice"
 }
 
 if [[ $2 == summary ]]; then

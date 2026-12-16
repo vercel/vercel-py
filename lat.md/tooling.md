@@ -24,7 +24,7 @@ Repo-managed hooks run the same checks against exactly what is being committed o
 
 [[scripts/run_test_matrix.py#run_cell]] gives each combination a detached worktree, virtual environment and temporary directory. Cells share uv's cache and the installed JavaScript fixtures. With multiple cells, [[scripts/poe/workspace_poe.py#run_group]] batches packages with one test worker each, preserving failures across batches.
 
-[[.github/scripts/test_matrix.sh]] runs the tests, including examples on Python 3.12. The pool groups each cell's output without cancelling siblings on failure. A final step reads the per-cell results and reports failed packages by Python version and dependency bound.
+[[.github/scripts/test_matrix.sh]] runs the tests, including examples on Python 3.12. The pool groups each cell's output. After a failure it stops starting cells, lets active cells finish cleanup and marks unstarted combinations as skipped in the per-package failure summary. GitHub Actions cancels the other OS jobs when a test job fails.
 
 [[scripts/dependency_versions.py#runtime_requirements]] reads installed workspace metadata, including extras and interpreter markers, omitting local peers. [[scripts/dependency_versions.py#workspace_requirements]] keeps development tools locked while allowing shared runtime requirements to vary.
 

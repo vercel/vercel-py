@@ -8,8 +8,8 @@ import subprocess
 import sys
 import tempfile
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
-from itertools import product
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from itertools import islice, product
 from pathlib import Path
 
 CELLS = tuple(product(("3.11", "3.12", "3.13", "3.14", "3.15"), ("lowest", "latest")))
@@ -71,40 +71,57 @@ def run_cell(bash: str, python: str, bound: str, workers: int, result: Path) -> 
             return status
 
 
+def report_cell(future: Future[int], result: Path) -> bool:
+    label = f"Python {result.parent.name} / {result.name}"
+    print(f"::group::{label}", flush=True)
+    log = result.with_suffix(".log")
+    if log.exists():
+        with log.open("rb") as stream:
+            shutil.copyfileobj(stream, sys.stdout.buffer)
+    print("\n::endgroup::", flush=True)
+    try:
+        status = future.result()
+    except (OSError, subprocess.CalledProcessError) as exc:
+        print(f"::error title={label}::{exc}", flush=True)
+        status = 1
+    # A setup/cleanup failure may precede or follow the shell's report.
+    outcome = result.read_text().strip() if result.exists() else ""
+    if not outcome or (status and outcome == "Passed"):
+        result.write_text("Failed: runner error\n")
+        print(f"::error title={label}::Matrix runner failed", flush=True)
+    return status == 0 and outcome == "Passed"
+
+
 def main(bash: str) -> int:
     workers = worker_count()
     results = Path(os.environ["RUNNER_TEMP"]) / "test-matrix"
     print(f"Running {len(CELLS)} combinations with {workers} workers", flush=True)
+    remaining = iter(CELLS)
     failed = False
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = {}
-        for python, bound in CELLS:
-            result = results / python / bound
-            result.parent.mkdir(parents=True, exist_ok=True)
-            result.unlink(missing_ok=True)
-            future = pool.submit(run_cell, bash, python, bound, workers, result)
-            futures[future] = result
-        for future in as_completed(futures):
-            result = futures[future]
-            label = f"Python {result.parent.name} / {result.name}"
-            print(f"::group::{label}", flush=True)
-            log = result.with_suffix(".log")
-            if log.exists():
-                with log.open("rb") as stream:
-                    shutil.copyfileobj(stream, sys.stdout.buffer)
-            print("\n::endgroup::", flush=True)
-            try:
-                status = future.result()
-            except (OSError, subprocess.CalledProcessError) as exc:
-                print(f"::error title={label}::{exc}", flush=True)
-                status = 1
-            # A setup/cleanup failure may precede or follow the shell's report.
-            outcome = result.read_text().strip() if result.exists() else ""
-            if not outcome or (status and outcome == "Passed"):
-                result.write_text("Failed: runner error\n")
-                print(f"::error title={label}::Matrix runner failed", flush=True)
-            if status or outcome != "Passed":
-                failed = True
+        active: dict[Future[int], Path] = {}
+        while True:
+            # Don't queue work in the executor: it could start the next cell
+            # before we see a failure. Let active cells finish their cleanup.
+            # Another cell can finish while a large log is being replayed.
+            if not failed and not any(future.done() for future in active):
+                for python, bound in islice(remaining, workers - len(active)):
+                    result = results / python / bound
+                    result.parent.mkdir(parents=True, exist_ok=True)
+                    result.unlink(missing_ok=True)
+                    future = pool.submit(run_cell, bash, python, bound, workers, result)
+                    active[future] = result
+            if not active:
+                break
+            done, _ = wait(active, return_when=FIRST_COMPLETED)
+            for future in done:
+                if not report_cell(future, active.pop(future)):
+                    failed = True
+
+    for python, bound in remaining:
+        result = results / python / bound
+        result.parent.mkdir(parents=True, exist_ok=True)
+        result.write_text("Skipped\n", newline="\n")
     return int(failed)
 
 

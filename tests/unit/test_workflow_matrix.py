@@ -1,7 +1,7 @@
 import tomllib
 from itertools import product
 from pathlib import Path
-from threading import Barrier
+from threading import Barrier, Event
 
 import pytest
 import yaml
@@ -41,6 +41,7 @@ def test_matrix_steps_cover_each_combination(
 def test_ci_runs_pool_then_summarizes_even_on_failure() -> None:
     path = ROOT / ".github/workflows/ci.yml"
     job = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]["test"]
+    assert job["strategy"]["fail-fast"] is True
     assert list(job["strategy"]["matrix"]) == ["os"]
     assert [os["name"] for os in job["strategy"]["matrix"]["os"]] == ["Linux", "macOS", "Windows"]
     pool, summary = job["steps"][-2:]
@@ -62,7 +63,7 @@ def test_invalid_worker_count(monkeypatch, value: str) -> None:
         matrix.worker_count()
 
 
-def test_pool_isolates_overlapping_cells_and_continues_after_failure(
+def test_pool_isolates_overlapping_cells_and_refills_workers(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
     monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
@@ -88,40 +89,79 @@ def test_pool_isolates_overlapping_cells_and_continues_after_failure(
             barrier.wait()
         stdout.write(f"output {python} {bound}\n".encode())
         result = tmp_path / "test-matrix" / python / bound
-        if bound == "latest":
-            result.write_text("Failed: vercel-queue\n")
-            return 1
         result.write_text("Passed\n")
         return 0
 
     monkeypatch.setattr(matrix.subprocess, "call", fake_shell)
-    assert matrix.main("bash") == 1
+    assert matrix.main("bash") == 0
     assert set(calls) == set(matrix.CELLS)
     assert len({cwd for cwd, _ in calls.values()}) == len(matrix.CELLS)
     assert len({tmp for _, tmp in calls.values()}) == len(matrix.CELLS)
     assert not any(cwd.exists() or Path(tmp).exists() for cwd, tmp in calls.values())
-    assert (tmp_path / "test-matrix/3.11/latest").read_text() == "Failed: vercel-queue\n"
     output = capsys.readouterr().out
     for python, bound in matrix.CELLS:
         assert f"::group::Python {python} / {bound}\noutput {python} {bound}" in output
 
 
-def test_runner_failure_is_summarized_and_does_not_stop_later_cells(
-    tmp_path: Path, monkeypatch
+def test_failure_stops_dispatch_but_collects_the_running_sibling(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+    monkeypatch.setenv("TEST_MATRIX_WORKERS", "2")
+    failure_reported = Event()
+    report_cell = matrix.report_cell
+
+    def report(future, result):
+        passed = report_cell(future, result)
+        if not passed:
+            failure_reported.set()
+        return passed
+
+    def fake_cell(bash, python, bound, workers, result):
+        assert python == "3.11", "a queued cell ran after the first failure"
+        if bound == "lowest":
+            result.write_text("Failed: vercel-queue\n")
+            return 1
+        assert failure_reported.wait(timeout=15)
+        result.write_text("Passed\n")
+        return 0
+
+    monkeypatch.setattr(matrix, "run_cell", fake_cell)
+    monkeypatch.setattr(matrix, "report_cell", report)
+    assert matrix.main("bash") == 1
+    results = tmp_path / "test-matrix"
+    assert (results / "3.11/lowest").read_text() == "Failed: vercel-queue\n"
+    assert (results / "3.11/latest").read_text() == "Passed\n"
+    for python, bound in matrix.CELLS[2:]:
+        assert (results / python / bound).read_bytes() == b"Skipped\n"
+    output = capsys.readouterr().out
+    assert "::group::Python 3.11 / lowest" in output
+    assert "::group::Python 3.11 / latest" in output
+    assert "::group::Python 3.12" not in output
+
+
+@pytest.mark.parametrize("failure", ["exception", "missing", "cleanup", "report"])
+def test_runner_failure_is_summarized_and_skips_later_cells(
+    tmp_path: Path, monkeypatch, failure: str
 ) -> None:
     monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
     monkeypatch.setenv("TEST_MATRIX_WORKERS", "1")
     monkeypatch.setattr(matrix, "CELLS", matrix.CELLS[:2])
 
     def fake_cell(bash, python, bound, workers, result):
-        assert workers == 1
-        if bound == "lowest":
+        assert workers == 1 and bound == "lowest"
+        if failure == "exception":
             raise OSError("cannot create checkout")
-        result.write_text("Passed\n")
+        if failure == "cleanup":
+            result.write_text("Passed\n")
+            return 1
+        if failure == "report":
+            result.write_text("Failed: vercel-queue\n")
         return 0
 
     monkeypatch.setattr(matrix, "run_cell", fake_cell)
     assert matrix.main("bash") == 1
     results = tmp_path / "test-matrix/3.11"
-    assert (results / "lowest").read_text() == "Failed: runner error\n"
-    assert (results / "latest").read_text() == "Passed\n"
+    reason = "vercel-queue" if failure == "report" else "runner error"
+    assert (results / "lowest").read_text() == f"Failed: {reason}\n"
+    assert (results / "latest").read_text() == "Skipped\n"
