@@ -44,8 +44,8 @@ printf '%s\\n' "$WORKSPACE_POE_GIT_COMMIT" "${{WORKSPACE_POE_GIT_BASE:-}}"
     )
 
 
-def test_pre_push_uses_configured_github_merge_base(tmp_path: Path) -> None:
-    repo, head = init_repo(tmp_path)
+def test_pre_push_uses_configured_github_merge_base(git_tmp_path: Path) -> None:
+    repo, head = init_repo(git_tmp_path)
     subprocess.check_call(("git", "update-ref", "refs/remotes/origin/parent", head), cwd=repo)
     subprocess.check_call(("git", "config", "branch.feature.gh-merge-base", "parent"), cwd=repo)
 
@@ -55,8 +55,8 @@ def test_pre_push_uses_configured_github_merge_base(tmp_path: Path) -> None:
     assert result.stderr == ""
 
 
-def test_pre_push_falls_back_when_configured_base_is_unavailable(tmp_path: Path) -> None:
-    repo, head = init_repo(tmp_path)
+def test_pre_push_falls_back_when_configured_base_is_unavailable(git_tmp_path: Path) -> None:
+    repo, head = init_repo(git_tmp_path)
     subprocess.check_call(("git", "config", "branch.feature.gh-merge-base", "missing"), cwd=repo)
 
     result = run_helper(repo, f"refs/heads/feature {head} refs/heads/feature {ZERO_SHA}\n")
@@ -65,8 +65,8 @@ def test_pre_push_falls_back_when_configured_base_is_unavailable(tmp_path: Path)
     assert "falling back to the default base" in result.stderr
 
 
-def test_pre_push_ignores_branch_deletions(tmp_path: Path) -> None:
-    repo, head = init_repo(tmp_path)
+def test_pre_push_ignores_branch_deletions(git_tmp_path: Path) -> None:
+    repo, head = init_repo(git_tmp_path)
 
     result = run_helper(repo, f"(delete) {ZERO_SHA} refs/heads/feature {head}\n")
 

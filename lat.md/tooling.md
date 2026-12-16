@@ -18,11 +18,13 @@ Repo-managed hooks run the same checks against exactly what is being committed o
 
 `uv run poe setup` installs hooks from `scripts/githooks/`. Pre-commit runs against a snapshot of the staged index and pre-push against the pushed commit tree, selected with `WORKSPACE_POE_GIT_SCOPE`. CI uses the pull request's base commit and remains authoritative.
 
+The hook and news-fragment tests use [[tests/unit/conftest.py#git_tmp_path]] for disposable repositories so cleanup can remove read-only Git objects on Windows.
+
 ### Dependency compatibility matrix
 
 [[.github/workflows/ci.yml]] allocates one test runner per OS. [[scripts/run_test_matrix.py#main]] runs two combinations concurrently by default. The `TEST_MATRIX_WORKERS` Actions variable selects one to ten workers per runner.
 
-[[scripts/run_test_matrix.py#run_cell]] gives each combination a detached worktree, virtual environment and temporary directory. Cells share uv's cache and the installed JavaScript fixtures. With multiple cells, [[scripts/poe/workspace_poe.py#run_group]] batches packages with one test worker each, preserving failures across batches.
+[[scripts/run_test_matrix.py#run_cell]] gives each combination a detached worktree, virtual environment and temporary directory. Cells share the installed JavaScript fixtures and uv's download cache, persisted across runs using [[uv.lock]]. Each cell keeps the standard [[scripts/poe/workspace_poe.py#run_group]] package parallelism.
 
 [[.github/scripts/test_matrix.sh]] runs the tests, including examples on Python 3.12. The pool groups each cell's output. After a failure it stops starting cells, lets active cells finish cleanup and marks unstarted combinations as skipped in the per-package failure summary. GitHub Actions cancels the other OS jobs when a test job fails.
 

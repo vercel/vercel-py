@@ -22,7 +22,7 @@ def worker_count() -> int:
     return int(value)
 
 
-def run_cell(bash: str, python: str, bound: str, workers: int, result: Path) -> int:
+def run_cell(bash: str, python: str, bound: str, result: Path) -> int:
     started = time.monotonic()
     # Poe resolves the workspace with git rev-parse. A detached worktree gives
     # each cell a real checkout without copying caches or the parent's venv.
@@ -41,9 +41,6 @@ def run_cell(bash: str, python: str, bound: str, workers: int, result: Path) -> 
             TMP=str(tmp),
         )
         # Keep RUNNER_TEMP (JS fixtures and results) and uv's cache shared.
-        if workers > 1:
-            # Share a budget of eight single-worker package tasks across cells.
-            env["WORKSPACE_POE_TEST_BATCH_SIZE"] = str(max(1, 8 // workers))
         with result.with_suffix(".log").open("wb") as log:
             subprocess.run(
                 ["git", "worktree", "add", "--quiet", "--detach", tree, "HEAD"],
@@ -109,7 +106,7 @@ def main(bash: str) -> int:
                     result = results / python / bound
                     result.parent.mkdir(parents=True, exist_ok=True)
                     result.unlink(missing_ok=True)
-                    future = pool.submit(run_cell, bash, python, bound, workers, result)
+                    future = pool.submit(run_cell, bash, python, bound, result)
                     active[future] = result
             if not active:
                 break

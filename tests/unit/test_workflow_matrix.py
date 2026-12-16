@@ -44,6 +44,11 @@ def test_ci_runs_pool_then_summarizes_even_on_failure() -> None:
     assert job["strategy"]["fail-fast"] is True
     assert list(job["strategy"]["matrix"]) == ["os"]
     assert [os["name"] for os in job["strategy"]["matrix"]["os"]] == ["Linux", "macOS", "Windows"]
+    uv = next(
+        step for step in job["steps"] if step.get("uses", "").startswith("astral-sh/setup-uv@")
+    )
+    assert uv["with"]["enable-cache"] is True
+    assert uv["with"]["cache-dependency-glob"] == "uv.lock"
     pool, summary = job["steps"][-2:]
     assert (
         pool["run"] == 'uv run --no-project --python 3.12 python scripts/run_test_matrix.py "$BASH"'
@@ -69,6 +74,7 @@ def test_pool_isolates_overlapping_cells_and_refills_workers(
     monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
     monkeypatch.setenv("TEST_MATRIX_WORKERS", "")
     monkeypatch.setenv("UV_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.delenv("WORKSPACE_POE_PARALLEL", raising=False)
     monkeypatch.setattr(matrix, "CELLS", matrix.CELLS[:3])
     assert matrix.worker_count() == 2
     barrier = Barrier(2, timeout=15)
@@ -83,7 +89,7 @@ def test_pool_isolates_overlapping_cells_and_refills_workers(
         assert Path(env["TMPDIR"]).is_dir()
         assert env["RUNNER_TEMP"] == str(tmp_path)
         assert env["UV_CACHE_DIR"] == str(tmp_path / "cache")
-        assert env["WORKSPACE_POE_TEST_BATCH_SIZE"] == "4"
+        assert "WORKSPACE_POE_PARALLEL" not in env
         calls[python, bound] = (cwd, env["TMPDIR"])
         if python == "3.11":
             barrier.wait()
@@ -117,7 +123,7 @@ def test_failure_stops_dispatch_but_collects_the_running_sibling(
             failure_reported.set()
         return passed
 
-    def fake_cell(bash, python, bound, workers, result):
+    def fake_cell(bash, python, bound, result):
         assert python == "3.11", "a queued cell ran after the first failure"
         if bound == "lowest":
             result.write_text("Failed: vercel-queue\n")
@@ -148,8 +154,8 @@ def test_runner_failure_is_summarized_and_skips_later_cells(
     monkeypatch.setenv("TEST_MATRIX_WORKERS", "1")
     monkeypatch.setattr(matrix, "CELLS", matrix.CELLS[:2])
 
-    def fake_cell(bash, python, bound, workers, result):
-        assert workers == 1 and bound == "lowest"
+    def fake_cell(bash, python, bound, result):
+        assert bound == "lowest"
         if failure == "exception":
             raise OSError("cannot create checkout")
         if failure == "cleanup":

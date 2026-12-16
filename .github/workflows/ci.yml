@@ -92,7 +92,8 @@ jobs:
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: '0.13.5'
-          enable-cache: false
+          enable-cache: true
+          cache-dependency-glob: uv.lock
 
       # The devalue interop tests run the real JS package against the Python
       # port. They skip when node is absent locally, but are mandatory here.

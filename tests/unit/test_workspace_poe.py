@@ -418,38 +418,3 @@ def test_print_failure_summary_uses_category_and_subject(capsys, monkeypatch, tm
     captured = capsys.readouterr()
     assert "==> test/root" in captured.err
     assert "FAILED tests/unit/test_bad.py::test_bad - AssertionError" in captured.err
-
-
-def test_matrix_batches_keep_all_failed_packages(monkeypatch, tmp_path) -> None:
-    import lograil
-
-    report = tmp_path / "tasks"
-    monkeypatch.setenv("WORKSPACE_POE_FAILED_TASKS", str(report))
-    monkeypatch.setenv("WORKSPACE_POE_TEST_BATCH_SIZE", "2")
-    monkeypatch.setattr(lograil, "configure_logging", lambda: None)
-    batches = []
-
-    def run_batch(specs):
-        batches.append([spec.name for spec in specs])
-        assert all(spec.env["WORKSPACE_POE_PARALLEL"] == "0" for spec in specs)
-        return SimpleNamespace(
-            processes=[
-                SimpleNamespace(
-                    spec=spec,
-                    success=spec.name == "test/b",
-                    tail=(),
-                    last_message=None,
-                    exit_code=1,
-                )
-                for spec in specs
-            ]
-        )
-
-    monkeypatch.setattr(lograil, "run_process_group", run_batch)
-    commands = [
-        workspace_poe.CommandSpec(f"test/{name}", ("poe", "test"), Path.cwd(), {})
-        for name in ("a", "b", "c")
-    ]
-    assert workspace_poe.run_group(commands, category="test") == 1
-    assert batches == [["test/a", "test/b"], ["test/c"]]
-    assert report.read_text() == "a, c"
