@@ -29,8 +29,6 @@ In push mode, a delivery is handed into Kombu, and the handler raises [[vercel-q
 - If the embedded worker has no prefetch capacity yet, the handler waits in-request, up to a budget (30 seconds by default), before bouncing the delivery with `RetryAfter`. Server-paced redelivery can take up to the remaining visibility timeout, so waiting is usually cheaper.
 - Celery normally drains acknowledgements from its consumer loop, but that thread is suspended between requests. The handler therefore settles the acknowledgement or reject before the push invocation returns; otherwise the lease would expire and the task would run again.
 
-The [[integrations/vercel-celery/tests/integration/test_celery_vqs_worker.py|worker tests]] use one worker at a time because Celery's test worker shutdown signal is process-wide. Each [[integrations/vercel-celery/tests/integration/test_celery_vqs_worker.py#_celery_app|test app]] owns its task and restores the previous app on exit. The [[integrations/vercel-celery/tests/integration/test_celery_vqs_worker.py#test_push_callback_retries_until_worker_channel_is_available|redelivery test]] delivers before worker startup, then advances the queue clock and starts the worker. The [[integrations/vercel-celery/tests/integration/test_celery_vqs_worker.py#test_embedded_worker_settles_push_delivery_inline|embedded worker test]] requires acknowledgement before the callback returns, without relying on worker shutdown.
-
 ## Result backend
 
 Task results live in Runtime Cache, which makes them expiring rather than durable.

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any, cast
 
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import timedelta
@@ -15,7 +16,7 @@ from kombu import Queue
 import vercel.integrations.celery as public_vqs_celery
 import vercel.integrations.celery._broker as vqs_celery
 from vercel.queue import ALL_DEPLOYMENTS, sanitize_name
-from vercel.queue._internal.embedded import ManualEmbeddedQueueClock
+from vercel.queue._internal.embedded import ManualEmbeddedQueueClock, StoredMessage
 from vercel.queue.devserver import EmbeddedQueueDevServer
 from vercel.queue.testing import clear_subscriptions, reset_default_queue_clients
 
@@ -39,14 +40,15 @@ def test_poll_worker_processes_and_acknowledges_task(
     vercel: str,
 ) -> None:
     monkeypatch.setenv("VERCEL", vercel)
-    with _celery_app("poll-worker", scheme, eqs.base_url) as (app, add):
-        with start_worker(app, perform_ping_check=False):
-            result = add.apply_async((2, 5), queue="emails")
-            assert result.get(timeout=10, disable_sync_subtasks=False) == 7
-
+    with (
+        _celery_app("poll-worker", scheme, eqs.base_url) as (app, add),
+        start_worker(app, perform_ping_check=False),
+    ):
+        result = add.apply_async((2, 5), queue="emails")
+        assert result.get(timeout=10, disable_sync_subtasks=False) == 7
         (message,) = eqs.state.messages
         assert message.topic == _vqs_topic(app)
-        assert message.acknowledged is True
+        _wait_for_acknowledgement(message)
 
 
 @pytest.mark.parametrize(("scheme", "vercel"), [("vercel-push", "0"), ("vercel", "1")])
@@ -63,10 +65,9 @@ def test_push_worker_processes_sdk_callback_and_acknowledges_task(
             result = add.apply_async((3, 4), queue="emails")
             _deliver_push(eqs, app)
             assert result.get(timeout=10, disable_sync_subtasks=False) == 7
-
-        (message,) = eqs.state.messages
-        assert message.topic == _vqs_topic(app)
-        assert message.acknowledged is True
+            (message,) = eqs.state.messages
+            assert message.topic == _vqs_topic(app)
+            _wait_for_acknowledgement(message)
 
 
 def test_push_callback_retries_until_worker_channel_is_available(
@@ -87,8 +88,8 @@ def test_push_callback_retries_until_worker_channel_is_available(
         with start_worker(app, perform_ping_check=False):
             _deliver_push(eqs, app)
             assert result.get(timeout=10, disable_sync_subtasks=False) == 21
+            _wait_for_acknowledgement(message)
 
-        assert message.acknowledged is True
         assert message.delivery_count_by_consumer["celery"] == 2
 
 
@@ -157,6 +158,15 @@ def _clear_celery_broker_state() -> None:
     vqs_celery._push_channels.clear()
     vqs_celery._finalize_hook_state.installed = False
     vqs_celery._finalize_hook_state.register_queues = False
+
+
+def _wait_for_acknowledgement(message: StoredMessage) -> None:
+    # The task result can arrive before the worker's next consumer loop drains the ACK.
+    deadline = time.monotonic() + 5
+    while not message.acknowledged_for("celery"):
+        if time.monotonic() >= deadline:
+            pytest.fail(f"Celery did not acknowledge {message.message_id} on {message.topic}")
+        time.sleep(0.01)
 
 
 def _vqs_topic(app: Celery) -> str:
