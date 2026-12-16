@@ -339,6 +339,29 @@ queue = QueueClient(base_url="https://proxy.example/queues/{region}")
 queue = QueueClient(base_url=lambda region: f"https://{region}.queue.internal")
 ```
 
+### Routing
+
+`routing` chooses which queue sends and receives use:
+
+- `"follow"` uses one queue per topic for the deployment's environment or branch. Messages go to
+  whichever deployment is current there, so they survive promotions, rollbacks and rolling releases.
+- `"pin"` uses a deployment-scoped queue, isolated to the deployment that sent the message.
+
+```python
+from vercel.queue import QueueClient
+
+queue = QueueClient(routing="follow")
+```
+
+In 0.x a client without `routing` uses `"pin"`, and the default changes to `"follow"` in 1.0. Until
+then, the first send or receive that relies on the default emits a one-time `FutureWarning`. Pass
+`routing="pin"` to keep the current behaviour, or `routing="follow"` to adopt the new one now. The
+warning isn't emitted with `deployment=ALL_DEPLOYMENTS` or under `vercel dev`, and `"follow"`
+can't be combined with `ALL_DEPLOYMENTS`.
+
+Producers and polling consumers of a topic must use the same value, or they read and write
+different queues. Push consumers are unaffected: the service routes deliveries.
+
 ## Type-safe Message Passing and Streaming
 
 By default, messages passed to `send()` and received by `@subscribe` handlers and `poll()` are

@@ -31,6 +31,8 @@ VQS_HEADER_MAX_MESSAGES = "Vqs-Max-Messages"
 VQS_HEADER_MESSAGE_ID = "Vqs-Message-Id"
 VQS_HEADER_RECEIPT_HANDLE = "Vqs-Receipt-Handle"
 VQS_HEADER_RETENTION_SECONDS = "Vqs-Retention-Seconds"
+VQS_HEADER_ROUTING = "Vqs-Routing"
+VQS_HEADER_ROUTING_SOURCE = "Vqs-Routing-Source"
 VQS_HEADER_TIMESTAMP = "Vqs-Timestamp"
 VQS_HEADER_VISIBILITY_TIMEOUT_SECONDS = "Vqs-Visibility-Timeout-Seconds"
 
