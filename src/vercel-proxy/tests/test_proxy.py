@@ -536,10 +536,20 @@ async def test_host_ignores_port() -> None:
     assert (await call(proxy, make_scope(host="api.example.com:8443"))).status == 200
 
 
-async def test_host_is_case_sensitive() -> None:
+async def test_host_is_case_insensitive() -> None:
     proxy = Proxy(fallback=not_found)
     proxy.route("/", host="api.example.com")(lambda req: Response(status_code=200))
-    assert (await call(proxy, make_scope(host="API.example.com"))).status == 404
+    assert (await call(proxy, make_scope(host="API.example.com"))).status == 200
+
+
+async def test_host_case_preserves_parameter_names_path_and_header() -> None:
+    seen: list[Any] = []
+    proxy = Proxy(fallback=not_found)
+    proxy.route("/{slug}", host="{tenantID}.Example.COM")(
+        capture(seen, lambda req: (req.path_params, req.headers["host"]))
+    )
+    await call(proxy, make_scope("/MyPage", host="Acme.example.com:8443"))
+    assert seen == [({"tenantID": "acme", "slug": "MyPage"}, "Acme.example.com:8443")]
 
 
 async def test_host_ipv6_literal() -> None:

@@ -2,6 +2,7 @@
 
 import functools
 import inspect
+import re
 from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass
 from typing import Any, TypeAlias, TypeVar
@@ -78,7 +79,8 @@ class Proxy:
         ``["GET", "POST"]``. ``GET`` routes also match ``HEAD``. Omit to match
         every method.
 
-        *host* limits the route to a hostname, such as
+        *host* matches a hostname case-insensitively and lowercases string
+        captures. For example, a route can match
         ``{tenant}.example.com``. Captures work as in *path* and the port is
         ignored. ``{name}`` can match dots, so this example also matches
         ``a.b.example.com``. Omit to match every host.
@@ -102,6 +104,10 @@ class Proxy:
         path_route = Route(path, endpoint=self, methods=None if methods is None else list(methods))
         host_route = Host(host, app=self) if host is not None else None
         if host_route is not None:
+            # Fold literals without changing the names of host parameters.
+            host_route.host_regex = re.compile(
+                host_route.host_regex.pattern, re.ASCII | re.IGNORECASE
+            )
             overlap = path_route.param_convertors.keys() & host_route.param_convertors.keys()
             if overlap:
                 names = ", ".join(f'"{name}"' for name in sorted(overlap))
@@ -167,7 +173,11 @@ def _match_route(route: _Route, scope: Scope) -> dict[str, Any] | None:
         match, child_scope = route.host.matches(scope)
         if match != Match.FULL:
             return None
-        scope = {**scope, "path_params": child_scope["path_params"]}
+        params = child_scope["path_params"]
+        for name in route.host.param_convertors:
+            if isinstance(params[name], str):
+                params[name] = params[name].lower()
+        scope = {**scope, "path_params": params}
     match, child_scope = route.path.matches(scope)
     if match != Match.FULL:
         return None
