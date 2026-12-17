@@ -230,3 +230,55 @@ def test_console_keeps_concurrent_sibling_subtrees_separate() -> None:
     assert "└─ second-kid" in text
     assert adapter._depth == {}
     assert adapter._ended == {}
+
+
+def test_console_bounds_complete_spans_without_local_parent() -> None:
+    out = io.StringIO()
+    adapter = console.ConsoleAdapter(out=out)
+    telemetry.register(adapter)
+    try:
+        for i in range(console._MAX_ENDED * 2):
+            telemetry.Span(
+                name=f"orphan-{i}",
+                data=telemetry.CustomSpanData(attrs={}),
+                id=f"span_orphan_{i}",
+                trace_id=f"trace_remote_{i}",
+                parent_id=f"span_missing_{i}",
+                started_at=i,
+                ended_at=i + 1,
+            ).push()
+    finally:
+        telemetry.unregister(adapter)
+
+    assert len(adapter._ended) == console._MAX_ENDED
+    assert "span_orphan_0" not in adapter._ended
+    assert f"span_orphan_{console._MAX_ENDED - 1}" not in adapter._ended
+    assert f"span_orphan_{console._MAX_ENDED}" in adapter._ended
+    assert f"span_orphan_{console._MAX_ENDED * 2 - 1}" in adapter._ended
+    assert adapter._depth == {}
+    assert adapter._live == set()
+
+
+def test_console_bounds_ended_children_of_open_root() -> None:
+    out = io.StringIO()
+    adapter = console.ConsoleAdapter(out=out)
+    telemetry.register(adapter)
+    try:
+        with telemetry.span("session"):
+            for i in range(console._MAX_ENDED * 2):
+                with telemetry.span(f"step-{i}"):
+                    pass
+            assert len(adapter._ended) == console._MAX_ENDED
+            names = [sp.name for sp in adapter._ended.values()]
+            assert names[0] == f"step-{console._MAX_ENDED}"
+            assert names[-1] == f"step-{console._MAX_ENDED * 2 - 1}"
+    finally:
+        telemetry.unregister(adapter)
+
+    text = out.getvalue()
+    assert f"├─ step-{console._MAX_ENDED}  " in text
+    assert f"└─ step-{console._MAX_ENDED * 2 - 1}  " in text
+    assert "├─ step-0  " not in text
+    assert adapter._depth == {}
+    assert adapter._live == set()
+    assert adapter._ended == {}

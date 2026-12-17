@@ -22,6 +22,8 @@ from .._core import InlineAdapter, Span
 if TYPE_CHECKING:
     from typing import TextIO
 
+_MAX_ENDED = 10_000
+
 
 def _short(text: str, limit: int = 60) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
@@ -48,13 +50,17 @@ def _line(sp: Span, label: str) -> str:
 
 
 class ConsoleAdapter(InlineAdapter):
-    """Print spans to ``out`` (default: stdout)."""
+    """Print spans to ``out`` (default: stdout).
+
+    Buffers at most 10,000 ended spans waiting for their tree and drops
+    the oldest when more arrive.
+    """
 
     def __init__(self, *, out: TextIO | None = None) -> None:
         self._out = out if out is not None else sys.stdout
         self._depth: dict[str, int] = {}
         self._live: set[str] = set()
-        self._ended: dict[str, list[Span]] = {}
+        self._ended: dict[str, Span] = {}
 
     def label(self, span: Span) -> str:
         """Return the span label. Override to customize."""
@@ -89,14 +95,17 @@ class ConsoleAdapter(InlineAdapter):
         if span.parent_id is not None and (
             span.parent_id in self._depth or not was_live
         ):
-            self._ended.setdefault(span.trace_id, []).append(span)
+            self._ended.pop(span.id, None)
+            self._ended[span.id] = span
+            if len(self._ended) > _MAX_ENDED:
+                del self._ended[next(iter(self._ended))]
             return
 
         # Local top span ended: print its tree and drop only its spans.
-        spans = self._ended.get(span.trace_id, [])
         children: dict[str | None, list[Span]] = {}
-        for s in spans:
-            children.setdefault(s.parent_id, []).append(s)
+        for s in self._ended.values():
+            if s.trace_id == span.trace_id:
+                children.setdefault(s.parent_id, []).append(s)
 
         rendered: set[str] = set()
         lines = [f"trace {span.trace_id}"]
@@ -116,9 +125,6 @@ class ConsoleAdapter(InlineAdapter):
                 )
 
         render(span, "", "")
-        remaining = [s for s in spans if s.id not in rendered]
-        if remaining:
-            self._ended[span.trace_id] = remaining
-        else:
-            self._ended.pop(span.trace_id, None)
+        for sid in rendered:
+            self._ended.pop(sid, None)
         self._out.write("\n".join(lines) + "\n")

@@ -334,7 +334,7 @@ class ConsoleAdapter(InlineAdapter):  # anyspan.utils.console
     def label(self, span: Span) -> str: ...
 ```
 
-Prints live starts and events to `out`, which defaults to `sys.stdout`, and prints the trace tree when a root span ends.
+Prints live starts and events to `out`, which defaults to `sys.stdout`, and prints the trace tree when a root span ends. Buffers at most 10,000 ended spans waiting for their tree and drops the oldest on overflow.
 
 ### `OtelAdapter`
 
