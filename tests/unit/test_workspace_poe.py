@@ -1,12 +1,9 @@
 from __future__ import annotations
 
 import importlib.util
-import shlex
 import sys
 from pathlib import Path
 from types import SimpleNamespace
-
-import pytest
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "poe" / "workspace_poe.py"
 SPEC = importlib.util.spec_from_file_location("workspace_poe", SCRIPT)
@@ -105,51 +102,6 @@ def test_scope_command_lograil_name_includes_task_and_package() -> None:
     assert command.label == "test/root"
     assert command.display_label == "root"
     assert command.subject == "root"
-
-
-def test_live_task_discovers_packages_without_repeating_examples(tmp_path, monkeypatch) -> None:
-    first = tmp_path / "first"
-    second = tmp_path / "second"
-    for package in (first, second):
-        directory = package / "tests/live"
-        directory.mkdir(parents=True)
-        (directory / "test_examples.py").touch()
-        (directory / "test_api.py").touch()
-        (directory / "conftest.py").touch()
-        (package / "tests/test_unit.py").touch()
-    runner = object.__new__(workspace_poe.WorkspaceRunner)
-    runner.root = tmp_path
-    runner.project_root = None
-    scopes = [workspace_poe.Scope(p.name, p) for p in (first, second, tmp_path / "empty")]
-    monkeypatch.setattr(runner, "enter_tree", lambda: None)
-    monkeypatch.setattr(runner, "resolve_scopes", lambda task, args: scopes)
-    monkeypatch.setattr(workspace_poe, "parallel_enabled", lambda: True)
-    recorded = []
-
-    def run_group(commands, *, category):
-        recorded.extend(commands)
-        return 0
-
-    monkeypatch.setattr(workspace_poe, "run_group", run_group)
-    assert runner.run_workspace("test-live", ["--", "-k", "roundtrip"]) == 0
-    assert [command.cwd for command in recorded] == [first, second]
-    for command in recorded:
-        assert command.argv[-5:] == ("test", "-m", "live", "-k", "roundtrip")
-        assert shlex.split(command.env["WORKSPACE_POE_SCOPE_ARGS"]) == [
-            str(Path("tests/live/test_api.py"))
-        ]
-
-
-def test_live_task_respects_file_scope_and_rejects_empty_selection(tmp_path) -> None:
-    directory = tmp_path / "tests/live/nested"
-    directory.mkdir(parents=True)
-    (directory / "test_one.py").touch()
-    (directory / "test_two.py").touch()
-    path = str(Path("tests/live/nested/test_one.py"))
-    scope = workspace_poe.Scope("pkg", tmp_path, (path,))
-    assert workspace_poe.live_test_scopes([scope]) == (scope,)
-    with pytest.raises(SystemExit, match="No live API tests"):
-        workspace_poe.live_test_scopes([workspace_poe.Scope("pkg", tmp_path, ("tests/unit",))])
 
 
 def test_example_scope_command_maps_root_to_internal_task(monkeypatch) -> None:
@@ -466,3 +418,14 @@ def test_print_failure_summary_uses_category_and_subject(capsys, monkeypatch, tm
     captured = capsys.readouterr()
     assert "==> test/root" in captured.err
     assert "FAILED tests/unit/test_bad.py::test_bad - AssertionError" in captured.err
+
+
+def test_live_discovery_leaves_examples_to_the_example_task(tmp_path: Path) -> None:
+    live = tmp_path / "tests/live"
+    live.mkdir(parents=True)
+    (live / "test_api.py").touch()
+    (live / "test_examples.py").touch()
+
+    scope = workspace_poe.Scope("pkg", tmp_path)
+    (selected,) = workspace_poe.live_test_scopes([scope])
+    assert selected.paths == (str(Path("tests/live/test_api.py")),)

@@ -32,6 +32,8 @@ On macOS, [[scripts/run_test_matrix.py#cell_workspace]] gives each combination a
 
 [[scripts/poe/workspace_poe.py#live_test_scopes]] discovers live API modules under each workspace member's `tests/live/` directory and runs them through the package test task with `-m live`. It excludes `test_examples.py`, which belongs to the separate example aggregate.
 
+[[tests/unit/test_workflow_matrix.py#test_compatibility_cells_run_once_and_only_one_job_runs_live|Matrix coverage]] checks that each OS, Python version and dependency bound occurs once and that only one job opts into live tests.
+
 The pool groups each cell's output. After a failure it stops starting cells, lets active cells finish cleanup and marks unstarted combinations as skipped in the per-package failure summary. GitHub Actions cancels the other test jobs when a test job fails. The scheduled upgrade workflow retains its own test and example selection.
 
 [[scripts/dependency_versions.py#runtime_requirements]] reads installed workspace metadata, including extras and interpreter markers, omitting local peers. [[scripts/dependency_versions.py#workspace_requirements]] keeps development tools locked while allowing shared runtime requirements to vary.
