@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import json
 import os
 import shlex
@@ -16,6 +17,7 @@ from conftest import b64url, claims
 from vendor.respx import MockRouter, Route
 from vercel.oidc import VercelOidcTokenError, get_vercel_oidc_token
 from vercel.oidc.aio import get_vercel_oidc_token as get_vercel_oidc_token_async
+from vercel.oidc.utils import load_token
 
 CLI_ARGS = ["project", "token", "prj_123", "--format=json", "--scope", "team_123"]
 
@@ -118,10 +120,9 @@ async def test_refresh_prefers_cli_and_reuses_its_cached_token(
     ("status", "diagnostic"),
     [
         pytest.param(0, None, id="missing-cli"),
-        pytest.param(1, "Unknown subcommand\n", id="unsupported-command"),
-        pytest.param(
-            2, "Error: Please specify a valid subcommand: list | add | remove\n", id="old-cli"
-        ),
+        pytest.param(23, "", id="no-diagnostic"),
+        pytest.param(1, "Error: Project not found.", id="project-error"),
+        pytest.param(2, "Error: unknown or unexpected option: --format", id="old-cli"),
     ],
 )
 async def test_refresh_falls_back_to_legacy_http(
@@ -132,7 +133,9 @@ async def test_refresh_falls_back_to_legacy_http(
     status: int,
     diagnostic: str | None,
 ) -> None:
-    args = _install_cli(tmp_path, stderr=diagnostic, status=status) if diagnostic else None
+    args = (
+        _install_cli(tmp_path, stderr=diagnostic, status=status) if diagnostic is not None else None
+    )
 
     assert await get_token() == oidc_token
     assert legacy_http.call_count == 1
@@ -140,6 +143,21 @@ async def test_refresh_falls_back_to_legacy_http(
         assert args.read_text(encoding="utf-8").splitlines() == CLI_ARGS
 
 
+async def test_refresh_falls_back_when_cli_cannot_be_spawned(
+    get_token: Callable[[], Awaitable[str]],
+    legacy_http: Route,
+    oidc_token: str,
+    tmp_path: Path,
+) -> None:
+    _install_cli(tmp_path)
+    cli = tmp_path / "bin/vercel"
+    cli.write_text("#!/nonexistent/vercel-test-interpreter\n", encoding="utf-8")
+
+    assert await get_token() == oidc_token
+    assert legacy_http.call_count == 1
+
+
+@pytest.mark.parametrize("has_cli", [False, True], ids=["missing-cli", "nonzero-exit"])
 @pytest.mark.parametrize(
     ("config", "dpop_flag", "storage"),
     [
@@ -157,6 +175,8 @@ async def test_refresh_never_sends_legacy_bearer_for_cli_managed_credentials(
     config: dict[str, object],
     dpop_flag: str | None,
     storage: str | None,
+    has_cli: bool,
+    tmp_path: Path,
 ) -> None:
     (cli_config / "config.json").write_text(json.dumps(config), encoding="utf-8")
     if dpop_flag is not None:
@@ -164,7 +184,22 @@ async def test_refresh_never_sends_legacy_bearer_for_cli_managed_credentials(
     if storage is not None:
         monkeypatch.setenv("VERCEL_TOKEN_STORAGE", storage)
 
-    with pytest.raises(VercelOidcTokenError):
+    diagnostic = "CLI login failed" if has_cli else "Vercel CLI not found"
+    if has_cli:
+        _install_cli(tmp_path, stderr=diagnostic, status=7)
+
+    with pytest.raises(VercelOidcTokenError, match=diagnostic):
+        await get_token()
+    assert not legacy_http.called
+
+
+async def test_refresh_keeps_cli_error_when_legacy_token_is_missing(
+    get_token: Callable[[], Awaitable[str]], cli_config: Path, legacy_http: Route, tmp_path: Path
+) -> None:
+    (cli_config / "auth.json").unlink()
+    _install_cli(tmp_path, stderr="Project not found", status=7)
+
+    with pytest.raises(VercelOidcTokenError, match=r"exit code 7.*Project not found"):
         await get_token()
     assert not legacy_http.called
 
@@ -209,6 +244,22 @@ async def test_refresh_does_not_run_cli_from_checkout(
     assert not args.exists()
 
 
+async def test_refresh_preserves_cli_shim_name(
+    get_token: Callable[[], Awaitable[str]], legacy_http: Route, oidc_token: str, tmp_path: Path
+) -> None:
+    shim = tmp_path / "shim"
+    _install_cli(tmp_path, executable=shim)
+    shim.write_text(
+        '#!/bin/sh\n[ "${0##*/}" = vercel ] || exit 1\n'
+        f"printf '%s' {shlex.quote(json.dumps({'token': oidc_token}))}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "bin/vercel").symlink_to(shim)
+
+    assert await get_token() == oidc_token
+    assert not legacy_http.called
+
+
 async def test_async_refresh_does_not_run_blocking_subprocess_on_event_loop(
     tmp_path: Path, oidc_token: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -216,7 +267,7 @@ async def test_async_refresh_does_not_run_blocking_subprocess_on_event_loop(
     loop_thread = threading.get_ident()
     run = subprocess.run
 
-    def run_off_loop(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+    def run_off_loop(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
         assert threading.get_ident() != loop_thread
         return run(*args, **kwargs)
 
@@ -226,37 +277,66 @@ async def test_async_refresh_does_not_run_blocking_subprocess_on_event_loop(
 
 
 @pytest.mark.parametrize(
-    ("status", "stdout", "stderr"),
+    ("stdout", "diagnostic"),
     [
-        pytest.param(
-            1, "", "Error: No existing credentials found. Please run vercel login.", id="auth"
-        ),
-        pytest.param(1, "", "Error: Project not found.", id="project"),
-        pytest.param(
-            2,
-            "",
-            "Error: Please specify a valid subcommand: inspect | list | add | remove | token",
-            id="usage-error-token-is-supported",
-        ),
-        pytest.param(1, "", "Error: request failed: ECONNRESET", id="network"),
-        pytest.param(0, "not JSON", "", id="invalid-json"),
-        pytest.param(0, '{"token": 7}', "", id="invalid-token-field"),
+        pytest.param("not JSON", "invalid JSON", id="invalid-json"),
+        pytest.param("", "invalid JSON", id="empty-stdout"),
+        pytest.param('{"token": 7}', "valid token string", id="invalid-token-field"),
+        pytest.param('{"token": ""}', "valid token string", id="empty-token"),
+        pytest.param('{"token": "  "}', "valid token string", id="blank-token"),
+        pytest.param(json.dumps({"token": "token\0"}), "valid token string", id="nul-token"),
     ],
 )
-async def test_refresh_does_not_fall_back_on_cli_failure(
+async def test_refresh_rejects_invalid_cli_output_without_fallback(
     get_token: Callable[[], Awaitable[str]],
     legacy_http: Route,
     tmp_path: Path,
-    status: int,
     stdout: str,
-    stderr: str,
+    diagnostic: str,
 ) -> None:
-    args = _install_cli(tmp_path, stdout=stdout, stderr=stderr, status=status)
+    _install_cli(tmp_path, stdout=stdout)
 
-    with pytest.raises(VercelOidcTokenError) as error:
+    with pytest.raises(VercelOidcTokenError, match=diagnostic):
         await get_token()
-    if stderr:
-        assert stderr in str(error.value)
-    assert not os.environ["VERCEL_OIDC_TOKEN"]
-    assert args.is_file()
+    assert os.environ["VERCEL_OIDC_TOKEN"] == ""
+    assert load_token("prj_123") is None
+    assert not legacy_http.called
+
+
+async def test_refresh_does_not_fall_back_on_signal(
+    get_token: Callable[[], Awaitable[str]], legacy_http: Route, tmp_path: Path
+) -> None:
+    _install_cli(tmp_path)
+    (tmp_path / "bin/vercel").write_text('#!/bin/sh\nkill -TERM "$$"\n', encoding="utf-8")
+
+    with pytest.raises(VercelOidcTokenError, match="terminated by signal"):
+        await get_token()
+    assert not legacy_http.called
+
+
+@pytest.mark.parametrize(
+    ("failure", "diagnostic"),
+    [
+        pytest.param(
+            PermissionError(errno.EACCES, "Permission denied"), "Permission denied", id="permission"
+        ),
+        pytest.param(subprocess.TimeoutExpired("vercel", 30), "timed out", id="timeout"),
+    ],
+)
+async def test_refresh_does_not_fall_back_on_spawn_failure(
+    get_token: Callable[[], Awaitable[str]],
+    legacy_http: Route,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: Exception,
+    diagnostic: str,
+) -> None:
+    _install_cli(tmp_path)
+
+    def fail(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        raise failure
+
+    monkeypatch.setattr(subprocess, "run", fail)
+    with pytest.raises(VercelOidcTokenError, match=diagnostic):
+        await get_token()
     assert not legacy_http.called

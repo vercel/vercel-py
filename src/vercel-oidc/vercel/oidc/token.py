@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import json
 import math
 import os
@@ -47,6 +48,10 @@ class VercelOidcTokenError(Exception):
             message = f"{message}: {cause}"
         super().__init__(message)
         self.cause = cause
+
+
+class _CliUnavailableError(VercelOidcTokenError):
+    """The CLI is missing or exited with a positive status."""
 
 
 def get_vercel_oidc_token_from_context() -> str:
@@ -247,8 +252,9 @@ def _cli_path() -> tuple[Path | None, str]:
         if not directory.is_absolute():
             continue
         resolved = directory.resolve()
-        if resolved.is_relative_to(checkout) or any(
-            path.parts[-2:] == ("node_modules", ".bin") for path in (directory, resolved)
+        if any(
+            path.is_relative_to(checkout) or path.parts[-2:] == ("node_modules", ".bin")
+            for path in (directory, resolved)
         ):
             continue
         entries.append(directory)
@@ -261,71 +267,61 @@ def _cli_path() -> tuple[Path | None, str]:
             if candidate.is_file() and os.access(candidate, os.X_OK):
                 resolved = candidate.resolve()
                 if not resolved.is_relative_to(checkout):
-                    return resolved, path_env
+                    return candidate, path_env
     return None, path_env
 
 
-def _unsupported_project_token(result: subprocess.CompletedProcess[str]) -> bool:
-    if result.returncode not in (1, 2):
-        return False
-    for line in result.stderr.splitlines():
-        diagnostic = re.sub(r"\x1b\[[0-9;]*m", "", line).strip().removeprefix("Error: ")
-        if diagnostic == "Unknown subcommand":
-            return True
-        if diagnostic.startswith("Please specify a valid subcommand: "):
-            commands = diagnostic.partition(": ")[2].split(" | ")
-            if "list" in commands and "token" not in commands:
-                return True
-    return False
+def _get_cli_oidc_token(project: ProjectInfo) -> VercelTokenResponse:
+    binary, path_env = _cli_path()
+    if binary is None:
+        raise _CliUnavailableError("Vercel CLI not found on PATH")
+
+    command = [str(binary), "project", "token", project["projectId"], "--format=json"]
+    if team_id := project["teamId"]:
+        command.extend(("--scope", team_id))
+    try:
+        result = subprocess.run(
+            command,
+            env={**os.environ, "PATH": path_env},
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=30,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        if isinstance(error, FileNotFoundError) or (
+            isinstance(error, OSError) and error.errno == errno.ENOENT
+        ):
+            raise _CliUnavailableError("Vercel CLI could not be found", error) from error
+        raise VercelOidcTokenError("Could not run `vercel project token`", error) from error
+
+    if result.returncode < 0:
+        raise VercelOidcTokenError(
+            f"`vercel project token` was terminated by signal {-result.returncode}"
+        )
+    if result.returncode > 0:
+        detail = result.stderr.decode(errors="replace").strip()
+        message = f"`vercel project token` failed (exit code {result.returncode})"
+        raise _CliUnavailableError(f"{message}: {detail}" if detail else message)
+
+    try:
+        data = json.loads(result.stdout)
+    except ValueError:
+        raise VercelOidcTokenError("`vercel project token` returned invalid JSON") from None
+    token = data.get("token") if isinstance(data, dict) else None
+    if not isinstance(token, str) or not token.strip() or "\0" in token:
+        raise VercelOidcTokenError("`vercel project token` did not return a valid token string")
+    return VercelTokenResponse(token=token)
 
 
 def _get_cli_oidc_or_legacy_bearer(project: ProjectInfo) -> VercelTokenResponse | str:
-    binary, path_env = _cli_path()
-    if binary is None:
-        cli_error = VercelOidcTokenError("Vercel CLI not found on PATH")
-    else:
-        command = [str(binary), "project", "token", project["projectId"], "--format=json"]
-        if team_id := project["teamId"]:
-            command.extend(("--scope", team_id))
-        try:
-            result = subprocess.run(
-                command,
-                env={**os.environ, "PATH": path_env},
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=30,
-                check=False,
-            )
-        except (OSError, subprocess.TimeoutExpired) as error:
-            raise VercelOidcTokenError("Could not run `vercel project token`", error) from error
-        if result.returncode == 0:
-            try:
-                data = json.loads(result.stdout)
-            except ValueError as error:
-                raise VercelOidcTokenError(
-                    "`vercel project token` returned invalid JSON"
-                ) from error
-            if not isinstance(data, dict) or not isinstance(data.get("token"), str):
-                raise VercelOidcTokenError("`vercel project token` did not return a string token")
-            return VercelTokenResponse(token=data["token"])
-
-        detail = result.stderr.strip()
-        message = f"`vercel project token` failed (exit code {result.returncode})"
-        cli_error = VercelOidcTokenError(f"{message}: {detail}" if detail else message)
-        if not _unsupported_project_token(result):
-            raise cli_error
-
-    data_dir = get_vercel_data_dir()
-    if requires_cli_login(data_dir):
-        raise cli_error
-    auth_token = get_vercel_cli_token(data_dir)
-    if not auth_token:
-        raise VercelOidcTokenError(
-            "Failed to refresh OIDC token: login to vercel cli"
-        ) from cli_error
-    return auth_token
+    try:
+        return _get_cli_oidc_token(project)
+    except _CliUnavailableError:
+        data_dir = get_vercel_data_dir()
+        if not requires_cli_login(data_dir) and (auth_token := get_vercel_cli_token(data_dir)):
+            return auth_token
+        raise
 
 
 def refresh_token() -> None:
