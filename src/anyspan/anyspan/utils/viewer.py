@@ -63,9 +63,10 @@ def _line(span: Any) -> str:
 
 
 def _print_trace(spans: list[Any]) -> None:
+    by_id = {span.span_id: span for span in spans}
     children: dict[bytes, list[Any]] = {}
     roots = []
-    for span in spans:
+    for span in by_id.values():
         if span.parent_span_id:
             children.setdefault(span.parent_span_id, []).append(span)
         else:

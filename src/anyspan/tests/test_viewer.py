@@ -224,3 +224,46 @@ def test_buffer_keeps_a_copy_not_the_request() -> None:
     buffer.add(span)
     span.name = "changed"
     assert buffer.traces[(1).to_bytes(16, "big")][0].name == "orphan-1-2"
+
+
+def test_duplicate_span_ids_render_once() -> None:
+    import io
+
+    from anyspan.utils import viewer
+
+    depth = 16
+    trace_id = (10).to_bytes(16, "big")
+    spans: list[dict[str, Any]] = []
+    for level in range(1, depth + 1):
+        for copy in range(2):
+            spans.append(
+                {
+                    "trace_id": trace_id,
+                    "span_id": (level + 1).to_bytes(8, "big"),
+                    "parent_span_id": level.to_bytes(8, "big"),
+                    "name": f"level-{level}-copy-{copy}",
+                }
+            )
+    spans.append(_root(10, "dup-root"))
+    distinct_ids = depth + 1
+
+    request = trace_service_pb2.ExportTraceServiceRequest()
+    request.ParseFromString(_encode(*spans))
+    buffer = viewer._Buffer()
+    output = io.StringIO()
+    start = time.monotonic()
+    with contextlib.redirect_stdout(output):
+        for resource_spans in request.resource_spans:
+            for scope_spans in resource_spans.scope_spans:
+                for span in scope_spans.spans:
+                    if span.parent_span_id:
+                        buffer.add(span)
+                    else:
+                        viewer._print_trace([*buffer.pop(span.trace_id), span])
+    elapsed = time.monotonic() - start
+
+    lines = output.getvalue().splitlines()
+    assert len(lines) == 1 + distinct_ids
+    assert any("level-16-copy-1" in line for line in lines)
+    assert all("level-16-copy-0" not in line for line in lines)
+    assert elapsed < 1.0
