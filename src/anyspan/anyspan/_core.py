@@ -807,9 +807,10 @@ class AdapterMixin(InlineAdapter):
             next(gen)
         except StopIteration:
             return  # returned before yielding: opted out of this span
-        if self.__live is None:
-            self.__live = {}
-        self.__live[span.id] = gen
+        live: dict[str, Generator[None, Any, None]] = self.__dict__.setdefault(
+            "_AdapterMixin__live", {}
+        )
+        live[span.id] = gen
 
     def on_span_event(self, span: Span, event: SpanEvent, /) -> None:
         """Send ``event`` to the generator of ``span``.

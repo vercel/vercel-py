@@ -360,3 +360,70 @@ def test_unregister_removes_adapter_by_identity() -> None:
 
     assert first.seen == ["after"]
     assert second.seen == []
+
+
+def test_adapter_mixin_concurrent_first_spans_keep_both_generators() -> None:
+    t1_saw_none = threading.Event()
+    t2_saw_none = threading.Event()
+    t1_stored = threading.Event()
+    ended: list[str] = []
+    lock = threading.Lock()
+    first_tid: int | None = None
+
+    @anyspan.adapter
+    class Concurrent:
+        def __init__(self, tag: str) -> None:
+            self.tag = tag
+
+        def __getattribute__(self, name: str) -> Any:
+            nonlocal first_tid
+            value = super().__getattribute__(name)
+            if name == "_AdapterMixin__live" and value is None:
+                tid = threading.get_ident()
+                with lock:
+                    if first_tid is None:
+                        first_tid = tid
+                if tid == first_tid:
+                    t1_saw_none.set()
+                    t2_saw_none.wait(timeout=2)
+                else:
+                    t1_saw_none.wait(timeout=2)
+                    t2_saw_none.set()
+                    t1_stored.wait(timeout=2)
+            return value
+
+        def __call__(self, span: anyspan.Span) -> Any:
+            yield
+            with lock:
+                ended.append(span.id)
+
+    adapter = Concurrent("custom")
+    assert adapter.tag == "custom"
+
+    anyspan.register(adapter)
+    try:
+        first = anyspan.create_span("first").stamp_start()
+        second = anyspan.create_span("second").stamp_start()
+
+        def run_first() -> None:
+            first.push()
+            t1_stored.set()
+
+        def run_second() -> None:
+            second.push()
+
+        t1 = threading.Thread(target=run_first)
+        t2 = threading.Thread(target=run_second)
+        t1.start()
+        t2.start()
+        t1.join(timeout=5)
+        t2.join(timeout=5)
+        assert not t1.is_alive()
+        assert not t2.is_alive()
+
+        first.stamp_end().push()
+        second.stamp_end().push()
+    finally:
+        anyspan.unregister(adapter)
+
+    assert sorted(ended) == sorted([first.id, second.id])
