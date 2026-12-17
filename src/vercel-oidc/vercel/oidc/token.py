@@ -2,17 +2,19 @@ from __future__ import annotations
 
 import math
 import os
+import re
 import threading
 import time
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import httpx2 as httpx
 from anyio import to_thread
 
 from vercel.headers import get_headers
 
+from ._cli import CliUnavailableError, get_project_token
 from .types import VercelTokenResponse
 from .utils import (
     find_project_info,
@@ -207,46 +209,63 @@ def _clear_cached_oidc_token() -> None:
 get_vercel_oidc_token_sync = get_vercel_oidc_token_from_context
 
 
-def refresh_token() -> None:
-    project = find_project_info()
-    project_id: str = project["projectId"]
-    team_id = project.get("teamId")
+class _LegacyRefresh(NamedTuple):
+    auth_token: str
+    project_id: str
+    team_id: str | None
 
-    maybe = load_token(project_id)
-    if not maybe or is_expired(get_token_payload(maybe.token)):
+
+def _save_and_export(token: VercelTokenResponse | None, project_id: str) -> None:
+    if not token:
+        raise VercelOidcTokenError("Failed to refresh OIDC token")
+    save_token(token, project_id)
+    os.environ["VERCEL_OIDC_TOKEN"] = token.token
+
+
+def _refresh_local() -> _LegacyRefresh | None:
+    """Use the cache or CLI, leaving only a legacy HTTP exchange to the caller."""
+    try:
+        project = find_project_info()
+    except RuntimeError as exc:
+        raise VercelOidcTokenError(
+            "Missing OIDC request header and no local project context (.vercel) available", exc
+        ) from exc
+    project_id, team_id = project["projectId"], project.get("teamId")
+    # A project link may come from a checkout. Validate before using the project
+    # as a cache filename or either identifier as a CLI argument.
+    for kind, value in (("project", project_id), ("team", team_id)):
+        if value is not None and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", value):
+            raise VercelOidcTokenError(f"Invalid {kind} ID or name. Re-link with `vc link`.")
+
+    cached = load_token(project_id)
+    if cached and not is_expired(get_token_payload(cached.token)):
+        os.environ["VERCEL_OIDC_TOKEN"] = cached.token
+        return None
+
+    try:
+        fresh = get_project_token(project_id, team_id)
+    except CliUnavailableError as exc:
         auth_token = get_vercel_cli_token()
-        if not auth_token:
-            raise VercelOidcTokenError("Failed to refresh OIDC token: login to vercel cli")
-        if not project_id:
-            raise VercelOidcTokenError("Failed to refresh OIDC token: project id not found")
-        new_token = fetch_vercel_oidc_token(auth_token, project_id, team_id)
-        if not new_token:
-            raise VercelOidcTokenError("Failed to refresh OIDC token")
-        save_token(new_token, project_id)
-        os.environ["VERCEL_OIDC_TOKEN"] = new_token.token
-    else:
-        os.environ["VERCEL_OIDC_TOKEN"] = maybe.token
+        if auth_token:
+            return _LegacyRefresh(auth_token, project_id, team_id)
+        raise VercelOidcTokenError(str(exc)) from exc
+    except RuntimeError as exc:
+        raise VercelOidcTokenError(str(exc)) from exc
+    _save_and_export(fresh, project_id)
+    return None
+
+
+def refresh_token() -> None:
+    legacy = _refresh_local()
+    if legacy:
+        _save_and_export(fetch_vercel_oidc_token(*legacy), legacy.project_id)
 
 
 async def refresh_token_async() -> None:
-    project = find_project_info()
-    project_id: str = project["projectId"]
-    team_id = project.get("teamId")
-
-    maybe = load_token(project_id)
-    if not maybe or is_expired(get_token_payload(maybe.token)):
-        auth_token = get_vercel_cli_token()
-        if not auth_token:
-            raise VercelOidcTokenError("Failed to refresh OIDC token: login to vercel cli")
-        if not project_id:
-            raise VercelOidcTokenError("Failed to refresh OIDC token: project id not found")
-        new_token = await fetch_vercel_oidc_token_async(auth_token, project_id, team_id)
-        if not new_token:
-            raise VercelOidcTokenError("Failed to refresh OIDC token")
-        save_token(new_token, project_id)
-        os.environ["VERCEL_OIDC_TOKEN"] = new_token.token
-    else:
-        os.environ["VERCEL_OIDC_TOKEN"] = maybe.token
+    legacy = await to_thread.run_sync(_refresh_local)
+    if legacy:
+        fresh = await fetch_vercel_oidc_token_async(*legacy)
+        await to_thread.run_sync(_save_and_export, fresh, legacy.project_id)
 
 
 def get_vercel_oidc_token() -> str:
@@ -261,17 +280,6 @@ def get_vercel_oidc_token() -> str:
             file_token = _get_file_oidc_token()
             if file_token is not None:
                 return file_token
-            # Only attempt refresh in environments that look like local dev with a .vercel folder
-            try:
-                _ = find_project_info()
-            except Exception as e:
-                # Preserve the original context error and surface an actionable message
-                if err and isinstance(err, Exception) and getattr(err, "message", None):
-                    e.args = (f"{err}\n{e}",)
-                raise VercelOidcTokenError(
-                    "Missing OIDC request header and no local project context (.vercel) available",
-                    e,
-                ) from e
             refresh_token()
             token = get_vercel_oidc_token_from_context()
     except Exception as e:
@@ -293,16 +301,6 @@ async def get_vercel_oidc_token_async() -> str:
             file_token = await to_thread.run_sync(_get_file_oidc_token)
             if file_token is not None:
                 return file_token
-            # Only attempt refresh in environments that look like local dev with a .vercel folder
-            try:
-                _ = find_project_info()
-            except Exception as e:
-                if err and isinstance(err, Exception) and getattr(err, "message", None):
-                    e.args = (f"{err}\n{e}",)
-                raise VercelOidcTokenError(
-                    "Missing OIDC request header and no local project context (.vercel) available",
-                    e,
-                ) from e
             await refresh_token_async()
             token = get_vercel_oidc_token_from_context()
     except Exception as e:

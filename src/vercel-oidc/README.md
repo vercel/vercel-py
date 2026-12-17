@@ -18,8 +18,16 @@ async def main() -> None:
 
 Token lookup prefers the `x-vercel-oidc-token` request header registered with
 `vercel.headers.set_headers()`, then `VERCEL_OIDC_TOKEN`. The compatibility
-alias `vercel.oidc.set_headers()` updates the same header context. In local development,
-you can load a short-lived token dynamically:
+alias `vercel.oidc.set_headers()` updates the same header context. If neither
+source provides a usable token, the SDK checks `VERCEL_OIDC_TOKEN_FILE`.
+
+In a project linked with `vercel link`, both sync and async lookups reuse a
+cached project token or run `vercel project token` to refresh it. Install the
+Vercel CLI on your PATH outside the checkout and run `vercel login` first.
+DPoP and keyring logins require the CLI; only legacy file logins can fall back
+to a direct exchange if the CLI is missing or exits unsuccessfully.
+
+You can also supply a short-lived token explicitly:
 
 ```bash
 VERCEL_OIDC_TOKEN=$(vc project token some-project) some-command

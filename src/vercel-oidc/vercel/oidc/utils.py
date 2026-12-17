@@ -4,6 +4,7 @@ import base64
 import json
 import os
 import sys
+from pathlib import Path
 from typing import Any
 
 from .types import ProjectInfo, VercelTokenResponse
@@ -25,28 +26,51 @@ def _user_data_dir() -> str | None:
 
 
 def get_vercel_data_dir() -> str | None:
+    if xdg := os.getenv("XDG_DATA_HOME"):
+        return os.path.join(xdg, "com.vercel.cli")
+    if sys.platform == "win32":
+        roaming = Path(os.getenv("APPDATA") or Path.home() / "AppData" / "Roaming")
+        current = roaming / "com.vercel.cli" / "Data"
+        legacy = roaming / "xdg.data" / "com.vercel.cli"
+        return str(legacy if not current.is_dir() and legacy.is_dir() else current)
     base = _user_data_dir()
-    if not base:
-        return None
-    return os.path.join(base, "com.vercel.cli")
+    return os.path.join(base, "com.vercel.cli") if base else None
 
 
 def get_vercel_cli_token() -> str | None:
+    """Return a legacy login only when the CLI would use file credentials."""
+    dpop = os.getenv("__VERCEL_FF_DPOP")
+    storage = os.getenv("VERCEL_TOKEN_STORAGE")
+    if dpop == "1" or storage == "keyring":
+        return None
     data_dir = get_vercel_data_dir()
     if not data_dir:
         return None
-    token_path = os.path.join(data_dir, "auth.json")
-    if not os.path.exists(token_path):
-        return None
+    directory = Path(data_dir)
     try:
-        with open(token_path, encoding="utf-8") as f:
-            data = json.load(f)
-        token = data.get("token")
-        if isinstance(token, str) and token:
-            return token
+        config = json.loads((directory / "config.json").read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        config = {}
+    except (OSError, ValueError):
         return None
-    except Exception:
+    if not isinstance(config, dict):
         return None
+    if storage is None:
+        storage = config.get("credStorage", "file")
+    if storage not in ("file", "auto"):
+        return None
+    if dpop != "0" and config.get("dpopLogin", False) is not False:
+        return None
+
+    # In auto mode, a usable file is what distinguishes file from keyring.
+    try:
+        data = json.loads((directory / "auth.json").read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or "dpop" in data:
+        return None
+    token = data.get("token")
+    return token if isinstance(token, str) and token.strip() else None
 
 
 def _find_root_dir(start: str | None = None) -> str | None:
@@ -73,7 +97,9 @@ def find_project_info() -> ProjectInfo:
         with open(prj_path, encoding="utf-8") as f:
             prj = json.load(f)
         project_id = prj.get("projectId")
-        team_id = prj.get("orgId") if isinstance(prj.get("orgId"), str) else None
+        team_id = prj.get("orgId")
+        if team_id is not None and not isinstance(team_id, str):
+            raise TypeError("Expected a string-valued orgId property")
         if not isinstance(project_id, str):
             raise TypeError("Expected a string-valued projectId property")
         return {"projectId": project_id, "teamId": team_id}
