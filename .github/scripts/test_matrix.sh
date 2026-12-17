@@ -78,12 +78,14 @@ run_cell() {
         export PYTEST_ADDOPTS="-o faulthandler_timeout=120"
     fi
     echo "Running tests on Python $python with $bound dependencies"
-    uv run poe test
-    if [[ $python == 3.12 ]]; then
-        uv run poe test-examples
-    fi
     if [[ $mode == upgrade ]]; then
+        uv run poe test
+        if [[ $python == 3.12 ]]; then
+            uv run poe test-examples
+        fi
         ./scripts/build.sh
+    else
+        uv run poe test -- -m 'not live'
     fi
 }
 

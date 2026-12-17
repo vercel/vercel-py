@@ -78,6 +78,7 @@ jobs:
           - name: Linux / latest
             runner: ubuntu-latest
             bound: latest
+            live: true
           - name: Windows / lowest
             runner: windows-latest
             bound: lowest
@@ -89,10 +90,6 @@ jobs:
             bound: both
     env:
       TEST_MATRIX_BOUND: ${{ matrix.bound }}
-      BLOB_READ_WRITE_TOKEN: ${{ secrets.BLOB_READ_WRITE_TOKEN }}
-      VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
-      VERCEL_TEAM_ID: ${{ secrets.VERCEL_TEAM_ID }}
-      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -152,6 +149,23 @@ jobs:
       - name: Summarize matrix
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: bash .github/scripts/test_matrix.sh test summary "$TEST_MATRIX_BOUND"
+
+      # Reuse a Linux runner, but don't inherit the last cell's Python or pins.
+      - name: Sync locked dependencies for live tests
+        if: matrix.live
+        run: uv sync --all-packages --locked --python 3.12
+
+      - name: Live Projects API tests and examples
+        if: matrix.live
+        env:
+          BLOB_READ_WRITE_TOKEN: ${{ secrets.BLOB_READ_WRITE_TOKEN }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+          VERCEL_TEAM_ID: ${{ secrets.VERCEL_TEAM_ID }}
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          UV_NO_SYNC: '1'
+        run: |
+          uv run poe test vercel-platform -- -m live
+          uv run poe test-examples
 
   build:
     name: Build packages

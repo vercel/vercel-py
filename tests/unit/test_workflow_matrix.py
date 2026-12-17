@@ -60,7 +60,8 @@ def test_ci_runs_pool_then_summarizes_even_on_failure() -> None:
     assert uv["with"]["enable-cache"] is True
     assert uv["with"]["cache-dependency-glob"] == "uv.lock"
     assert uv["with"]["cache-suffix"] == "${{ matrix.bound }}"
-    pool, summary = job["steps"][-2:]
+    setup = next(i for i, step in enumerate(job["steps"]) if step.get("id") == "setup")
+    pool, summary = job["steps"][setup + 1 : setup + 3]
     assert (
         pool["run"] == "uv run --no-project --python 3.12 python scripts/run_test_matrix.py "
         '"$BASH" "$TEST_MATRIX_BOUND"'
@@ -71,6 +72,28 @@ def test_ci_runs_pool_then_summarizes_even_on_failure() -> None:
     assert "!cancelled()" in summary["if"]
     assert "steps.setup.outcome == 'success'" in summary["if"]
     assert matrix.CELLS == tuple(product(VERSIONS, ["lowest", "latest"]))
+
+
+def test_ci_only_exposes_credentials_to_one_live_step() -> None:
+    path = ROOT / ".github/workflows/ci.yml"
+    job = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]["test"]
+    jobs = job["strategy"]["matrix"]["include"]
+    assert [(j["runner"], j["bound"]) for j in jobs if j.get("live")] == [
+        ("ubuntu-latest", "latest")
+    ]
+    sync, live = job["steps"][-2:]
+    assert sync["if"] == live["if"] == "matrix.live"
+    assert sync["run"] == "uv sync --all-packages --locked --python 3.12"
+    assert live["env"]["UV_NO_SYNC"] == "1"
+    assert live["run"].splitlines() == [
+        "uv run poe test vercel-platform -- -m live",
+        "uv run poe test-examples",
+    ]
+    assert not live.get("continue-on-error")
+    for key in ("VERCEL_TOKEN", "VERCEL_TEAM_ID", "VERCEL_PROJECT_ID", "BLOB_READ_WRITE_TOKEN"):
+        assert key not in job["env"]
+        assert all(key not in step.get("env", {}) for step in job["steps"][:-1])
+        assert live["env"][key] == "${{ secrets." + key + " }}"
 
 
 @pytest.mark.parametrize("value", ["-1", "0", "11", "many"])

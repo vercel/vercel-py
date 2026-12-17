@@ -26,9 +26,11 @@ The hook and news-fragment tests use [[tests/unit/conftest.py#git_tmp_path]] for
 
 [[scripts/run_test_matrix.py#main]] runs the five Python versions sequentially in each single-bound job, reusing the checkout and normal ggt parallelism. On macOS, the pool defaults to two concurrent cells; `TEST_MATRIX_WORKERS` selects one to ten.
 
-On macOS, [[scripts/run_test_matrix.py#cell_workspace]] gives each combination a detached worktree, virtual environment and temporary directory. Cells share the installed JavaScript fixtures and uv's download cache, persisted across runs using [[uv.lock]]. Each cell keeps the standard [[scripts/poe/workspace_poe.py#run_group]] package parallelism but sets `WORKSPACE_POE_GGT_PARALLEL=0` so [[scripts/poe/tasks/tool]] defaults to one ggt worker per package for tests and examples.
+On macOS, [[scripts/run_test_matrix.py#cell_workspace]] gives each combination a detached worktree, virtual environment and temporary directory. Cells share the installed JavaScript fixtures and uv's download cache, persisted across runs using [[uv.lock]]. Each cell keeps the standard [[scripts/poe/workspace_poe.py#run_group]] package parallelism but sets `WORKSPACE_POE_GGT_PARALLEL=0` so [[scripts/poe/tasks/tool]] defaults to one ggt worker per package.
 
-[[.github/scripts/test_matrix.sh]] runs the tests, including examples on Python 3.12. The pool groups each cell's output. After a failure it stops starting cells, lets active cells finish cleanup and marks unstarted combinations as skipped in the per-package failure summary. GitHub Actions cancels the other test jobs when a test job fails.
+[[.github/scripts/test_matrix.sh]] excludes live tests from all 30 compatibility cells. Only the Linux latest job runs the live Projects API suites and [[tests/test_examples.py|examples]] once per CI run, on Python 3.12 with locked dependencies. Only that step receives API credentials; missing credentials still skip the corresponding tests.
+
+The pool groups each cell's output. After a failure it stops starting cells, lets active cells finish cleanup and marks unstarted combinations as skipped in the per-package failure summary. GitHub Actions cancels the other test jobs when a test job fails. The scheduled upgrade workflow retains its own test and example selection.
 
 [[scripts/dependency_versions.py#runtime_requirements]] reads installed workspace metadata, including extras and interpreter markers, omitting local peers. [[scripts/dependency_versions.py#workspace_requirements]] keeps development tools locked while allowing shared runtime requirements to vary.
 
