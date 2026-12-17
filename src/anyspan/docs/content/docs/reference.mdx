@@ -360,6 +360,7 @@ Exports to an OpenTelemetry `TracerProvider` and requires `anyspan[otel]`. Witho
 Invalid calls and bad nesting raise at once:
 
 - `async with anyspan.span(...)`: `TypeError: 'anyspan._scope.Scope' object does not support the asynchronous context manager protocol (missed __aexit__ method) but it supports the context manager protocol. Did you mean to use 'with'?`
+- Decorating a generator function: `TypeError: cannot decorate generator function '<name>'; open the span or context with 'with' inside the generator instead`
 - `register` bad callback: `TypeError: anyspan.register requires plain def callbacks, not async def: <name>; decorate generator classes with @adapter`
 - `unregister` missing: `ValueError: adapter is not registered`
 - `use_sink` bad `on_push`: `TypeError: anyspan.use_sink requires a sink with a plain def on_push, not async def`

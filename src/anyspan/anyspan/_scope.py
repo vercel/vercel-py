@@ -46,6 +46,13 @@ class Scope(Generic[_T]):
 
     def __call__(self, fn: _F) -> _F:
         """Run each call of ``fn`` inside a fresh block."""
+        if inspect.isgeneratorfunction(fn) or inspect.isasyncgenfunction(fn):
+            name = getattr(fn, "__qualname__", fn)
+            raise TypeError(
+                f"cannot decorate generator function {name!r}; "
+                "open the span or context with 'with' inside the generator "
+                "instead"
+            )
         if inspect.iscoroutinefunction(fn):
 
             @functools.wraps(fn)

@@ -7,6 +7,7 @@ import dataclasses
 import os
 import random
 import threading
+from collections.abc import AsyncIterator, Iterator
 from typing import Any
 
 import anyio
@@ -118,6 +119,25 @@ async def test_scopes_decorate_async_functions() -> None:
     # Each call left its block: nothing is routed or current out here.
     assert not anyspan.is_enabled()
     assert anyspan.current_span() is None
+
+
+def test_scopes_reject_decorating_generator_functions() -> None:
+    def sync_stream() -> Iterator[str]:
+        yield "a"
+
+    async def async_stream() -> AsyncIterator[str]:
+        yield "a"
+
+    for decorator in (
+        anyspan.span("stream"),
+        anyspan.use_sink(anyspan.DictSink()),
+        anyspan.use_time(lambda: 1),
+        anyspan.use_random(random.Random(1)),
+    ):
+        with pytest.raises(TypeError, match="sync_stream"):
+            decorator(sync_stream)
+        with pytest.raises(TypeError, match="async_stream"):
+            decorator(async_stream)
 
 
 def test_the_three_ways_to_open_a_span_all_end_it(recorder: Recorder) -> None:
