@@ -2,9 +2,10 @@
 
 import base64
 import os
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Generic, Literal, TypeVar
+from typing import TYPE_CHECKING, Any, Generic, Literal, Protocol, TypeVar
 
 from httpx2 import Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -12,10 +13,24 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from vercel._internal.core.byte_stream import ReadableByteStream
 from vercel._internal.core.http import StreamingResponse
 from vercel.drives._internal.errors import DriveResponseError
-from vercel.drives._internal.fs_api import DriveFilesystemAPI
+from vercel.drives._internal.fs_api import (
+    DriveFilesystemAPI,
+    DriveFsError,
+    DriveRevisionConflictError,
+)
+from vercel.drives._internal.scope import (
+    DriveDirectoryEntry,
+    RemotePath,
+    directory_entries,
+    resolve_path,
+)
 
-RemotePath = str | os.PathLike[str]
+if TYPE_CHECKING:
+    from vercel.drives._internal.batch import BatchCore
+
 StreamT = TypeVar("StreamT")
+_SourceT = TypeVar("_SourceT")
+_BatchT = TypeVar("_BatchT", bound="BatchCore")
 
 
 class _Value(BaseModel):
@@ -173,29 +188,159 @@ def _wire_op(op: Mapping[str, Any]) -> dict[str, Any]:
     return result
 
 
+class _Abortable(Protocol):
+    succeeded: bool
+
+    async def abort(self) -> None: ...
+
+
+def _partially_applied(error: DriveFsError, count: int | None) -> bool:
+    return not isinstance(error, DriveRevisionConflictError) and (count or 0) > 0
+
+
+# @lat: [[vercel-drives#Layering]]
 class FilesystemCore:
-    """Shared filesystem operations over the sync and async transports."""
+    """Filesystem operations and scope state for one sync or async Drive handle."""
 
     def __init__(self, api: DriveFilesystemAPI, response_error: type[DriveResponseError]) -> None:
         self.api = api
-        self.response_error = response_error
+        self._response_error = response_error
+        self._phase: Literal["fresh", "active", "closing", "closed"] = "fresh"
+        self._generation = 0
+        self._flush_requested_through = 0
+        self._inflight = 0
+        self.last_flush: DriveFsFlushResult | None = None
+        self._writers: list[_Abortable] = []
+
+    def _check_open(self) -> None:
+        if self._phase in ("closing", "closed"):
+            raise RuntimeError("Drive filesystem scope is closed")
+
+    def enter(self) -> None:
+        if self._phase != "fresh":
+            raise RuntimeError("Drive filesystem scopes can only be entered once")
+        self._phase = "active"
+
+    async def exit(
+        self,
+        exc: BaseException | None,
+        *,
+        checkpoint: Callable[[], Awaitable[None]] | None = None,
+    ) -> None:
+        if self._phase != "active":
+            raise RuntimeError("Drive filesystem scope is not active")
+        self._phase = "closing"
+        unclosed = bool(self._writers)
+        cleanup_error: BaseException | None = None
+        try:
+            await self._abort_writers()
+            if self._inflight:
+                raise RuntimeError(
+                    "Drive filesystem scope exited with operations still in progress"
+                )
+            if not unclosed and (exc is None or isinstance(exc, Exception)):
+                if checkpoint is not None:
+                    await checkpoint()
+                if self._generation > self._flush_requested_through:
+                    await self._flush()
+        except BaseException as error:
+            cleanup_error = error
+        finally:
+            self._phase = "closed"
+
+        if exc is not None and cleanup_error is not None:
+            exc.add_note(
+                f"Drive filesystem cleanup failed: {type(cleanup_error).__name__}: {cleanup_error}"
+            )
+            return
+        if exc is None and unclosed:
+            unclosed_error = RuntimeError(
+                "Drive filesystem scope exited with an open writable file"
+            )
+            if cleanup_error is not None:
+                raise unclosed_error from cleanup_error
+            raise unclosed_error
+        if cleanup_error is not None:
+            raise cleanup_error
+
+    async def _abort_writers(self) -> None:
+        error: BaseException | None = None
+        for writer in reversed(self._writers.copy()):
+            try:
+                await writer.abort()
+            except BaseException as exc:
+                if error is None:
+                    error = exc
+        if error is not None:
+            raise error
+
+    def _attempted(self) -> None:
+        self._check_open()
+        self._inflight += 1
+
+    def _completed(
+        self,
+        *,
+        succeeded: bool,
+        flushed: DriveFsFlushResult | None = None,
+        dirty_before: int | None = None,
+    ) -> None:
+        """Record confirmed changes and only flush coverage that is certain."""
+        self._inflight -= 1
+        if flushed is not None:
+            self.last_flush = flushed
+            if dirty_before is not None:
+                self._flush_requested_through = max(self._flush_requested_through, dirty_before)
+        elif succeeded:
+            self._generation += 1
+
+    @contextmanager
+    def _change(self) -> Iterator[None]:
+        self._attempted()
+        succeeded = False
+        try:
+            yield
+            succeeded = True
+        finally:
+            self._completed(succeeded=succeeded)
+
+    def writer_attempted(self) -> None:
+        self._attempted()
+
+    def writer_opened(self, writer: _Abortable) -> None:
+        self._check_open()
+        self._writers.append(writer)
+
+    def writer_closed(self, writer: _Abortable) -> None:
+        if writer in self._writers:
+            self._writers.remove(writer)
+            self._completed(succeeded=writer.succeeded)
 
     async def capabilities(self, *, ref: str | None = None) -> DriveFsCapabilities:
+        self._check_open()
         response = await self.api.request("GET", "capabilities", params=_compact(ref=ref))
-        return _parse(response, _CapabilitiesResponse, self.response_error).capabilities
+        return _parse(response, _CapabilitiesResponse, self._response_error).capabilities
 
-    async def stat(self, path: RemotePath, *, ref: str | None = None) -> DriveFsStat:
-        response = await self.api.request("GET", "stat", params=_compact(path=_path(path), ref=ref))
-        return _parse(response, _StatResponse, self.response_error).stat
+    async def stat(
+        self, path: RemotePath, *, cwd: RemotePath | None = None, ref: str | None = None
+    ) -> DriveFsStat:
+        self._check_open()
+        response = await self.api.request(
+            "GET", "stat", params=_compact(path=resolve_path(path, cwd), ref=ref)
+        )
+        return _parse(response, _StatResponse, self._response_error).stat
 
     async def listdir(
         self,
-        path: RemotePath = "/",
+        path: RemotePath = ".",
         *,
+        cwd: RemotePath | None = None,
         recursive: bool = False,
         page_size: int | None = None,
         ref: str | None = None,
-    ) -> list[DriveFsStat]:
+    ) -> list[DriveDirectoryEntry]:
+        self._check_open()
+        directory = resolve_path(path, cwd)
         if page_size is not None and (
             isinstance(page_size, bool) or not isinstance(page_size, int)
         ):
@@ -205,119 +350,252 @@ class FilesystemCore:
         if not isinstance(recursive, bool):
             raise TypeError("recursive must be a bool")
         params = _compact(
-            path=_path(path), recursive=str(recursive).lower(), limit=page_size, ref=ref
+            path=directory, recursive=str(recursive).lower(), limit=page_size, ref=ref
         )
-        result: list[DriveFsStat] = []
+        entries: list[DriveFsStat] = []
         seen: set[str] = set()
         while True:
             response = await self.api.request("GET", "list", params=params)
-            page = _parse(response, _ListResponse, self.response_error)
-            result.extend(page.entries)
+            page = _parse(response, _ListResponse, self._response_error)
+            entries.extend(page.entries)
             cursor = page.pagination.next
             if cursor is None:
-                return result
+                return directory_entries(directory, entries, self._response_error)
             if not cursor or cursor in seen:
-                raise self.response_error(
+                raise self._response_error(
                     "Drive filesystem pagination returned a repeated or empty cursor"
                 )
             seen.add(cursor)
             params["cursor"] = cursor
 
-    async def read_bytes(self, path: RemotePath, *, ref: str | None = None) -> bytes:
-        response = await self.api.request("GET", "read", params=_compact(path=_path(path), ref=ref))
+    async def read_bytes(
+        self, path: RemotePath, *, cwd: RemotePath | None = None, ref: str | None = None
+    ) -> bytes:
+        self._check_open()
+        response = await self.api.request(
+            "GET", "read", params=_compact(path=resolve_path(path, cwd), ref=ref)
+        )
         return response.content
+
+    async def read_text(
+        self,
+        path: RemotePath,
+        *,
+        cwd: RemotePath | None = None,
+        encoding: str = "utf-8",
+        errors: str = "strict",
+        ref: str | None = None,
+    ) -> str:
+        return (await self.read_bytes(path, cwd=cwd, ref=ref)).decode(encoding, errors)
 
     async def write_bytes(
         self,
         path: RemotePath,
         data: bytes,
         *,
+        cwd: RemotePath | None = None,
         mode: int | None = None,
         if_revision: str | None = None,
     ) -> None:
-        if not isinstance(data, (bytes, bytearray, memoryview)):
-            raise TypeError("data must be bytes-like")
-        response = await self.api.request(
-            "POST",
-            "write",
-            params=_compact(path=_path(path), mode=_mode(mode), ifRevision=if_revision),
-            content=bytes(data),
+        target = resolve_path(path, cwd)
+        with self._change():
+            if not isinstance(data, (bytes, bytearray, memoryview)):
+                raise TypeError("data must be bytes-like")
+            response = await self.api.request(
+                "POST",
+                "write",
+                params=_compact(path=target, mode=_mode(mode), ifRevision=if_revision),
+                content=bytes(data),
+            )
+            _parse(response, _ChangeResponse, self._response_error)
+
+    async def write_text(
+        self,
+        path: RemotePath,
+        text: str,
+        *,
+        cwd: RemotePath | None = None,
+        encoding: str = "utf-8",
+        errors: str = "strict",
+        mode: int | None = None,
+        if_revision: str | None = None,
+    ) -> None:
+        if not isinstance(text, str):
+            raise TypeError("text must be str")
+        await self.write_bytes(
+            path, text.encode(encoding, errors), cwd=cwd, mode=mode, if_revision=if_revision
         )
-        _parse(response, _ChangeResponse, self.response_error)
 
     async def remove(
-        self, path: RemotePath, *, recursive: bool = False, if_revision: str | None = None
+        self,
+        path: RemotePath,
+        *,
+        cwd: RemotePath | None = None,
+        recursive: bool = False,
+        if_revision: str | None = None,
     ) -> None:
-        if not isinstance(recursive, bool):
-            raise TypeError("recursive must be a bool")
-        response = await self.api.request(
-            "POST",
-            "rm",
-            json=_compact(path=_path(path), recursive=recursive, ifRevision=if_revision),
-        )
-        _parse(response, _ChangeResponse, self.response_error)
+        target = resolve_path(path, cwd)
+        with self._change():
+            if not isinstance(recursive, bool):
+                raise TypeError("recursive must be a bool")
+            response = await self.api.request(
+                "POST",
+                "rm",
+                json=_compact(path=target, recursive=recursive, ifRevision=if_revision),
+            )
+            _parse(response, _ChangeResponse, self._response_error)
 
     async def rename(
-        self, old_path: RemotePath, new_path: RemotePath, *, if_revision: str | None = None
+        self,
+        source: RemotePath,
+        destination: RemotePath,
+        *,
+        cwd: RemotePath | None = None,
+        if_revision: str | None = None,
     ) -> None:
-        response = await self.api.request(
-            "POST",
-            "rename",
-            json=_compact(
-                **{"from": _path(old_path), "to": _path(new_path), "ifRevision": if_revision}
-            ),
-        )
-        _parse(response, _ChangeResponse, self.response_error)
+        source_path = resolve_path(source, cwd)
+        target = resolve_path(destination, cwd)
+        with self._change():
+            response = await self.api.request(
+                "POST",
+                "rename",
+                json=_compact(**{"from": source_path, "to": target, "ifRevision": if_revision}),
+            )
+            _parse(response, _ChangeResponse, self._response_error)
 
-    async def batch(
+    def batch(
+        self,
+        batch_type: type[_BatchT],
+        *,
+        cwd: RemotePath | None = None,
+        flush: bool = False,
+        if_revision: str | None = None,
+    ) -> _BatchT:
+        self._check_open()
+        return batch_type(
+            self._submit_batch,
+            lambda path: resolve_path(path, cwd),
+            flush=flush,
+            if_revision=if_revision,
+        )
+
+    async def _submit_batch(
         self,
         ops: Sequence[Mapping[str, Any]],
         *,
         flush: bool = False,
         if_revision: str | None = None,
     ) -> DriveFsFlushResult | None:
-        if not isinstance(flush, bool):
-            raise TypeError("flush must be a bool")
-        if not 1 <= len(ops) <= 50:
-            raise ValueError("batch must contain between 1 and 50 operations")
-        response = await self.api.request(
-            "POST",
-            "batch",
-            json=_compact(ops=[_wire_op(op) for op in ops], flush=flush, ifRevision=if_revision),
-        )
-        if flush:
-            return _parse(response, DriveFsFlushResult, self.response_error)
-        _parse(response, _ChangeResponse, self.response_error)
-        return None
+        self._attempted()
+        dirty_before = self._generation if flush else None
+        succeeded = False
+        flushed: DriveFsFlushResult | None = None
+        try:
+            if not isinstance(flush, bool):
+                raise TypeError("flush must be a bool")
+            if not 1 <= len(ops) <= 50:
+                raise ValueError("batch must contain between 1 and 50 operations")
+            response = await self.api.request(
+                "POST",
+                "batch",
+                json=_compact(
+                    ops=[_wire_op(op) for op in ops], flush=flush, ifRevision=if_revision
+                ),
+            )
+            if flush:
+                flushed = _parse(response, DriveFsFlushResult, self._response_error)
+            else:
+                _parse(response, _ChangeResponse, self._response_error)
+            succeeded = True
+            return flushed
+        except DriveFsError as error:
+            succeeded = _partially_applied(error, error.applied_ops)
+            # A revision in a conflict response does not confirm a flush.
+            if flush and succeeded and error.revision_present:
+                flushed = DriveFsFlushResult(revision=error.revision)
+            raise
+        finally:
+            self._completed(succeeded=succeeded, flushed=flushed, dirty_before=dirty_before)
 
     async def mkdir(
         self,
         path: RemotePath,
         *,
-        recursive: bool = False,
+        cwd: RemotePath | None = None,
+        recursive: bool = True,
         mode: int | None = None,
         if_revision: str | None = None,
     ) -> None:
-        await self.batch(
-            [{"op": "mkdir", "path": path, "recursive": recursive, "mode": mode}],
+        target = resolve_path(path, cwd)
+        await self._submit_batch(
+            [{"op": "mkdir", "path": target, "recursive": recursive, "mode": mode}],
             if_revision=if_revision,
         )
 
     async def flush(self) -> DriveFsFlushResult:
+        self._attempted()
+        try:
+            return await self._flush()
+        finally:
+            self._inflight -= 1
+
+    async def _flush(self) -> DriveFsFlushResult:
+        # A failed request may have persisted writes. Never retry it on exit.
+        self._flush_requested_through = self._generation
         response = await self.api.request("POST", "flush")
-        return _parse(response, DriveFsFlushResult, self.response_error)
+        result = _parse(response, DriveFsFlushResult, self._response_error)
+        self.last_flush = result
+        return result
 
     async def import_archive(
         self,
-        content: bytes | ReadableByteStream,
+        content: _SourceT,
         *,
+        reader: Callable[[_SourceT], ReadableByteStream],
         path: RemotePath = "/",
         if_revision: str | None = None,
     ) -> DriveFsFlushResult:
-        response = await self.api.import_archive(
-            content, params=_compact(path=_path(path), ifRevision=if_revision)
+        stream = (
+            bytes(content)
+            if isinstance(content, (bytes, bytearray, memoryview))
+            else reader(content)
         )
-        return _parse(response, DriveFsFlushResult, self.response_error)
+        target = resolve_path(path)
+        self._attempted()
+        dirty_before = self._generation
+        flushed: DriveFsFlushResult | None = None
+        partially_applied = False
+        try:
+            response = await self.api.import_archive(
+                stream, params=_compact(path=target, ifRevision=if_revision)
+            )
+            flushed = _parse(response, DriveFsFlushResult, self._response_error)
+            return flushed
+        except DriveFsError as error:
+            partially_applied = _partially_applied(error, error.entries_applied)
+            raise
+        finally:
+            self._completed(
+                succeeded=flushed is not None or partially_applied,
+                flushed=flushed,
+                dirty_before=dirty_before,
+            )
+
+    def file_path(
+        self,
+        path: RemotePath,
+        mode: str,
+        *,
+        cwd: RemotePath | None,
+        ref: str | None,
+        if_revision: str | None,
+    ) -> str:
+        self._check_open()
+        if mode in ("r", "rb") and if_revision is not None:
+            raise ValueError("if_revision is only supported for writes")
+        if mode in ("w", "wb") and ref is not None:
+            raise ValueError("ref is only supported for reads")
+        return resolve_path(path, cwd)
 
     def open_read(
         self,
@@ -327,24 +605,32 @@ class FilesystemCore:
         start: int | None = None,
         end: int | None = None,
     ) -> "StreamCore":
-        params = _compact(path=_path(path), ref=ref)
+        self._check_open()
+        params = _compact(path=resolve_path(path), ref=ref)
         range_header = _range(start, end)
         headers = {} if range_header is None else {"range": range_header}
         return StreamCore(lambda: self.api.open_response("read", params=params, headers=headers))
 
     async def export(
-        self, *, path: RemotePath = "/", since: str | None = None
-    ) -> tuple["StreamCore", str]:
+        self,
+        wrap_stream: Callable[["StreamCore"], StreamT],
+        *,
+        path: RemotePath = "/",
+        since: str | None = None,
+    ) -> DriveFsExport[StreamT]:
+        self._check_open()
         response = await self.api.open_response(
-            "export", params=_compact(path=_path(path), since=since)
+            "export", params=_compact(path=resolve_path(path), since=since)
         )
         snapshot = response.response.headers.get("drive-snapshot")
         if not snapshot:
             await response.aclose()
-            raise self.response_error(
+            raise self._response_error(
                 "Drive filesystem export response has no Drive-Snapshot header"
             )
-        return StreamCore(response=response), snapshot
+        return DriveFsExport(
+            stream=wrap_stream(StreamCore(response=response)), snapshot_id=snapshot
+        )
 
 
 class StreamCore:

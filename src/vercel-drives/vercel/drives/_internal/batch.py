@@ -5,7 +5,8 @@ from collections.abc import Callable, Mapping, Sequence
 from enum import Enum, auto
 from typing import Any, Protocol
 
-from vercel.drives._internal.filesystem import DriveFsFlushResult, RemotePath, _path, _wire_op
+from vercel.drives._internal.filesystem import DriveFsFlushResult, _path, _wire_op
+from vercel.drives._internal.scope import RemotePath
 
 _MAX_OPS = 50
 _MAX_BODY_BYTES = 16 * 1024 * 1024
