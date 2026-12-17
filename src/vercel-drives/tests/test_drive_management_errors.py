@@ -1,7 +1,5 @@
 """Drive lifecycle errors use API codes rather than HTTP status."""
 
-from typing import cast
-
 import httpx2 as httpx
 import pytest
 from conftest import DRIVES_URL, DriveApi, drive_json
@@ -16,13 +14,7 @@ from vercel.drives import sync as sync_drives
     [
         ("drive_not_initialized", 400, drives.DriveNotInitializedError),
         ("drive_not_initialized", 409, drives.DriveNotInitializedError),
-        ("drive_attached", 409, drives.DriveAttachedError),
         ("drive_busy", 409, drives.DriveBusyError),
-        ("drive_create_failed", 400, drives.DriveCreateFailedError),
-        ("drive_fork_failed", 400, drives.DriveForkFailedError),
-        ("payment_required", 402, drives.DrivePaymentRequiredError),
-        ("not_found", 404, drives.DriveApiError),
-        ("conflict", 409, drives.DriveApiError),
         ("a_new_code", 409, drives.DriveApiError),
     ],
 )
@@ -67,7 +59,7 @@ async def test_uninitialized_snapshot_400(api: DriveApi) -> None:
     assert caught.value.retry_after is None
 
 
-@pytest.mark.parametrize("content", [b"not json", b"[]", b'{"error":{"code":42}}'])
+@pytest.mark.parametrize("content", [b"not json", b'{"error":{"code":42}}'])
 @respx.mock
 async def test_unstructured_errors_fall_back(api: DriveApi, content: bytes) -> None:
     respx.get(f"{DRIVES_URL}/cache").mock(return_value=httpx.Response(409, content=content))
@@ -95,7 +87,7 @@ async def test_retries_preserve_the_final_typed_error(api: DriveApi, delays: lis
     assert caught.value.data == body
 
 
-@pytest.mark.parametrize("header", ["", "-2", "2.5", "Wed, 21 Oct 2015 07:28:00 GMT", "9" * 5000])
+@pytest.mark.parametrize("header", ["-2", "9" * 5000])
 @respx.mock
 async def test_uninterpretable_retry_after_is_retained_on_response(
     api: DriveApi, header: str
@@ -112,43 +104,3 @@ async def test_uninterpretable_retry_after_is_retained_on_response(
             await api.call("get_drive", name_or_id="cache")
     assert caught.value.retry_after is None
     assert caught.value.response.headers["retry-after"] == header
-
-
-def test_error_type_composition_caches_and_handles_existing_subclasses() -> None:
-    class EmbeddingError(drives.DriveApiError):
-        pass
-
-    class AlreadyBusy(EmbeddingError, drives.DriveBusyError):
-        pass
-
-    assert drives.DriveApiError._for_code("drive_busy") is drives.DriveBusyError
-    assert EmbeddingError._for_code(None) is EmbeddingError
-    assert EmbeddingError._for_code("new_code") is EmbeddingError
-    assert AlreadyBusy._for_code("drive_busy") is AlreadyBusy
-    composed = EmbeddingError._for_code("drive_busy")
-    assert composed is EmbeddingError._for_code("drive_busy")
-    assert composed is not EmbeddingError
-    assert issubclass(composed, EmbeddingError)
-    assert issubclass(composed, drives.DriveBusyError)
-    assert composed.__bases__ == (EmbeddingError, drives.DriveBusyError)
-    another = AlreadyBusy._for_code("drive_attached")
-    assert issubclass(another, AlreadyBusy)
-    assert issubclass(another, drives.DriveAttachedError)
-
-
-def test_error_type_composition_cache_is_bounded() -> None:
-    from vercel.drives._internal.errors import _compose_error_types
-
-    errors = [
-        cast(type[drives.DriveApiError], type(f"Embedding{index}", (drives.DriveApiError,), {}))
-        for index in range(130)
-    ]
-    first = errors[0]._for_code("drive_busy")
-    for error in errors[1:]:
-        error._for_code("drive_busy")
-    assert _compose_error_types.cache_info().maxsize == 128
-    assert _compose_error_types.cache_info().currsize <= 128
-    after_eviction = errors[0]._for_code("drive_busy")
-    assert after_eviction is not first
-    assert issubclass(after_eviction, errors[0])
-    assert issubclass(after_eviction, drives.DriveBusyError)

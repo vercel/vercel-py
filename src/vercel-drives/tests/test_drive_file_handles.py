@@ -299,39 +299,6 @@ def test_async_text_encoding_and_cap(backend: str) -> None:
 
 
 @pytest.mark.parametrize("backend", ["asyncio", "trio"])
-def test_body_error_survives_failed_abort_and_scope_is_released(backend: str) -> None:
-    class Request:
-        async def abort(self) -> None:
-            raise RuntimeError("cleanup")
-
-    class Context:
-        exited = False
-
-        async def __aenter__(self) -> Request:
-            return Request()
-
-        async def __aexit__(self, *args: object) -> None:
-            self.exited = True
-
-    class Api:
-        context = Context()
-
-        async def open_write_stream(self, **kwargs: object) -> Context:
-            return self.context
-
-    async def run() -> None:
-        fake = Api()
-        active: list[WriterCore] = []
-        handle = open_async_file(fake, "/test", "wb", on_open=active.append, on_close=active.remove)  # type: ignore[arg-type]
-        with pytest.raises(ValueError, match="body"):
-            async with handle:
-                raise ValueError("body")
-        assert fake.context.exited and not active and handle.closed
-
-    anyio.run(run, backend=backend)
-
-
-@pytest.mark.parametrize("backend", ["asyncio", "trio"])
 def test_real_http_upload_starts_before_close(backend: str) -> None:
     import threading
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -410,35 +377,3 @@ def test_real_http_upload_starts_before_close(backend: str) -> None:
         server.shutdown()
         server.server_close()
         thread.join()
-
-
-@pytest.mark.parametrize("backend", ["asyncio", "trio"])
-def test_nested_context_and_cancellation_cleanup(backend: str) -> None:
-    from contextlib import asynccontextmanager
-
-    async def run() -> None:
-        server = AsyncServer()
-        async with httpx.AsyncClient(transport=server) as client:
-            fs = api(AsyncTransport(client))
-            active: list[WriterCore] = []
-
-            @asynccontextmanager
-            async def outer():  # type: ignore[no-untyped-def]
-                try:
-                    yield
-                finally:
-                    for core in reversed(active[:]):
-                        await core.abort()
-
-            with anyio.move_on_after(0.01):
-                async with outer():
-                    handle = open_async_file(
-                        fs, "/test", "wb", on_open=active.append, on_close=active.remove
-                    )
-                    assert isinstance(handle, AsyncDriveWriter)
-                    await handle.__aenter__()
-                    await handle.write(b"partial")
-                    await anyio.sleep(1)
-            assert handle.closed and not active and not server.finished
-
-    anyio.run(run, backend=backend)

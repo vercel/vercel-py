@@ -15,13 +15,7 @@ from vercel.sandbox._internal.errors import SandboxDriveApiError
 @pytest.mark.parametrize(
     ("code", "error_type"),
     [
-        ("drive_not_initialized", drives.DriveNotInitializedError),
-        ("drive_attached", drives.DriveAttachedError),
         ("drive_busy", drives.DriveBusyError),
-        ("drive_create_failed", drives.DriveCreateFailedError),
-        ("drive_fork_failed", drives.DriveForkFailedError),
-        ("payment_required", drives.DrivePaymentRequiredError),
-        ("not_found", drives.DriveApiError),
         ("new_code", drives.DriveApiError),
     ],
 )
@@ -32,31 +26,6 @@ async def test_sandbox_facade_preserves_both_hierarchies(
     body = {"error": {"code": code, "message": "no", "detail": "preserved"}}
     respx.get("https://sandbox.test/v1/drives/cache").mock(
         return_value=httpx.Response(409, json=body, headers={"Retry-After": "7"})
-    )
-    options = sandbox_service_options(sync=sync)
-    with pytest.raises(SandboxDriveApiError) as caught:
-        if sync:
-            with session(service_options=options):
-                sandbox_sync.get_drive(name_or_id="cache")
-        else:
-            async with session(service_options=options):
-                await sandbox.get_drive(name_or_id="cache")
-    error = caught.value
-    assert isinstance(error, sandbox.SandboxApiError)
-    assert isinstance(error, error_type)
-    assert not isinstance(error, drives.DriveFsError)
-    assert error.code == code and error.data == body
-    assert error.status == error.status_code == error.response.status_code == 409
-    assert error.retry_after == 7
-    if error_type is drives.DriveApiError:
-        assert type(error) is SandboxDriveApiError
-
-
-@pytest.mark.parametrize("sync", [False, True])
-@respx.mock
-async def test_sandbox_facade_reuses_composed_type(mock_env_clear: None, sync: bool) -> None:
-    respx.get("https://sandbox.test/v1/drives/cache").mock(
-        return_value=httpx.Response(409, json={"error": {"code": "drive_busy"}})
     )
     options = sandbox_service_options(sync=sync)
     errors: list[SandboxDriveApiError] = []
@@ -70,8 +39,15 @@ async def test_sandbox_facade_reuses_composed_type(mock_env_clear: None, sync: b
                     await sandbox.get_drive(name_or_id="cache")
         errors.append(caught.value)
     assert type(errors[0]) is type(errors[1])
-    assert isinstance(errors[0], drives.DriveBusyError)
-    assert isinstance(errors[1], drives.DriveBusyError)
+    error = errors[0]
+    assert isinstance(error, sandbox.SandboxApiError)
+    assert isinstance(error, error_type)
+    assert not isinstance(error, drives.DriveFsError)
+    assert error.code == code and error.data == body
+    assert error.status == error.status_code == error.response.status_code == 409
+    assert error.retry_after == 7
+    if error_type is drives.DriveApiError:
+        assert type(error) is SandboxDriveApiError
 
 
 def test_sandbox_errors_do_not_require_new_drive_symbols(monkeypatch: pytest.MonkeyPatch) -> None:

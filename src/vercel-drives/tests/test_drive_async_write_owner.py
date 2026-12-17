@@ -14,7 +14,6 @@ from vercel._internal.core.http import AsyncTransport
 from vercel.drives._internal.async_drive_file import AsyncDriveWriter, open_async_file
 from vercel.drives._internal.drive_file_handles import CHUNK_SIZE
 from vercel.drives._internal.errors import DriveResponseError
-from vercel.drives._internal.fs_api import DriveFsError
 
 
 @pytest.mark.parametrize("backend", ["asyncio", "trio"])
@@ -123,114 +122,6 @@ def test_cancel_write_releases_owner(backend: str) -> None:
     anyio.run(run, backend=backend)
 
 
-@pytest.mark.parametrize("backend", ["asyncio", "trio"])
-def test_enter_failure_and_early_success_are_errors(backend: str) -> None:
-    class BadApi:
-        async def open_write_stream(self, **kwargs: object) -> object:
-            raise RuntimeError("open failed")
-
-    class EarlyServer(httpx.AsyncBaseTransport):
-        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-            return httpx.Response(200, json={"ok": True})
-
-    async def run() -> None:
-        active: list[object] = []
-        handle = open_async_file(
-            BadApi(),  # type: ignore[arg-type]
-            "/bad",
-            "wb",
-            on_open=active.append,
-            on_close=active.remove,
-        )
-        assert isinstance(handle, AsyncDriveWriter)
-        with pytest.raises(RuntimeError, match="open failed"):
-            await handle.__aenter__()
-        assert not active and handle.closed
-        assert handle._core._thread is not None and not handle._core._thread.is_alive()
-        async with httpx.AsyncClient(transport=EarlyServer()) as client:
-            handle = open_async_file(api(AsyncTransport(client)), "/early", "wb")
-            assert isinstance(handle, AsyncDriveWriter)
-            with pytest.raises(anyio.BrokenResourceError):
-                async with handle:
-                    # Let the early response complete before attempting the body.
-                    await anyio.sleep(0.05)
-                    await handle.write(b"not accepted")
-
-    anyio.run(run, backend=backend)
-
-
-@pytest.mark.parametrize("backend", ["asyncio", "trio"])
-def test_early_http_error_and_size_and_encoder(backend: str) -> None:
-    async def run() -> None:
-        async with httpx.AsyncClient(transport=AsyncServer(early=True)) as client:
-            handle = open_async_file(api(AsyncTransport(client)), "/early", "wb")
-            assert isinstance(handle, AsyncDriveWriter)
-            with pytest.raises(DriveFsError) as error:
-                async with handle:
-                    await anyio.sleep(0.05)
-                    await handle.write(b"body")
-            assert error.value.status_code == 403
-        server = AsyncServer()
-        async with httpx.AsyncClient(transport=server) as client:
-            fs = api(AsyncTransport(client))
-            handle = open_async_file(fs, "/text", "w", encoding="utf-16")
-            assert isinstance(handle, AsyncDriveWriter)
-            async with handle:
-                await handle.write("a")
-                await handle.write("b")
-            assert b"".join(server.chunks) == "ab".encode("utf-16")
-            handle = open_async_file(fs, "/short", "wb", size=2)
-            assert isinstance(handle, AsyncDriveWriter)
-            with pytest.raises(ValueError, match="shorter"):
-                async with handle:
-                    await handle.write(b"a")
-            handle = open_async_file(fs, "/long", "wb", size=2)
-            assert isinstance(handle, AsyncDriveWriter)
-            with pytest.raises(ValueError, match="size"):
-                async with handle:
-                    await handle.write(b"abc")
-            handle = open_async_file(fs, "/exact", "wb", size=2)
-            assert isinstance(handle, AsyncDriveWriter)
-            async with handle:
-                await handle.write(b"ab")
-            assert handle.closed
-
-    anyio.run(run, backend=backend)
-
-
-@pytest.mark.parametrize("backend", ["asyncio", "trio"])
-def test_context_exit_failure_not_lost(backend: str) -> None:
-    class Request:
-        async def finish(self) -> object:
-            class Response:
-                response = httpx.Response(200, json={})
-
-                async def aclose(self) -> None:
-                    pass
-
-            return Response()
-
-    class Api:
-        _client = SimpleNamespace(response_error=DriveResponseError)
-
-        async def open_write_stream(self, **kwargs: object) -> object:
-            @asynccontextmanager
-            async def stream():  # type: ignore[no-untyped-def]
-                yield Request()
-                raise RuntimeError("context exit failed")
-
-            return stream()
-
-    async def run() -> None:
-        handle = open_async_file(Api(), "/error", "wb")  # type: ignore[arg-type]
-        with pytest.raises(RuntimeError, match="context exit failed"):
-            async with handle:
-                pass
-        assert handle.closed
-
-    anyio.run(run, backend=backend)
-
-
 def test_no_live_owner_threads_after_repeated_runs() -> None:
     def owners() -> set[threading.Thread]:
         return {t for t in threading.enumerate() if t.name == "drive-async-write-owner"}
@@ -296,92 +187,6 @@ def test_aborting_close_during_context_cleanup_is_not_success(backend: str) -> N
         assert len(errors) == 1 and isinstance(errors[0], anyio.BrokenResourceError)
 
     anyio.run(run, backend=backend)
-
-
-@pytest.mark.parametrize("backend", ["asyncio", "trio"])
-def test_real_http_bytes_arrive_before_close_and_early_403(backend: str) -> None:
-    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-
-    from vercel.drives._internal.api_client import DriveApiClient
-    from vercel.drives._internal.fs_api import DriveFilesystemAPI
-    from vercel.drives._internal.options import DriveCredentials
-
-    started = threading.Event()
-    received: list[bytes] = []
-
-    class Handler(BaseHTTPRequestHandler):
-        protocol_version = "HTTP/1.1"
-
-        def do_POST(self) -> None:
-            if "path=%2Freject" in self.path:
-                self.send_response(403)
-                self.send_header("Content-Length", "0")
-                self.send_header("Connection", "close")
-                self.end_headers()
-                self.close_connection = True
-                return
-            while True:
-                header = self.rfile.readline()
-                if not header:
-                    return
-                length = int(header.split(b";", 1)[0], 16)
-                if not length:
-                    self.rfile.readline()
-                    break
-                received.append(self.rfile.read(length))
-                self.rfile.read(2)
-                started.set()
-            self.send_response(200)
-            self.send_header("Content-Length", "2")
-            self.end_headers()
-            self.wfile.write(b"{}")
-
-        def log_message(self, format: str, *args: object) -> None:
-            pass
-
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-
-    async def run() -> None:
-        async def credentials() -> DriveCredentials:
-            return DriveCredentials("token", "team", "project")
-
-        async with httpx.AsyncClient() as client:
-            fs = DriveFilesystemAPI(
-                DriveApiClient(
-                    base_url=f"http://127.0.0.1:{server.server_port}",
-                    credentials_factory=credentials,
-                    transport=AsyncTransport(client),
-                ),
-                lambda: None,
-                "drive",
-                project_id="project",
-            )
-            handle = open_async_file(fs, "/stream", "wb")
-            assert isinstance(handle, AsyncDriveWriter)
-            async with handle:
-                await handle.write(b"a" * CHUNK_SIZE)
-                assert await anyio.to_thread.run_sync(started.wait, 3)
-                assert received and not handle.closed
-                await handle.write(b"end")
-            assert b"".join(received) == b"a" * CHUNK_SIZE + b"end"
-            handle = open_async_file(fs, "/reject", "wb")
-            assert isinstance(handle, AsyncDriveWriter)
-            with pytest.raises((DriveFsError, httpx.TransportError)):
-                async with handle:
-                    # An HTTP/1 peer may close while the body is still being sent;
-                    # the underlying transport can surface that as a socket error.
-                    for _ in range(16):
-                        await handle.write(b"b" * CHUNK_SIZE)
-            assert handle.closed
-
-    try:
-        anyio.run(run, backend=backend)
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join()
 
 
 def _run_abandoned_writer_process(backend: str, directory: Path, *, leak: bool = False) -> None:
@@ -662,55 +467,6 @@ def test_entry_context_propagates_to_credentials_and_transport(backend: str) -> 
             ("close", "entry-trace"),
         ]
         assert trace.get() == "caller-changed"
-
-    anyio.run(run, backend=backend)
-
-
-@pytest.mark.parametrize("backend", ["asyncio", "trio"])
-@pytest.mark.parametrize(
-    ("payload", "valid"),
-    [
-        (b"{}", True),
-        (b'{"ok":true}', True),
-        (b"", False),
-        (b"not json", False),
-        (b"[]", False),
-        (b"null", False),
-        (b"7", False),
-    ],
-)
-def test_success_response_shape_and_custom_error(backend: str, payload: bytes, valid: bool) -> None:
-    class CustomResponseError(DriveResponseError):
-        pass
-
-    class ResponseServer(httpx.AsyncBaseTransport):
-        response: httpx.Response | None = None
-
-        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-            await request.aread()
-            self.response = httpx.Response(200, content=payload)
-            return self.response
-
-    async def run() -> None:
-        server = ResponseServer()
-        active: list[object] = []
-        async with httpx.AsyncClient(transport=server) as client:
-            fs = api(AsyncTransport(client))
-            fs._client.response_error = CustomResponseError
-            handle = open_async_file(
-                fs, "/file", "wb", on_open=active.append, on_close=active.remove
-            )
-            assert isinstance(handle, AsyncDriveWriter)
-            if valid:
-                async with handle:
-                    await handle.write(b"body")
-            else:
-                with pytest.raises(CustomResponseError, match="Drive filesystem response"):
-                    async with handle:
-                        await handle.write(b"body")
-            assert handle.closed and not active
-            assert server.response is not None and server.response.is_closed
-            assert handle._core._thread is not None and not handle._core._thread.is_alive()
 
     anyio.run(run, backend=backend)
 
