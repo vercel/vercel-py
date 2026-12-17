@@ -18,11 +18,19 @@ Repo-managed hooks run the same checks against exactly what is being committed o
 
 `uv run poe setup` installs hooks from `scripts/githooks/`. Pre-commit runs against a snapshot of the staged index and pre-push against the pushed commit tree, selected with `WORKSPACE_POE_GIT_SCOPE`. CI uses the pull request's base commit and remains authoritative.
 
-### AnyIO compatibility matrix
+### Dependency compatibility matrix
 
-CI tests Python 3.11 through 3.15 against the lowest and latest AnyIO versions allowed by the queue SDK's declared dependency range and the workspace's uv configuration.
+[[.github/workflows/ci.yml]] allocates one test runner per OS. Each Python and dependency combination runs as a separate step, so a failure has its own log without preventing later combinations from running.
 
-[[scripts/anyio_version.py#resolve_boundary]] runs `uv pip compile` from the repository root, preserving `exclude-newer`, package-specific exceptions, and index settings from [[pyproject.toml]]. Both the test matrix and bundled-wheel checks use this resolver. [[tests/unit/test_anyio_version.py#test_boundary_respects_project_config|Regression tests]] resolve against a local index with upload timestamps to cover recent releases, exceptions, range bounds, and unsatisfiable cutoffs independently of PyPI.
+[[.github/scripts/test_matrix.sh]] runs one combination at a time, including examples on Python 3.12. Test logs retain warnings and failures instead of listing every passing test. A final step reads the per-step results and reports failed packages by Python version and dependency bound.
+
+[[scripts/dependency_versions.py#runtime_requirements]] reads installed workspace metadata, including extras and interpreter markers, omitting local peers. [[scripts/dependency_versions.py#workspace_requirements]] keeps development tools locked while allowing shared runtime requirements to vary.
+
+[[scripts/dependency_versions.py#resolve_boundary]] selects the lowest or latest jointly compatible direct dependencies with wheels for the current interpreter. Transitive dependencies use compatible recent releases. [[tests/unit/test_dependency_versions.py#test_boundary_respects_project_config|Local index tests]] verify uv's release cutoffs and exceptions. Bundled wheels use the same pins as constraints, without installing unrelated dependencies.
+
+[[scripts/poe/workspace_poe.py#print_failure_summary]] reports failed task names separately from tracebacks so the matrix can identify affected packages without parsing logs. [[tests/unit/test_publish.py#publish_summary]] keeps simulated release reports out of the real GitHub job summary.
+
+Workflow SHA pins and transitive actions are recorded in [[.github/workflows/actions.lock]]. Regenerate with `gh actions-lock --no-narrow` to preserve inline SHAs for the offline security audit.
 
 ## Releases
 
@@ -33,6 +41,8 @@ Release mechanics are documented in [[RELEASING.md]]. Package discovery and orde
 ### News fragments
 
 Every user-visible package change carries a fragment at `changes/<package>/<id>.<type>.md`, which becomes exactly one changelog entry.
+
+In the interactive editor, [[scripts/clogedit.py#ChangelogApp#action_next|Enter]] first saves the package selection, then edits each selected package at its highlighted change level. The [[tests/unit/test_clogapp.py#test_clogedit_edits_each_selected_package_at_its_highlighted_level|multi-package test]] checks the editor calls and resulting drafts using explicit widget choices.
 
 Types map to bumps: `breaking` is major (minor while a package is `0.x`), `feature` is minor, and `bugfix`, `docs`, and `internal` are patch; the largest bump per package wins. [[scripts/release.py#compute_releases]] adds dependency-only patch releases for dependents whose workspace lower bounds must move.
 
@@ -55,6 +65,8 @@ Merged release PRs are published by GitHub Actions through PyPI trusted publishi
 [[scripts/publish.py]] has `detect`, `build`, and `publish` stages that communicate through a JSON plan. Every package builds and passes installed-wheel checks before any upload. Release PRs carry the `release` label, which makes CI run the same stages with `--dry-run`.
 
 Most packages also publish a `-bundle` variant with their third-party dependencies vendored, assembled by [[scripts/bundle_release.py#build_bundle_package]]. The common HTTP stack is vendored once into a shared `vercel-internal-shared-vendored-deps` distribution so bundles do not each carry a copy. AnyIO and the integrated frameworks stay ordinary peer dependencies because they share state with application code.
+
+Packages extracted from the unbundled `vercel` distribution opt out through [[scripts/bundle_release.py#UNBUNDLED_PACKAGES]]. This keeps changes to their wheel layout from accidentally enabling bundle publication.
 
 Libraries with required compiled extensions cannot be vendored, because bundling drops `*.so` files: Pydantic needs `pydantic-core`, and cbor2 needs its `_cbor2` module. Every package that depends on one must list it in [[scripts/bundle_release.py#EXTERNAL_DEPENDENCIES]], or its bundle fails to build or import.
 

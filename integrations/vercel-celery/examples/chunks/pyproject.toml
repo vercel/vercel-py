@@ -3,7 +3,7 @@ name = "vercel-celery-example-chunks"
 version = "0.1.0"
 requires-python = ">=3.11"
 dependencies = [
-    "celery>=5.3,<6",
+    "celery>=5.3.1,<6",
     "fastapi",
     "vercel-cache>=0.7.0",
     "vercel-celery>=0.7.0",

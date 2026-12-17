@@ -237,10 +237,71 @@ class StreamingRequest(abc.ABC):
         raise NotImplementedError()
 
 
+# HTTPX2 versions differ on whether iteration closes in a finally block and
+# whether failed closes are retried. Let HTTPX2 finish closing successfully,
+# then report cleanup errors only at EOF, never over a read error or cancellation.
+class _SyncResponseStream(httpx.SyncByteStream):
+    close_error: BaseException | None = None
+
+    def __init__(self, stream: httpx.SyncByteStream) -> None:
+        self._stream = stream
+
+    @property
+    def elapsed(self) -> timedelta | None:
+        return getattr(self._stream, "elapsed", None)
+
+    def __iter__(self) -> Iterator[bytes]:
+        return iter(self._stream)
+
+    def close(self) -> None:
+        try:
+            self._stream.close()
+        except BaseException as exc:
+            self.close_error = exc
+
+
+class _AsyncResponseStream(httpx.AsyncByteStream):
+    close_error: BaseException | None = None
+
+    def __init__(self, stream: httpx.AsyncByteStream) -> None:
+        self._stream = stream
+
+    @property
+    def elapsed(self) -> timedelta | None:
+        return getattr(self._stream, "elapsed", None)
+
+    def __aiter__(self) -> AsyncIterator[bytes]:
+        return aiter(self._stream)
+
+    async def aclose(self) -> None:
+        # A native Task.cancel() can interrupt the caller even inside a shield.
+        # Join a shielded child before letting HTTPX2 mark the close complete.
+        try:
+            async with anyio.create_task_group() as tasks:
+                tasks.start_soon(self._close)
+        except anyio.get_cancelled_exc_class() as exc:
+            self.close_error = exc
+
+    async def _close(self) -> None:
+        with anyio.CancelScope(shield=True):
+            try:
+                await self._stream.aclose()
+            except BaseException as exc:
+                self.close_error = exc
+
+
 class StreamingResponse(abc.ABC):
     """An owned streaming response with async-shaped iteration."""
 
     response: httpx.Response
+
+    def _check_eof(self) -> None:
+        stream = self.response.stream
+        if (
+            isinstance(stream, (_SyncResponseStream, _AsyncResponseStream))
+            and stream.close_error is not None
+        ):
+            raise stream.close_error
 
     def __aiter__(self) -> StreamingResponse:
         return self
@@ -430,6 +491,8 @@ class _SyncStreamingRequest(StreamingRequest):
 class _SyncStreamingResponse(StreamingResponse):
     def __init__(self, response: httpx.Response, chunk_size: int | None) -> None:
         self.response = response
+        if not response.is_closed and isinstance(response.stream, httpx.SyncByteStream):
+            response.stream = _SyncResponseStream(response.stream)
         self._iterator = response.iter_bytes(chunk_size)
         self._closed = False
 
@@ -440,6 +503,7 @@ class _SyncStreamingResponse(StreamingResponse):
             return next(self._iterator)
         except StopIteration:
             await self.aclose()
+            self._check_eof()
             raise StopAsyncIteration from None
         except BaseException:
             await self.aclose()
@@ -452,6 +516,7 @@ class _SyncStreamingResponse(StreamingResponse):
                 try:
                     yield next(lines)
                 except StopIteration:
+                    self._check_eof()
                     return
         finally:
             await self.aclose()
@@ -611,6 +676,8 @@ class _AsyncStreamingRequest(StreamingRequest):
 class _AsyncStreamingResponse(StreamingResponse):
     def __init__(self, response: httpx.Response, chunk_size: int | None) -> None:
         self.response = response
+        if not response.is_closed and isinstance(response.stream, httpx.AsyncByteStream):
+            response.stream = _AsyncResponseStream(response.stream)
         self._iterator = response.aiter_bytes(chunk_size)
         self._closed = False
 
@@ -621,6 +688,7 @@ class _AsyncStreamingResponse(StreamingResponse):
             return await anext(self._iterator)
         except StopAsyncIteration:
             await self.aclose()
+            self._check_eof()
             raise
         except BaseException:
             with anyio.CancelScope(shield=True):
@@ -634,6 +702,7 @@ class _AsyncStreamingResponse(StreamingResponse):
                 try:
                     yield await anext(lines)
                 except StopAsyncIteration:
+                    self._check_eof()
                     return
         finally:
             with anyio.CancelScope(shield=True):
@@ -645,8 +714,15 @@ class _AsyncStreamingResponse(StreamingResponse):
             try:
                 with anyio.CancelScope(shield=True):
                     await self.response.aclose()
+            except anyio.get_cancelled_exc_class():
+                raise
             except BaseException:
                 pass
+            stream = self.response.stream
+            if isinstance(stream, _AsyncResponseStream) and isinstance(
+                stream.close_error, anyio.get_cancelled_exc_class()
+            ):
+                raise stream.close_error
 
 
 class SyncTransport(BaseTransport):

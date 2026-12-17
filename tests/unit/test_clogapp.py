@@ -172,7 +172,9 @@ def test_clogedit_finish_suspends_for_editor(monkeypatch: pytest.MonkeyPatch) ->
     assert seen == [[clogedit.NewsFragmentDraft("pkg", "docs", "pkg:docs")]]
 
 
-async def test_clogedit_arrows_drive_widgets(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_clogedit_edits_each_selected_package_at_its_highlighted_level(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     selection = clogedit.ChangelogSelection(
         {
             "first": clogedit.PackageNewsState(
@@ -204,64 +206,25 @@ async def test_clogedit_arrows_drive_widgets(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(app, "suspend", lambda: nullcontext())
 
     async with app.run_test() as pilot:
-        await pilot.press("down", "space", "enter")
-        assert selection.drafts() == [("first", "bugfix"), ("second", "bugfix")]
+        assert app.package_list is not None
+        app.package_list.select("second")
+        await pilot.press("enter")
+        assert editor_calls == []
 
-        await pilot.press("up", "space", "enter")
-        assert selection.packages["first"].kind == "feature"
+        assert app.type_list is not None
+        app.type_list.highlighted = app.type_list.get_option_index("feature")
+        await pilot.press("enter")
         assert editor_calls == [("first", "feature")]
-        assert app.type_index == 1
 
-        await pilot.press("down", "space", "enter")
+        assert app.type_list is not None
+        app.type_list.highlighted = app.type_list.get_option_index("docs")
+        await pilot.press("enter")
 
-    assert pilot.app.return_value == [
+    assert editor_calls == [("first", "feature"), ("second", "docs")]
+    assert app.return_value == [
         clogedit.NewsFragmentDraft("first", "feature", "first:feature"),
         clogedit.NewsFragmentDraft("second", "docs", "second:docs"),
     ]
-
-
-async def test_clogedit_edits_each_package_after_level_selection(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    selection = clogedit.ChangelogSelection(
-        {
-            "first": clogedit.PackageNewsState(
-                name="first",
-                changed=True,
-                covered=False,
-                selected=True,
-            ),
-            "second": clogedit.PackageNewsState(
-                name="second",
-                changed=True,
-                covered=False,
-                selected=True,
-            ),
-        }
-    )
-    events: list[str] = []
-
-    def edit_news_fragment(package: str, kind: str) -> str:
-        events.append(f"edit:{package}:{kind}:index={app.type_index}")
-        return f"{package}:{kind}"
-
-    app = clogedit.ChangelogApp(
-        selection,
-        fragment_types=release.FRAGMENT_TYPES,
-        type_bumps=release.TYPE_BUMPS,
-        edit_news_fragment=edit_news_fragment,
-    )
-    monkeypatch.setattr(app, "suspend", lambda: nullcontext())
-
-    async with app.run_test() as pilot:
-        await pilot.press("enter")
-        assert app.type_index == 0
-        await pilot.press("enter")
-        assert events == ["edit:first:bugfix:index=0"]
-        assert app.type_index == 1
-        await pilot.press("enter")
-
-    assert events == ["edit:first:bugfix:index=0", "edit:second:bugfix:index=1"]
 
 
 async def test_clogedit_type_title_bolds_package_name() -> None:
@@ -507,7 +470,8 @@ async def test_clogedit_editor_failure_returns_to_type_step(
     monkeypatch.setattr(app, "suspend", lambda: nullcontext())
 
     async with app.run_test() as pilot:
-        await pilot.press("enter", "enter")
+        await pilot.press("enter")
+        await pilot.press("enter")
         assert app.step is clogedit.WizardStep.TYPES
         assert app.type_index == 0
         assert app.status.startswith("editor exited with status 1")

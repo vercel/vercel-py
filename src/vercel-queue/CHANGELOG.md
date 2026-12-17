@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.11.5 - 2026-12-16
+
+### Bug Fixes
+
+- Require `python-multipart>=0.0.27` so receiving messages works with the minimum supported version of the multipart parser. (#606)
+
 ## 0.11.4 - 2026-12-11
 
 ### Bug Fixes

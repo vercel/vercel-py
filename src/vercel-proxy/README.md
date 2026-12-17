@@ -106,8 +106,8 @@ def admin(request: Request) -> Response:
 
 - `methods` lists the HTTP methods the route accepts. Omit it to accept every
   method.
-- `host` is the hostname the route accepts. It can capture values like the
-  path. Omit it to accept every host.
+- `host` matches hostnames case-insensitively. String captures are lowercase;
+  the original `Host` header is unchanged. Omit it to accept every host.
 
 Handlers can be sync or async. Sync handlers run in a worker thread.
 

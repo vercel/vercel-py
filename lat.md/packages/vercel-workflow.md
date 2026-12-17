@@ -36,6 +36,8 @@ Workflow bodies run in an isolated event loop inside a module sandbox that block
 
 [[src/vercel-workflow/vercel/workflow/_internal/py_sandbox.py#SandboxPolicy]], exposed through [[src/vercel-workflow/vercel/workflow/sandbox.py|vercel.workflow.sandbox]], allows passthrough modules served from the host and sandbox reuse across runs. It also accepts cleanup handlers that purge host caches which would otherwise pin a run's module graph. Passthrough modules are not checked for nondeterminism.
 
+[[src/vercel-workflow/vercel/workflow/_internal/py_sandbox.py#clear_pydantic_generics_cache]] releases sandbox classes held by Pydantic’s generic model cache, whether stored directly or in a context variable.
+
 ## Worlds
 
 A World is the storage and queueing backend for runs, chosen once per process.

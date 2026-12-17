@@ -12,9 +12,9 @@ For example, [[vercel-oidc]] provides `vercel.oidc`, [[vercel-sandbox]] provides
 
 ## The aggregate vercel distribution
 
-The [[vercel]] distribution in [[src/vercel]] is the batteries-included entry point that depends on most service packages.
+The [[vercel]] distribution in [[src/vercel]] is the batteries-included entry point: installing it installs most of the SDK.
 
-It owns the Vercel REST API helpers (`vercel.deployments`, `vercel.projects`, `vercel.project_routes`), function helpers such as `vercel.cron` and `vercel.env`, and the grouped [[src/vercel/client.py#Vercel]] and [[src/vercel/client.py#AsyncVercel]] clients. Modules such as `vercel.blob`, `vercel.sandbox`, and `vercel.workflow` arrive through its dependencies on the separately owned packages.
+It owns only the `vercel` console script. Every other module it provides arrives through its dependencies on the foundation packages and the Blob, Cache, Context, Cron, Platform, Queue, Sandbox, and Workflow service packages. The other service packages and the framework integrations are installed separately.
 
 Its sources sit directly in `src/vercel/` instead of a nested `vercel/` directory; the Hatch wheel config maps that directory onto the `vercel` package.
 
@@ -31,7 +31,7 @@ Public value types are frozen Pydantic models, not dataclasses, as in [[vercel-c
 Packages share a deliberately small runtime stack so they behave consistently when installed together.
 
 - **HTTPX2** (`httpx2`) is the only HTTP client family the SDK installs. Legacy `httpx` clients are accepted only as a runtime migration path, through [[runtime#SDK sessions]] or the [[vercel-queue]] client factory.
-- **AnyIO** provides concurrency primitives in implementation code; direct `asyncio` usage is limited to tests, examples, and documentation. CI tests every package against both the lowest and the latest supported AnyIO.
+- **AnyIO** provides concurrency primitives in implementation code; direct `asyncio` usage is limited to tests, examples, and documentation. CI covers AnyIO as part of the [[tooling#Workspace tasks#Dependency compatibility matrix]].
 - **Python 3.11** is the minimum version for every package.
 
 Workspace dependencies are declared with lower bounds that the release tooling keeps current; see [[tooling#Releases#Dynamic dependencies]].

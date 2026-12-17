@@ -26,7 +26,7 @@ def test_sync_transport_supports_legacy_httpx_client() -> None:
         if request.url.path == "/upload":
             uploads.append(request.read())
             return legacy_httpx.Response(201, content=b"uploaded")
-        return legacy_httpx.Response(200, content=b"downloaded")
+        return legacy_httpx.Response(200, stream=legacy_httpx.ByteStream(b"downloaded"))
 
     client = legacy_httpx.Client(
         base_url="https://example.test",
@@ -79,7 +79,7 @@ async def test_async_transport_supports_legacy_httpx_client() -> None:
         if request.url.path == "/upload":
             uploads.append(await request.aread())
             return legacy_httpx.Response(201, content=b"uploaded")
-        return legacy_httpx.Response(200, content=b"downloaded")
+        return legacy_httpx.Response(200, stream=legacy_httpx.ByteStream(b"downloaded"))
 
     client = legacy_httpx.AsyncClient(
         base_url="https://example.test",

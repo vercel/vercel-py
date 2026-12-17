@@ -18,6 +18,8 @@ The queue client carries its own HTTP layer rather than the shared [[vercel-inte
 
 [[src/vercel-queue/vercel/queue/_internal/client.py#BaseQueueClient]] holds the business logic, and the async [[src/vercel-queue/vercel/queue/_internal/client.py#QueueClient]] and [[src/vercel-queue/vercel/queue/_internal/client_sync.py#QueueClient|sync QueueClient]] specialize it. The sync client runs the shared coroutines through the package's own [[src/vercel-queue/vercel/queue/_internal/asynctools.py#iter_coroutine]]. Requests go through [[src/vercel-queue/vercel/queue/_internal/http.py#BaseQueueRuntime]], which accepts any HTTPX-compatible client factory. It parses multipart receive responses and streams bodies itself, and borrows only the legacy `httpx` client detection from [[vercel-internal-core]].
 
+[[src/vercel-queue/vercel/queue/_internal/multipart.py#_MultipartParser]] passes header count and size limits to `python-multipart`. The minimum in [[src/vercel-queue/pyproject.toml]] is the first release that accepts both limits.
+
 Configuration resolves from arguments first, then the environment:
 
 - [[src/vercel-queue/vercel/queue/_internal/config.py#resolve_region]] uses `VERCEL_REGION`.
