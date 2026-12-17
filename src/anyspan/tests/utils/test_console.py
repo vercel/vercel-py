@@ -230,4 +230,3 @@ def test_console_keeps_concurrent_sibling_subtrees_separate() -> None:
     assert "└─ second-kid" in text
     assert adapter._depth == {}
     assert adapter._ended == {}
-
