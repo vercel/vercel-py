@@ -1,0 +1,94 @@
+---
+title: "Migrate from 0.0.4"
+description: "Move code from the async and sync APIs of anyspan 0.0.4 to the one `with` API."
+---
+
+Version 0.0.4 had an async API in `anyspan` and a blocking API in `anyspan.sync`. Now `anyspan` has one API for both.
+
+## Import from `anyspan`
+
+{/* doc:before-after */}
+```python
+# before
+from anyspan import sync as anyspan
+
+# after
+import anyspan
+```
+
+## Open spans with `with`
+
+{/* doc:before-after */}
+```python
+# before
+async with anyspan.span("answer"), anyspan.use_sink(sink):
+    async with anyspan.use_time(clock), anyspan.use_random(rng):
+        ...
+
+# after
+with anyspan.span("answer"), anyspan.use_sink(sink):
+    with anyspan.use_time(clock), anyspan.use_random(rng):
+        ...
+```
+
+Do the same for `use_span`.
+
+## Push without `await`
+
+{/* doc:before-after */}
+```python
+# before
+await span.push()
+await anyspan.push_all(records)
+
+# after
+span.push()
+anyspan.push_all(records)
+```
+
+## Write adapters and sinks with `def`
+
+An adapter and a sink now get the live span. Copy it before you keep it or send it to another thread:
+
+{/* doc:before-after */}
+```python
+# before
+class Exporter:
+    async def on_span_start(self, span): ...
+    async def on_span_event(self, span, event): ...
+    async def on_span_end(self, span):
+        await client.send(span.model_dump(mode="json"))
+
+# after
+class Exporter(anyspan.InlineAdapter):
+    def on_span_end(self, span):
+        queue.put(span.model_dump(mode="json"))  # a copy, sent by a worker
+```
+
+{/* doc:before-after */}
+```python
+# before
+@anyspan.adapter
+async def printer(span):
+    while (event := (yield)) is not None:
+        print(event.name)
+
+# after
+@anyspan.adapter
+def printer(span):
+    while (event := (yield)) is not None:
+        print(event.name)
+```
+
+{/* doc:before-after */}
+```python
+# before
+class Collector:
+    async def on_push(self, span): ...
+
+# after
+class Collector:
+    def on_push(self, span): ...
+```
+
+For a slow or async backend, copy a recipe from [Send spans to slow backends](./slow-adapters.mdx).

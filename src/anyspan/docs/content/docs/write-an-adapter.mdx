@@ -3,13 +3,11 @@ title: "Write an adapter"
 description: "Send spans to your backend with a class or generator adapter."
 ---
 
-An adapter sends spans to your backend. Write it as a class with three callbacks, or as a generator with the `adapter` decorator, then pass it to `register`. anyspan calls an adapter in the code that pushes the span, so its callbacks must be quick.
+Adapters run inline in the pushing thread through three plain `def` callbacks: `on_span_start`, `on_span_event`, and `on_span_end`.
 
-## Write a class with three callbacks
+## Write a class adapter
 
-Subclass `InlineAdapter`, and write the callbacks that you need: `on_span_start`, `on_span_event`, and `on_span_end`. The others do nothing. Write each callback with `def`. `register` raises `TypeError` for an `async def` callback.
-
-This adapter writes each finished span as one line of JSON to `spans.jsonl`:
+Subclass `InlineAdapter`, or define all three callbacks on any class. Callbacks get the live `Span` read-only, must not block, and can run concurrently across threads:
 
 ```python
 import json
@@ -22,14 +20,19 @@ class JsonLinesAdapter(anyspan.InlineAdapter):
         self.path = path
 
     def on_span_end(self, span: anyspan.Span) -> None:
+        # Copy or serialize before storing or offloading
         record = span.model_dump(mode="json")
         with open(self.path, "a") as file:
             file.write(json.dumps(record) + "\n")
 
 
-anyspan.register(JsonLinesAdapter("spans.jsonl"))
+adapter = JsonLinesAdapter("spans.jsonl")
+anyspan.register(adapter)
+anyspan.register(adapter)  # same instance twice is a no-op
 with anyspan.span("invoice") as span:
     span.set_attrs(invoice_id="inv_123")
+anyspan.unregister(adapter)
+
 with open("spans.jsonl") as file:
     print(json.loads(file.readline())["data"])
 ```
@@ -38,13 +41,11 @@ with open("spans.jsonl") as file:
 {'kind': 'custom', 'attrs': {'invoice_id': 'inv_123'}}
 ```
 
-anyspan calls `on_span_end` before the `with` block exits, so the line is already in `spans.jsonl`. Writing a file blocks the pushing thread and any event loop on it. For a slow backend, queue a copy of the span and deliver it from a worker thread or task. See [Async code and slow adapters](slow-adapters.mdx).
-
-A callback gets the span itself. Read it, do not change it, and copy it if you keep it. Several threads can push spans at the same time, so callbacks can run at the same time.
+`register` raises `TypeError` for missing or `async def` callbacks. Deduplicate by `span.id` if finished spans are pushed twice, and offload slow I/O per [Send spans to slow backends](./slow-adapters.mdx) and [`AdapterProtocol`](./reference.mdx#adapterprotocol).
 
 ## Write a generator adapter
 
-A generator adapter is an `InlineAdapter` that keeps the state of one span in local variables. This form fits a vendor SDK that opens its own span with `with`. The code before the loop runs at span start. Each event resumes the `yield` with a `SpanEvent`. At span end, the `yield` returns `None`, and the code after the loop runs:
+Decorate a sync generator function or a class with a sync generator `__call__` using `@anyspan.adapter`:
 
 ```python
 import anyspan
@@ -53,14 +54,26 @@ import anyspan
 @anyspan.adapter
 def printer(span: anyspan.Span):
     if span.name.startswith("internal"):
-        return  # skip this span
-    print("start", span.name)
-    while (event := (yield)) is not None:
-        print("event", event.name, event.attrs)
-    print("end", span.name, "error:", span.error)
+        return  # returning before first yield skips the span
+    print("start:", span.name)
+    while (event := (yield)) is not None:  # a bare yield ends at the first event
+        print("event:", event.name, event.attrs)
+    print("end:", span.name, "error:", span.error)
+
+
+@anyspan.adapter
+class VendorBridge:
+    def __init__(self, api_key: str) -> None:
+        self.api_key = api_key
+
+    def __call__(self, span: anyspan.Span):
+        while (yield) is not None:
+            pass
+        print("vendor:", span.name)
 
 
 anyspan.register(printer)
+anyspan.register(VendorBridge(api_key="your_api_key_here"))
 with anyspan.span("internal cache"):
     pass
 try:
@@ -73,28 +86,48 @@ except ValueError:
 ```
 
 ```text
-start charge
-event card_checked {'ok': True}
-end charge error: type='ValueError' message='card declined'
+vendor: internal cache
+start: charge
+event: card_checked {'ok': True}
+end: charge error: type='ValueError' message='card declined'
+vendor: charge
 ```
 
-- To skip a span, return before the first `yield`.
-- Loop until the `yield` returns `None`. A single bare `yield` runs your end code at the first event.
-- A failed span ends the loop like any other span. Read `span.error` after the loop.
+See [`examples/04_braintrust_adapter.py`](https://github.com/vercel/vercel-py/blob/main/src/anyspan/examples/04_braintrust_adapter.py) for wrapping a vendor SDK.
 
-To keep settings such as an API key, put `@anyspan.adapter` on a class whose `__call__` is the generator. Then register an instance. [`examples/04_braintrust_adapter.py`](https://github.com/anbuzin/anyspan/blob/main/examples/04_braintrust_adapter.py) wraps the spans of a vendor SDK.
+## Isolate adapter failures
 
-## Know when each callback runs
+Exceptions in callbacks log to logger `anyspan` while remaining adapters still run:
 
-A finished span that you push again is delivered again. If your backend must not get duplicates, remove them by `span.id`. For when each callback runs, see [`AdapterProtocol`](./reference.mdx#adapterprotocol).
+{/* doc:capture-logs */}
+```python
+import anyspan
 
-## Failures do not stop your code
 
-If a callback raises, anyspan logs the exception with `logging` and continues. The other adapters still get the span, and your code does not see the error. The logger is `anyspan`. [`examples/05_class_adapter_jsonl.py`](https://github.com/anbuzin/anyspan/blob/main/examples/05_class_adapter_jsonl.py) registers a failing adapter next to a working one.
+class BrokenAdapter(anyspan.InlineAdapter):
+    def on_span_end(self, span: anyspan.Span) -> None:
+        raise RuntimeError("collector unavailable")
+
+
+class GoodAdapter(anyspan.InlineAdapter):
+    def on_span_end(self, span: anyspan.Span) -> None:
+        print("good adapter got:", span.name)
+
+
+anyspan.register(BrokenAdapter())
+anyspan.register(GoodAdapter())
+with anyspan.span("checkout"):
+    pass
+```
+
+```text
+ERROR:anyspan:telemetry adapter <__main__.BrokenAdapter object at 0x<addr>> raised (RuntimeError: collector unavailable)
+good adapter got: checkout
+```
 
 ## Get trace attributes at span start
 
-`trace_attrs` that you set inside the `span` block are not there at `on_span_start`. The adapter sees them at `on_span_end`, and child spans copy them. If your backend needs them at start, open the root span by hand with `create_span`:
+`trace_attrs` set inside `with anyspan.span` aren't present at `on_span_start`. Use `create_span` before `stamp_start().push()`:
 
 ```python
 import anyspan
@@ -102,7 +135,7 @@ import anyspan
 
 class StartPrinter(anyspan.InlineAdapter):
     def on_span_start(self, span: anyspan.Span) -> None:
-        print("start", span.name, span.trace_attrs)
+        print("start:", span.name, span.trace_attrs)
 
 
 anyspan.register(StartPrinter())
@@ -121,9 +154,37 @@ finally:
 ```
 
 ```text
-start late {}
-start request {'request_id': 'req_2'}
-start child {'request_id': 'req_2'}
+start: late {}
+start: request {'request_id': 'req_2'}
+start: child {'request_id': 'req_2'}
 ```
 
-To record a failure on the root span, pass the exception: `root.stamp_end(error=exc)`.
+## Customize `ConsoleAdapter`
+
+Override `label` to format span names, pass `out=` for the stream, and emit `RESPONSE_COMPLETE` to measure response latency:
+
+```python
+import anyspan
+from anyspan.utils.console import ConsoleAdapter
+
+
+class PrefixedConsole(ConsoleAdapter):
+    def label(self, span: anyspan.Span) -> str:
+        return f"[app] {super().label(span)}"
+
+
+anyspan.register(PrefixedConsole())
+with anyspan.span("chat") as sp:
+    sp.set_attrs(region="eu")
+    sp.add_event(anyspan.FIRST_TOKEN)
+    sp.push()
+    sp.add_event(anyspan.RESPONSE_COMPLETE)
+```
+
+```text
+▸ [app] chat
+·   first_token +0ms
+·   response_complete +0ms
+trace <trace_id>
+[app] chat (region='eu')  0.00s
+```

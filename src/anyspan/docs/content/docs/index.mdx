@@ -3,23 +3,18 @@ title: anyspan
 description: Spans, sinks, and telemetry adapters for async and blocking Python
 ---
 
-anyspan records spans of work in Python 3.11+ and sends them to adapters that you register. A span is a Pydantic model, so you can store it as JSON and push it again later from another process. Blocking and async code use the same API, and anyspan starts no thread and no task of its own.
+Synchronous span tracing for blocking and async Python 3.11+. Spans are Pydantic models, and anyspan starts no thread or task.
 
 ## Install
 
 ```sh
 pip install anyspan
-```
-
-For the OpenTelemetry adapter, install the `otel` extra:
-
-```sh
-pip install "anyspan[otel]"
+pip install "anyspan[otel]"  # OpenTelemetry extra
 ```
 
 ## Record your first spans
 
-This script registers the console adapter and records a `search` span inside an `answer` span:
+Register `ConsoleAdapter` and open nested spans with `with anyspan.span`:
 
 ```python
 import anyspan
@@ -39,18 +34,18 @@ with anyspan.span("answer"):
     search("cities in France")
 ```
 
-The console adapter prints one line when each span starts, one line for each event, and the tree when the root span ends:
-
 ```text
 ▸ answer
 ▸   search
 ·     results_ready +0ms (count=2)
-trace trace_5ae1d8e59e3d
+trace <trace_id>
 answer  0.00s
 └─ search (query='cities in France')  0.00s
 ```
 
-anyspan calls the adapters before the `with` block returns. Use the same `with` in async code. Nothing in anyspan needs `await`:
+## Use the same API in async code
+
+Use the same `with` block inside `async def` across tasks:
 
 ```python
 import asyncio
@@ -59,30 +54,38 @@ import anyspan
 from anyspan.utils.console import ConsoleAdapter
 
 
-async def search(query: str) -> list[str]:
-    with anyspan.span("search") as span:
-        span.set_attrs(query=query)
-        await asyncio.sleep(0.01)
-        return ["Paris", "Lyon"]
+async def fetch(city: str) -> None:
+    with anyspan.span("fetch") as span:
+        span.set_attrs(city=city)
+        await asyncio.sleep(0)
 
 
 async def main() -> None:
     anyspan.register(ConsoleAdapter())
-    with anyspan.span("answer"):
-        await search("cities in France")
+    with anyspan.span("weather"):
+        await asyncio.gather(fetch("Paris"), fetch("Lyon"))
 
 
 asyncio.run(main())
 ```
 
-Recording is off until you register an adapter or route a sink. A span made while recording is off has an empty `id` and reports nothing. For the rules, see [When spans record](when-spans-record.mdx).
+```text
+▸ weather
+▸   fetch
+▸   fetch
+trace <trace_id>
+weather  0.00s
+├─ fetch (city='Paris')  0.00s
+└─ fetch (city='Lyon')  0.00s
+```
 
-## Documentation
+## Next steps
 
-- [Async code and slow adapters](slow-adapters.mdx) explains where adapters run and how to send spans to a slow backend.
-- [When spans record](when-spans-record.mdx) explains the off path, sinks, and threads.
-- [Write an adapter](write-an-adapter.mdx) shows how to send spans to your own backend.
-- [Export to OpenTelemetry](opentelemetry.mdx) shows how to send spans to an OTLP endpoint.
-- [API reference](reference.mdx) lists each public name.
-
-The [examples](https://github.com/anbuzin/anyspan/blob/main/examples/README.md) are scripts that run as written. They show typed span data, a JSONL exporter, server-sent events, FastAPI, Temporal, a queue handoff, thread pools, and tests.
+- [Open and structure spans](./spans.mdx)
+- [Write an adapter](./write-an-adapter.mdx)
+- [Export to OpenTelemetry](./opentelemetry.mdx)
+- [Send spans to slow backends](./slow-adapters.mdx)
+- [Control recording, sinks, and workflows](./when-spans-record.mdx)
+- [API reference](./reference.mdx)
+- [Migrate from 0.0.4](./migrate.mdx)
+- [Examples](https://github.com/vercel/vercel-py/blob/main/src/anyspan/examples/README.md)

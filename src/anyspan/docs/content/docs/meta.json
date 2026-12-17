@@ -2,10 +2,12 @@
   "title": "anyspan",
   "pages": [
     "index",
-    "slow-adapters",
-    "when-spans-record",
+    "spans",
     "write-an-adapter",
     "opentelemetry",
-    "reference"
+    "slow-adapters",
+    "when-spans-record",
+    "reference",
+    "migrate"
   ]
 }

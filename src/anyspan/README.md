@@ -76,13 +76,14 @@ Recording is off until you register an adapter or route a sink. A span made whil
 
 ## Documentation
 
-- [Async code and slow adapters](https://anyspan.vercel.app/docs/slow-adapters) explains where adapters run and how to send spans to a slow backend.
-- [When spans record](https://anyspan.vercel.app/docs/when-spans-record) explains the off path, sinks, and threads.
+- [Open and structure spans](https://anyspan.vercel.app/docs/spans) covers attributes, typed data, tree placement, streams, manual lifecycles, and threads.
 - [Write an adapter](https://anyspan.vercel.app/docs/write-an-adapter) shows how to send spans to your own backend.
 - [Export to OpenTelemetry](https://anyspan.vercel.app/docs/opentelemetry) shows how to send spans to an OTLP endpoint.
+- [Send spans to slow backends](https://anyspan.vercel.app/docs/slow-adapters) explains where adapters run and how to send spans to a slow backend.
+- [Control recording, sinks, and workflows](https://anyspan.vercel.app/docs/when-spans-record) explains the off path, sinks, and workflows.
 - [API reference](https://anyspan.vercel.app/docs/reference) lists each public name.
 
-The [examples](https://github.com/anbuzin/anyspan/blob/main/examples/README.md) are scripts that run as written. They show typed span data, a JSONL exporter, server-sent events, FastAPI, Temporal, a queue handoff, thread pools, and tests.
+The [examples](https://github.com/vercel/vercel-py/blob/main/src/anyspan/examples/README.md) are scripts that run as written. They show typed span data, a JSONL exporter, server-sent events, FastAPI, Temporal, a queue handoff, thread pools, and tests.
 
 ## Contributing
 
@@ -101,4 +102,4 @@ The public API is in `src/anyspan/anyspan/_core.py`.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/anbuzin/anyspan/blob/main/LICENSE).
+MIT. See [LICENSE](https://github.com/vercel/vercel-py/blob/main/src/anyspan/LICENSE).

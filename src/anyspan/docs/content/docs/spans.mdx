@@ -1,0 +1,289 @@
+---
+title: "Open and structure spans"
+description: "Open spans, attach typed or untyped data, shape trace trees, and keep context across streams and threads."
+---
+
+Open spans with `with anyspan.span` or `@anyspan.span` after enabling recording via `register` or `use_sink`.
+
+## Open a span and record data
+
+Set attributes with `set_attrs`, append events with `add_event`, and let exceptions record `span.error`:
+
+```python
+import anyspan
+from anyspan.utils.console import ConsoleAdapter
+
+
+@anyspan.span("embed")  # decorates def and async def
+def embed(text: str) -> int:
+    return len(text)
+
+
+anyspan.register(ConsoleAdapter())
+with anyspan.span("answer") as span:
+    span.set_attrs({"output.value": "Paris"}, region="eu")
+    span.add_event(anyspan.FIRST_TOKEN, chars=5)
+    embed("France")
+    try:
+        with anyspan.span("charge"):
+            raise ValueError("declined")
+    except ValueError:
+        pass
+```
+
+```text
+▸ answer
+▸   embed
+▸   charge
+·   first_token +0ms (chars=5)
+trace <trace_id>
+answer (output.value='Paris', region='eu')  0.00s
+├─ embed  0.00s
+└─ charge  0.00s  ✗ ValueError: declined
+```
+
+## Use typed span data
+
+Pass a Pydantic `BaseModel` with a string `kind` default, and call `register_span_data` so `Span.model_validate` restores that class:
+
+```python
+from typing import Literal
+
+import pydantic
+
+import anyspan
+
+
+class SearchData(pydantic.BaseModel):
+    kind: Literal["search"] = "search"
+    query: str
+    hits: int = 0
+
+
+anyspan.register_span_data(SearchData)
+
+with anyspan.use_sink(anyspan.DictSink()):
+    with anyspan.span(SearchData(query="tracing")) as sp:
+        sp.data.hits = 3  # set_attrs raises TypeError on typed spans
+
+# Or Span[SearchData].model_validate(...) without registering
+restored = anyspan.Span.model_validate(sp.model_dump(mode="json"))
+print(restored.name, type(restored.data).__name__, restored.data.hits)
+```
+
+```text
+search SearchData 3
+```
+
+## Place a span in the tree
+
+A span's parent is `current_span()`. Pass `parent=` to pick another parent, or `set_as_current=False` to keep a span out of the current slot:
+
+```python
+import anyspan
+from anyspan.utils.console import ConsoleAdapter
+
+anyspan.register(ConsoleAdapter())
+with anyspan.span("request") as request:
+    with anyspan.span("stream", set_as_current=False):
+        with anyspan.span("tool"):  # child of request, not of stream
+            pass
+    with anyspan.span("retry"):
+        with anyspan.span("followup", parent=request):  # not of retry
+            pass
+```
+
+```text
+▸ request
+▸   stream
+▸   tool
+▸   retry
+▸   followup
+trace <trace_id>
+request  0.00s
+├─ stream  0.00s
+├─ tool  0.00s
+├─ retry  0.00s
+└─ followup  0.00s
+```
+
+## Wrap a stream
+
+Current spans must close innermost-first in their opening task and thread. Breaking out of an async generator leaves its span current and raises `RuntimeError`:
+
+{/* doc:raises RuntimeError */}
+```python
+import asyncio
+
+import anyspan
+
+
+async def stream():
+    with anyspan.span("stream"):
+        yield "chunk"
+
+
+async def main() -> None:
+    with anyspan.use_sink(anyspan.DictSink()), anyspan.span("turn"):
+        async for _ in stream():
+            break
+
+
+asyncio.run(main())
+```
+
+```text
+RuntimeError: span 'turn' closed out of order: it is not the current span at close, or was closed in a different task than it was opened in. A span that sets itself as current must be closed innermost-first in the opening task; open overlapping spans with set_as_current=False.
+```
+
+Close the generator with `contextlib.aclosing`, or open its span with `set_as_current=False`:
+
+```python
+import asyncio
+import contextlib
+
+import anyspan
+from anyspan.utils.console import ConsoleAdapter
+
+
+async def stream():
+    with anyspan.span("stream"):
+        yield "chunk"
+
+
+async def main() -> None:
+    anyspan.register(ConsoleAdapter())
+    with anyspan.span("turn"):
+        async with contextlib.aclosing(stream()) as chunks:
+            async for _ in chunks:
+                break
+
+
+asyncio.run(main())
+```
+
+```text
+▸ turn
+▸   stream
+trace <trace_id>
+turn  0.00s
+└─ stream  0.00s
+```
+
+## Control the lifecycle manually
+
+End every started span so adapters release its state. Use `contextlib.ExitStack` across methods:
+
+```python
+import contextlib
+
+import anyspan
+from anyspan.utils.console import ConsoleAdapter
+
+
+class Session:
+    def open(self) -> None:
+        self._stack = contextlib.ExitStack()
+        self.span = self._stack.enter_context(anyspan.span("session"))
+
+    def close(self) -> None:
+        self._stack.close()
+
+
+anyspan.register(ConsoleAdapter())
+session = Session()
+session.open()
+with anyspan.span("turn"):
+    pass
+session.close()
+```
+
+```text
+▸ session
+▸   turn
+trace <trace_id>
+session  0.00s
+└─ turn  0.00s
+```
+
+Use `create_span` with `try` and `finally` to set `trace_attrs` before start or control pushes:
+
+```python
+import anyspan
+from anyspan.utils.console import ConsoleAdapter
+
+anyspan.register(ConsoleAdapter())
+span = anyspan.create_span("turn")
+span.trace_attrs["request_id"] = "req_1"  # children copy it
+span.stamp_start().push()
+error: BaseException | None = None
+try:
+    with anyspan.use_span(span), anyspan.span("step"):
+        raise ValueError("no answer")
+except ValueError as exc:  # catch BaseException and re-raise in production
+    error = exc
+finally:
+    span.stamp_end(error=error).push()
+```
+
+```text
+▸ turn
+▸   step
+trace <trace_id>
+turn  0.00s  ✗ ValueError: no answer
+└─ step  0.00s  ✗ ValueError: no answer
+```
+
+For cross-process spans, skip the start push and push once complete where the span ends:
+
+```python
+import anyspan
+from anyspan.utils.console import ConsoleAdapter
+
+anyspan.register(ConsoleAdapter())
+record = anyspan.create_span("job").stamp_start().model_dump(mode="json")
+# In the worker process:
+job = anyspan.Span.model_validate(record)
+job.stamp_end().push()
+```
+
+```text
+▸ job
+trace <trace_id>
+job  0.00s
+```
+
+## Keep context across threads
+
+`asyncio.to_thread` and new asyncio or Trio tasks copy the context. `ThreadPoolExecutor.submit` doesn't, so run each task in `contextvars.copy_context().run`:
+
+```python
+import contextvars
+from concurrent.futures import ThreadPoolExecutor
+
+import anyspan
+from anyspan.utils.console import ConsoleAdapter
+
+
+def work(name: str) -> None:
+    with anyspan.span(name):
+        pass
+
+
+anyspan.register(ConsoleAdapter())
+with anyspan.span("batch"), ThreadPoolExecutor() as pool:
+    pool.submit(work, "lost").result()  # no parent, so a new trace
+    # One copy for each task: a context can't run in two threads at once
+    pool.submit(contextvars.copy_context().run, work, "kept").result()
+```
+
+```text
+▸ batch
+▸ lost
+trace <trace_id>
+lost  0.00s
+▸   kept
+trace <trace_id>
+batch  0.00s
+└─ kept  0.00s
+```
