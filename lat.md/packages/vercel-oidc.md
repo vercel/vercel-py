@@ -12,6 +12,8 @@ Lookup prefers ambient sources and refreshes from the Vercel CLI only in a linke
 
 When ambient sources are missing or expired, [[src/vercel-oidc/vercel/oidc/token.py#get_vercel_oidc_token]] and [[src/vercel-oidc/vercel/oidc/token.py#get_vercel_oidc_token_async]] require a linked project. [[src/vercel-oidc/vercel/oidc/token.py#_refresh_local]] reuses a valid per-project disk cache or asks an installed [[src/vercel-oidc/vercel/oidc/_cli.py#get_project_token|Vercel CLI]] for a scoped project token. The SDK caches the result and exports it as `VERCEL_OIDC_TOKEN`.
 
+[[src/vercel-oidc/vercel/oidc/_cli.py#_cli_command|CLI lookup]] excludes checkout and package-local binaries from the child’s `PATH`. On Windows the CLI runs from its installation directory so a command shim cannot pick up Node from the checkout.
+
 The CLI owns proof-of-possession and keyring logins. Only a missing CLI or a nonzero exit permits [[src/vercel-oidc/vercel/oidc/utils.py#get_vercel_cli_token|legacy file-backed login]] fallback. Invalid arguments or malformed CLI responses never trigger that exchange.
 
 The file source is re-read shortly before the cached token expires and backs off after a failed read, so a rotating file does not cause a read on every call.

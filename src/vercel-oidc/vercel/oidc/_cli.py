@@ -9,6 +9,8 @@ from pathlib import Path
 
 from .types import VercelTokenResponse
 
+_WINDOWS = os.name == "nt"
+
 
 class CliUnavailableError(RuntimeError):
     """The CLI is missing or exited unsuccessfully, as older versions can do."""
@@ -33,7 +35,7 @@ def _cli_command() -> tuple[str, str]:
             continue
         directories.append(str(resolved))
 
-    names = ("vercel.cmd", "vercel.exe") if os.name == "nt" else ("vercel",)
+    names = ("vercel.cmd", "vercel.exe") if _WINDOWS else ("vercel",)
     for directory in directories:
         for name in names:
             cli = Path(directory, name)
@@ -50,6 +52,9 @@ def get_project_token(project_id: str, team_id: str | None) -> VercelTokenRespon
     try:
         result = subprocess.run(
             args,
+            # Windows shims may resolve Node from the working directory before PATH.
+            # The project and scope are already passed explicitly.
+            cwd=Path(command).parent if _WINDOWS else None,
             env={**os.environ, "PATH": path},
             stdin=subprocess.DEVNULL,
             capture_output=True,

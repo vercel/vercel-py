@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from vercel.headers import set_headers
-from vercel.oidc import aio, get_vercel_oidc_token, token, utils
+from vercel.oidc import _cli, aio, get_vercel_oidc_token, token, utils
 from vercel.oidc.types import VercelTokenResponse
 
 Lookup = Callable[[], Awaitable[str]]
@@ -231,6 +231,19 @@ async def test_async_cli_runs_off_event_loop(cli: Mock) -> None:
 
     cli.side_effect = run
     assert await aio.get_vercel_oidc_token() == "from-cli"
+
+
+def test_windows_cli_shim_runs_outside_checkout(
+    cli: Mock, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Simulate Windows command selection without changing pathlib's host platform.
+    monkeypatch.setattr(_cli, "_WINDOWS", True)
+    safe = (tmp_path / "bin").resolve()
+    shim = safe / "vercel.cmd"
+    shim.touch(mode=0o755)
+    assert get_vercel_oidc_token() == "from-cli"
+    assert Path(cli.call_args.args[0][0]) == shim
+    assert cli.call_args.kwargs["cwd"] == safe
 
 
 def test_cli_and_child_path_exclude_checkout_and_package_bins(
