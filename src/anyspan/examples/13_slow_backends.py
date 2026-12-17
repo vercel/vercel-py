@@ -7,7 +7,6 @@ import atexit
 import logging
 import queue
 import threading
-import time
 from collections.abc import Callable
 from typing import Any
 
@@ -60,9 +59,10 @@ class ThreadAdapter(anyspan.InlineAdapter):
 
 def main() -> None:
     sent: list[tuple[str, str]] = []
+    allow_send = threading.Event()
 
     def slow_send(record: dict[str, Any]) -> None:
-        time.sleep(0.05)  # stands in for a blocking HTTP or file write
+        allow_send.wait()  # stands in for a blocking HTTP or file write
         where = threading.current_thread().name
         sent.append((record["name"], where))
         print(f"thread backend got {record['name']!r} on {where}")
@@ -71,18 +71,18 @@ def main() -> None:
     anyspan.register(adapter)
     atexit.register(adapter.close)
     try:
-        started = time.perf_counter()
         with anyspan.span("request"):
             with anyspan.span("query"):
                 pass
-        elapsed = time.perf_counter() - started
         caller = threading.current_thread().name
-        print(f"both spans closed in {elapsed * 1000:.0f} ms on {caller}")
-        assert elapsed < 0.05
+        print(f"both spans closed on {caller} while backend was still waiting")
+        assert not sent
+        allow_send.set()
         assert anyspan.flush(5.0)
         assert [name for name, _ in sent] == ["query", "request"]
         assert all(where == "anyspan-worker" for _, where in sent)
     finally:
+        allow_send.set()
         anyspan.unregister(adapter)
         assert adapter.close(5.0)
 
