@@ -86,7 +86,7 @@ def test_ci_only_exposes_credentials_to_one_live_step() -> None:
     assert sync["run"] == "uv sync --all-packages --locked --python 3.12"
     assert live["env"]["UV_NO_SYNC"] == "1"
     assert live["run"].splitlines() == [
-        "uv run poe test vercel-platform -- -m live",
+        "uv run poe test-live",
         "uv run poe test-examples",
     ]
     assert not live.get("continue-on-error")

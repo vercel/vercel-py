@@ -28,7 +28,9 @@ The hook and news-fragment tests use [[tests/unit/conftest.py#git_tmp_path]] for
 
 On macOS, [[scripts/run_test_matrix.py#cell_workspace]] gives each combination a detached worktree, virtual environment and temporary directory. Cells share the installed JavaScript fixtures and uv's download cache, persisted across runs using [[uv.lock]]. Each cell keeps the standard [[scripts/poe/workspace_poe.py#run_group]] package parallelism but sets `WORKSPACE_POE_GGT_PARALLEL=0` so [[scripts/poe/tasks/tool]] defaults to one ggt worker per package.
 
-[[.github/scripts/test_matrix.sh]] excludes live tests from all 30 compatibility cells. Only the Linux latest job runs the live Projects API suites and [[tests/test_examples.py|examples]] once per CI run, on Python 3.12 with locked dependencies. Only that step receives API credentials; missing credentials still skip the corresponding tests.
+[[.github/scripts/test_matrix.sh]] excludes live tests from all 30 compatibility cells. The Linux latest job runs `poe test-live` and `poe test-examples` once per CI run on Python 3.12 with locked dependencies. Only that step receives API credentials; missing credentials still skip the corresponding tests.
+
+[[scripts/poe/workspace_poe.py#live_test_scopes]] discovers live API modules under each workspace member's `tests/live/` directory and runs them through the package test task with `-m live`. It excludes `test_examples.py`, which belongs to the separate example aggregate.
 
 The pool groups each cell's output. After a failure it stops starting cells, lets active cells finish cleanup and marks unstarted combinations as skipped in the per-package failure summary. GitHub Actions cancels the other test jobs when a test job fails. The scheduled upgrade workflow retains its own test and example selection.
 

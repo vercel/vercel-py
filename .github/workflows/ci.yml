@@ -155,16 +155,17 @@ jobs:
         if: matrix.live
         run: uv sync --all-packages --locked --python 3.12
 
-      - name: Live Projects API tests and examples
+      - name: Live API tests and examples
         if: matrix.live
         env:
           BLOB_READ_WRITE_TOKEN: ${{ secrets.BLOB_READ_WRITE_TOKEN }}
           VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
           VERCEL_TEAM_ID: ${{ secrets.VERCEL_TEAM_ID }}
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_CONNECT_TEST_CONNECTOR: ${{ vars.VERCEL_CONNECT_TEST_CONNECTOR }}
           UV_NO_SYNC: '1'
         run: |
-          uv run poe test vercel-platform -- -m live
+          uv run poe test-live
           uv run poe test-examples
 
   build:
