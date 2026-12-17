@@ -1,6 +1,6 @@
 # Examples
 
-Run these commands from the repository root. Braintrust uses a marked logger stand-in; Temporal uses a real local test server and history replay.
+Run these commands from `src/anyspan`. Braintrust uses a marked logger stand-in; Temporal uses a real local test server and history replay.
 
 | File | Code | What it shows | Command |
 |---|---|---|---|
