@@ -409,3 +409,39 @@ def test_register_same_otel_adapter_twice_exports_once(
     assert by_name["inner"].parent is not None
     assert by_name["inner"].parent.span_id == by_name["outer"].context.span_id
     assert caplog.records == []
+
+
+def test_use_span_on_non_current_span_exports_child_under_it(
+    otel_env: tuple[InMemorySpanExporter, TracerProvider],
+) -> None:
+    exporter, _ = otel_env
+    with (
+        telemetry.span("outer"),
+        telemetry.span("stream", set_as_current=False) as stream,
+        telemetry.use_span(stream),
+        telemetry.span("child") as child,
+    ):
+        assert child.parent_id == stream.id
+
+    spans = {s.name: s for s in exporter.get_finished_spans()}
+    parent = spans["child"].parent
+    assert parent is not None
+    assert parent.span_id == spans["stream"].context.span_id
+
+
+def test_use_span_on_outer_span_exports_child_under_outer(
+    otel_env: tuple[InMemorySpanExporter, TracerProvider],
+) -> None:
+    exporter, _ = otel_env
+    with (
+        telemetry.span("outer") as outer,
+        telemetry.span("inner"),
+        telemetry.use_span(outer),
+        telemetry.span("child") as child,
+    ):
+        assert child.parent_id == outer.id
+
+    spans = {s.name: s for s in exporter.get_finished_spans()}
+    parent = spans["child"].parent
+    assert parent is not None
+    assert parent.span_id == spans["outer"].context.span_id

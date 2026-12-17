@@ -31,7 +31,7 @@ from typing import Any, Protocol, runtime_checkable
 
 from . import data as telemetry
 from . import errors
-from ._core import AdapterMixin, Span, current_span
+from ._core import AdapterMixin, Span
 from .data import SpanEvent  # noqa: TC001 - runtime type hints
 
 try:
@@ -143,6 +143,9 @@ class OtelAdapter(AdapterMixin):
         provider = tracer_provider or opentelemetry.trace.get_tracer_provider()
         self._provider = provider
         self._live: dict[str, opentelemetry.trace.Span] = {}
+        self._current_key = opentelemetry.context.create_key(
+            "anyspan_current_span_id"
+        )
 
         self._is_smuggling_ids = False
         # printed a warning once when failing to smuggle ids
@@ -197,11 +200,13 @@ class OtelAdapter(AdapterMixin):
         if span.parent_id is None:
             return None
         if parent := self._live.get(span.parent_id):
-            current = current_span()
-            if current is not None and current.id == span.parent_id:
+            if (
+                opentelemetry.context.get_value(self._current_key)
+                == span.parent_id
+            ):
                 # Keep ambient otel context, including raw spans under parent.
                 return None
-            # The parent is live, not current.
+            # The parent is live, not current in the otel context.
             return opentelemetry.trace.set_span_in_context(parent)
 
         # parent is indeed not live
@@ -258,18 +263,17 @@ class OtelAdapter(AdapterMixin):
         try:
             # set live span as otel's current, so raw spans user opens in their
             # code can nest under it.
-            with (
-                opentelemetry.trace.use_span(
-                    otel_span,
-                    end_on_exit=False,  # we end it ourselves below
-                    # errors come it via span.error, not via raising, because
-                    # we need them to serialize
-                    record_exception=False,
-                    set_status_on_exception=False,
+            if span.set_as_current:
+                ctx = opentelemetry.trace.set_span_in_context(otel_span)
+                ctx = opentelemetry.context.set_value(
+                    self._current_key, span.id, ctx
                 )
-                if span.set_as_current
-                else contextlib.nullcontext()
-            ):
+                token = opentelemetry.context.attach(ctx)
+                try:
+                    yield otel_span
+                finally:
+                    opentelemetry.context.detach(token)
+            else:
                 yield otel_span
         finally:
             self._live.pop(span.id, None)
