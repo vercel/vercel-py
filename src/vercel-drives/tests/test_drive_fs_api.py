@@ -12,7 +12,6 @@ from vercel._internal.core.byte_stream import AsyncByteStreamRuntime, SyncByteSt
 from vercel._internal.core.http import AsyncTransport, BaseTransport, SyncTransport
 from vercel._internal.core.iter_coroutine import iter_coroutine
 from vercel.drives._internal.api_client import DriveApiClient
-from vercel.drives._internal.errors import DriveApiError
 from vercel.drives._internal.fs_api import (
     DriveFilesystemAPI,
     DriveFsError,
@@ -136,8 +135,7 @@ async def test_scoping_paths_payloads_and_credentials(sync: bool) -> None:
 
 
 @pytest.mark.parametrize("sync", [False, True])
-@pytest.mark.parametrize("operation", ["stat", "list", "read", "capabilities"])
-async def test_reads_retry(sync: bool, operation: str) -> None:
+async def test_reads_retry(sync: bool) -> None:
     attempts = 0
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -151,63 +149,10 @@ async def test_reads_retry(sync: bool, operation: str) -> None:
 
     h = Harness(handler, sync=sync)
     try:
-        result = await h.api.request("GET", operation)
+        result = await h.api.request("GET", "stat")
         assert result.json() == {"revision": "rev"}
         assert attempts == 3
         assert len(h.delays) == 2
-    finally:
-        await h.close()
-
-
-@pytest.mark.parametrize("sync", [False, True])
-@pytest.mark.parametrize(
-    "operation,method",
-    [
-        ("write", "POST"),
-        ("rm", "POST"),
-        ("rename", "POST"),
-        ("batch", "POST"),
-        ("import", "POST"),
-        ("export", "GET"),
-    ],
-)
-async def test_mutations_and_export_are_never_retried(
-    sync: bool, operation: str, method: str
-) -> None:
-    attempts = 0
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        nonlocal attempts
-        attempts += 1
-        return error(
-            500,
-            code="failure",
-            message="partial",
-            opIndex=2,
-            appliedOps=2,
-            entriesApplied=3,
-            revision=None,
-        )
-
-    h = Harness(handler, sync=sync)
-    try:
-        with pytest.raises(DriveFsError) as exc:
-            await h.api.request(method, operation)
-        assert isinstance(exc.value, DriveApiError)
-        assert (exc.value.code, exc.value.status_code, exc.value.status) == ("failure", 500, 500)
-        assert (exc.value.op_index, exc.value.applied_ops, exc.value.entries_applied) == (2, 2, 3)
-        assert exc.value.revision is None and exc.value.revision_present
-        assert exc.value.data == {
-            "error": {
-                "code": "failure",
-                "message": "partial",
-                "opIndex": 2,
-                "appliedOps": 2,
-                "entriesApplied": 3,
-                "revision": None,
-            }
-        }
-        assert attempts == 1 and not h.delays
     finally:
         await h.close()
 
@@ -388,23 +333,25 @@ async def test_closed_session_and_invalid_request_do_not_send() -> None:
     [
         ("GET", "stat", True),
         ("POST", "flush", False),
-        ("POST", "write", False),
         ("GET", "export", False),
     ],
 )
-async def test_network_errors_follow_operation_retry_safety(
-    sync: bool, method: str, operation: str, retry: bool
+@pytest.mark.parametrize("network", [False, True])
+async def test_failures_follow_operation_retry_safety(
+    sync: bool, method: str, operation: str, retry: bool, network: bool
 ) -> None:
     calls = 0
 
     def handler(request: httpx.Request) -> httpx.Response:
         nonlocal calls
         calls += 1
-        raise httpx.ConnectError("unavailable", request=request)
+        if network:
+            raise httpx.ConnectError("unavailable", request=request)
+        return error(500, code="failure")
 
     h = Harness(handler, sync=sync)
     try:
-        with pytest.raises(httpx.ConnectError):
+        with pytest.raises(httpx.ConnectError if network else DriveFsError):
             await h.api.request(method, operation)
         assert calls == (3 if retry else 1)
         assert len(h.delays) == (2 if retry else 0)

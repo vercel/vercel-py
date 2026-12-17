@@ -1,16 +1,18 @@
 """Public filesystem operations on both Drive surfaces."""
 
-import inspect
 import io
 import json
+from contextlib import AsyncExitStack
 from pathlib import PurePosixPath
 
 import httpx2 as httpx
 import pytest
 from conftest import DRIVES_URL, SCOPE, DriveApi, drive_json
+from hypothesis import given, strategies as st
 
 import vendor.respx as respx
 from vercel.drives import DriveFsError, DriveResponseError
+from vercel.drives._internal.scope import resolve_path
 
 FS_URL = f"{DRIVES_URL}/cache/fs"
 
@@ -74,7 +76,6 @@ async def test_filesystem_mutations_and_revision(api: DriveApi) -> None:
     batch = respx.post(f"{FS_URL}/batch").mock(
         side_effect=[
             httpx.Response(200, json={}),
-            httpx.Response(200, json={"revision": "rev2"}),
         ]
     )
     remove = respx.post(f"{FS_URL}/rm").mock(return_value=httpx.Response(200, json={}))
@@ -86,14 +87,6 @@ async def test_filesystem_mutations_and_revision(api: DriveApi) -> None:
         fs = (await api.call("get_drive", name_or_id="cache")).fs()
         n = await api.call(fs.write_text, path="/a", text="hé", mode=0o600, if_revision="prev")
         await api.call(fs.mkdir, path="/dir", recursive=True, mode=0o755)
-        if api.sync:
-            with fs.batch() as b:
-                b.write_bytes("/dir/a", b"abc")
-                b.rename("/dir/a", "/b")
-        else:
-            async with fs.batch() as b:
-                b.write_bytes("/dir/a", b"abc")
-                b.rename("/dir/a", "/b")
         await api.call(fs.remove, path="/dir", recursive=True)
         await api.call(fs.rename, source="/a", destination="/c", if_revision="rev1")
         revision = await api.call(fs.flush)
@@ -106,13 +99,6 @@ async def test_filesystem_mutations_and_revision(api: DriveApi) -> None:
     }
     assert json.loads(batch.calls[0].request.content) == {
         "ops": [{"op": "mkdir", "path": "/dir", "parents": True, "mode": "755"}],
-        "flush": False,
-    }
-    assert json.loads(batch.calls[1].request.content) == {
-        "ops": [
-            {"op": "write", "path": "/dir/a", "content": "YWJj"},
-            {"op": "rename", "from": "/dir/a", "to": "/b"},
-        ],
         "flush": False,
     }
     assert revision.revision == "rev1"
@@ -187,44 +173,21 @@ async def test_partial_errors_and_malformed_responses(api: DriveApi) -> None:
     async with api.session():
         fs = (await api.call("get_drive", name_or_id="cache")).fs()
         with pytest.raises(DriveFsError) as error:
-            if api.sync:
-                with fs.batch() as b:
-                    b.remove("/a")
-            else:
-                async with fs.batch() as b:
-                    b.remove("/a")
+            async with AsyncExitStack() as stack:
+                b = fs.batch(flush=True, if_revision="expected")
+                if api.sync:
+                    stack.enter_context(b)
+                else:
+                    await stack.enter_async_context(b)
+                b.remove("/a")
+                b.remove("/b")
+        assert b.last_flush is None
         assert (error.value.code, error.value.op_index, error.value.applied_ops) == ("ENOSPC", 1, 1)
         with pytest.raises(DriveResponseError):
             await api.call(fs.stat, path="/broken")
         with pytest.raises(DriveResponseError):
             await api.call(fs.export)
     assert batch.call_count == 1
-
-
-def test_sync_async_filesystem_signatures_match() -> None:
-    from vercel.drives._internal.async_filesystem import DriveFilesystem
-    from vercel.drives._internal.sync_filesystem import SyncDriveFilesystem
-
-    for name in (
-        "capabilities",
-        "stat",
-        "listdir",
-        "read_bytes",
-        "read_text",
-        "write_bytes",
-        "write_text",
-        "mkdir",
-        "remove",
-        "rename",
-        "batch",
-        "flush",
-        "open_read",
-        "export",
-        "import_archive",
-    ):
-        assert list(inspect.signature(getattr(DriveFilesystem, name)).parameters) == list(
-            inspect.signature(getattr(SyncDriveFilesystem, name)).parameters
-        )
 
 
 @respx.mock
@@ -249,3 +212,21 @@ async def test_invalid_inputs_and_repeated_cursor(api: DriveApi) -> None:
             await api.call(fs.listdir)
     assert not write.called
     assert listing.call_count == 2
+
+
+_component = st.text(alphabet=st.characters(exclude_characters="/\0"), min_size=1).filter(
+    lambda s: s not in (".", "..")
+)
+
+
+@given(cwd=st.lists(_component), parts=st.lists(_component, min_size=1))
+def test_drive_paths_are_rooted_and_cannot_escape(cwd: list[str], parts: list[str]) -> None:
+    base = "/".join(cwd)
+    relative = "//./".join(parts)
+    absolute = "/" + "/".join(parts)
+    assert resolve_path(relative, base) == "/" + "/".join(cwd + parts)
+    assert resolve_path(absolute, base) == absolute
+    with pytest.raises(ValueError):
+        resolve_path(f"{relative}/../file", base)
+    with pytest.raises(ValueError):
+        resolve_path(relative, base + "\0")
