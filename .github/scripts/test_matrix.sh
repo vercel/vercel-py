@@ -12,6 +12,14 @@ summarize() {
             bounds=(upgrade)
             echo '| Python | Upgrade |'
             echo '| --- | --- |'
+        elif [[ $mode == test && ${1:-both} != both ]]; then
+            case $1 in
+                lowest) echo '| Python | Lowest |' ;;
+                latest) echo '| Python | Latest |' ;;
+                *) echo "Unknown dependency bound: $1" >&2; return 1 ;;
+            esac
+            bounds=("$1")
+            echo '| --- | --- |'
         else
             echo '| Python | Lowest | Latest |'
             echo '| --- | --- | --- |'
@@ -35,7 +43,7 @@ summarize() {
 
 if [[ $2 == summary ]]; then
     set -e
-    summarize
+    summarize "${3:-both}"
     exit 0
 fi
 

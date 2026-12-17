@@ -56,8 +56,8 @@ jobs:
           version: '0.1.6'
 
   test:
-    name: Test (${{ matrix.os.name }})
-    runs-on: ${{ matrix.os.runner }}
+    name: Test (${{ matrix.name }})
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     environment:
       name: ci
@@ -70,14 +70,25 @@ jobs:
     strategy:
       fail-fast: true
       matrix:
-        os:
-          - name: Linux
+        # Only macOS shares a runner across bounds to avoid a second queue wait.
+        include:
+          - name: Linux / lowest
             runner: ubuntu-latest
+            bound: lowest
+          - name: Linux / latest
+            runner: ubuntu-latest
+            bound: latest
+          - name: Windows / lowest
+            runner: windows-latest
+            bound: lowest
+          - name: Windows / latest
+            runner: windows-latest
+            bound: latest
           - name: macOS
             runner: macos-latest
-          - name: Windows
-            runner: windows-latest
+            bound: both
     env:
+      TEST_MATRIX_BOUND: ${{ matrix.bound }}
       BLOB_READ_WRITE_TOKEN: ${{ secrets.BLOB_READ_WRITE_TOKEN }}
       VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
       VERCEL_TEAM_ID: ${{ secrets.VERCEL_TEAM_ID }}
@@ -94,6 +105,7 @@ jobs:
           version: '0.13.5'
           enable-cache: true
           cache-dependency-glob: uv.lock
+          cache-suffix: ${{ matrix.bound }}
 
       # The devalue interop tests run the real JS package against the Python
       # port. They skip when node is absent locally, but are mandatory here.
@@ -136,10 +148,10 @@ jobs:
         env:
           TEST_MATRIX_WORKERS: ${{ vars.TEST_MATRIX_WORKERS }}
         # Pass the runner's Bash explicitly (Git Bash, not WSL, on Windows).
-        run: uv run --no-project --python 3.12 python scripts/run_test_matrix.py "$BASH"
+        run: uv run --no-project --python 3.12 python scripts/run_test_matrix.py "$BASH" "$TEST_MATRIX_BOUND"
       - name: Summarize matrix
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: bash .github/scripts/test_matrix.sh test summary
+        run: bash .github/scripts/test_matrix.sh test summary "$TEST_MATRIX_BOUND"
 
   build:
     name: Build packages

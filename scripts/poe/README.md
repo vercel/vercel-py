@@ -106,7 +106,7 @@ package checks and `.mypy_cache/root` for root checks.
 The `pytest` wrapper uses `ggt` when it is installed and falls back to pytest.
 Set `FORCE_PYTEST=1` (`true` and `yes` are also accepted) to force pytest.
 `ggt` chooses its worker count automatically; disabling parallel mode with
-`WORKSPACE_POE_PARALLEL=0` adds `-j 1`. The CI matrix instead sets
+`WORKSPACE_POE_PARALLEL=0` adds `-j 1`. The pooled macOS job instead sets
 `WORKSPACE_POE_GGT_PARALLEL=0` to default to `-j 1` without serializing
 packages or changing pytest. Explicit worker options take precedence.
 The pytest fallback adds `-n auto`

@@ -1,4 +1,4 @@
-"""Run the CI test cells in isolated worktrees on one OS runner."""
+"""Run one dependency bound serially, or both in isolated parallel worktrees."""
 
 from __future__ import annotations
 
@@ -8,9 +8,12 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Iterator
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from contextlib import contextmanager
 from itertools import islice, product
 from pathlib import Path
+from typing import BinaryIO
 
 CELLS = tuple(product(("3.11", "3.12", "3.13", "3.14", "3.15"), ("lowest", "latest")))
 
@@ -22,8 +25,15 @@ def worker_count() -> int:
     return int(value)
 
 
-def run_cell(bash: str, python: str, bound: str, result: Path) -> int:
-    started = time.monotonic()
+@contextmanager
+def cell_workspace(log: BinaryIO, *, isolated: bool) -> Iterator[tuple[Path, dict[str, str]]]:
+    env = os.environ.copy()
+    env.pop("VIRTUAL_ENV", None)
+    if not isolated:
+        # Single-bound jobs reuse the checkout and let ggt size its own pool.
+        yield Path.cwd(), env
+        return
+
     # Poe resolves the workspace with git rev-parse. A detached worktree gives
     # each cell a real checkout without copying caches or the parent's venv.
     with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as directory:
@@ -31,8 +41,6 @@ def run_cell(bash: str, python: str, bound: str, result: Path) -> int:
         tmp = root / "tmp"
         tmp.mkdir()
         tree = root / f"repo-{root.name}"
-        env = os.environ.copy()
-        env.pop("VIRTUAL_ENV", None)
         env.update(
             GITHUB_WORKSPACE=str(tree),
             UV_PROJECT_ENVIRONMENT=str(tree / ".venv"),
@@ -43,31 +51,37 @@ def run_cell(bash: str, python: str, bound: str, result: Path) -> int:
             TMP=str(tmp),
         )
         # Keep RUNNER_TEMP (JS fixtures and results) and uv's cache shared.
-        with result.with_suffix(".log").open("wb") as log:
+        subprocess.run(
+            ["git", "worktree", "add", "--quiet", "--detach", tree, "HEAD"],
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            check=True,
+        )
+        try:
+            yield tree, env
+        finally:
             subprocess.run(
-                ["git", "worktree", "add", "--quiet", "--detach", tree, "HEAD"],
+                ["git", "worktree", "remove", "--force", tree],
                 stdout=log,
                 stderr=subprocess.STDOUT,
                 check=True,
             )
-            try:
-                status = subprocess.call(
-                    [bash, ".github/scripts/test_matrix.sh", "test", python, bound],
-                    cwd=tree,
-                    env=env,
-                    stdout=log,
-                    stderr=subprocess.STDOUT,
-                )
-            finally:
-                subprocess.run(
-                    ["git", "worktree", "remove", "--force", tree],
-                    stdout=log,
-                    stderr=subprocess.STDOUT,
-                    check=True,
-                )
-            elapsed = time.monotonic() - started
-            log.write(f"\nPython {python} / {bound} finished in {elapsed:.1f}s\n".encode())
-            return status
+
+
+def run_cell(bash: str, python: str, bound: str, result: Path, *, isolated: bool) -> int:
+    started = time.monotonic()
+    with result.with_suffix(".log").open("wb") as log:
+        with cell_workspace(log, isolated=isolated) as (tree, env):
+            status = subprocess.call(
+                [bash, ".github/scripts/test_matrix.sh", "test", python, bound],
+                cwd=tree,
+                env=env,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+            )
+        elapsed = time.monotonic() - started
+        log.write(f"\nPython {python} / {bound} finished in {elapsed:.1f}s\n".encode())
+        return status
 
 
 def report_cell(future: Future[int], result: Path) -> bool:
@@ -91,11 +105,17 @@ def report_cell(future: Future[int], result: Path) -> bool:
     return status == 0 and outcome == "Passed"
 
 
-def main(bash: str) -> int:
-    workers = worker_count()
+def main(bash: str, selection: str = "both") -> int:
+    if selection == "both":
+        cells, workers = CELLS, worker_count()
+    elif selection in ("lowest", "latest"):
+        cells = tuple(cell for cell in CELLS if cell[1] == selection)
+        workers = 1
+    else:
+        raise SystemExit(f"Unknown dependency bound: {selection}")
     results = Path(os.environ["RUNNER_TEMP"]) / "test-matrix"
-    print(f"Running {len(CELLS)} combinations with {workers} workers", flush=True)
-    remaining = iter(CELLS)
+    print(f"Running {len(cells)} combinations with {workers} worker(s)", flush=True)
+    remaining = iter(cells)
     failed = False
     with ThreadPoolExecutor(max_workers=workers) as pool:
         active: dict[Future[int], Path] = {}
@@ -108,7 +128,9 @@ def main(bash: str) -> int:
                     result = results / python / bound
                     result.parent.mkdir(parents=True, exist_ok=True)
                     result.unlink(missing_ok=True)
-                    future = pool.submit(run_cell, bash, python, bound, result)
+                    future = pool.submit(
+                        run_cell, bash, python, bound, result, isolated=selection == "both"
+                    )
                     active[future] = result
             if not active:
                 break
@@ -125,4 +147,4 @@ def main(bash: str) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1]))
+    sys.exit(main(*sys.argv[1:]))

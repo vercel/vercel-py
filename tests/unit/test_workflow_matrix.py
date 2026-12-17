@@ -42,20 +42,32 @@ def test_ci_runs_pool_then_summarizes_even_on_failure() -> None:
     path = ROOT / ".github/workflows/ci.yml"
     job = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]["test"]
     assert job["strategy"]["fail-fast"] is True
-    assert list(job["strategy"]["matrix"]) == ["os"]
-    assert [os["name"] for os in job["strategy"]["matrix"]["os"]] == ["Linux", "macOS", "Windows"]
+    assert list(job["strategy"]["matrix"]) == ["include"]
+    jobs = job["strategy"]["matrix"]["include"]
+    assert sorted((j["runner"], j["bound"]) for j in jobs) == [
+        ("macos-latest", "both"),
+        ("ubuntu-latest", "latest"),
+        ("ubuntu-latest", "lowest"),
+        ("windows-latest", "latest"),
+        ("windows-latest", "lowest"),
+    ]
+    assert len({j["name"] for j in jobs}) == 5
+    assert job["runs-on"] == "${{ matrix.runner }}"
+    assert job["env"]["TEST_MATRIX_BOUND"] == "${{ matrix.bound }}"
     uv = next(
         step for step in job["steps"] if step.get("uses", "").startswith("astral-sh/setup-uv@")
     )
     assert uv["with"]["enable-cache"] is True
     assert uv["with"]["cache-dependency-glob"] == "uv.lock"
+    assert uv["with"]["cache-suffix"] == "${{ matrix.bound }}"
     pool, summary = job["steps"][-2:]
     assert (
-        pool["run"] == 'uv run --no-project --python 3.12 python scripts/run_test_matrix.py "$BASH"'
+        pool["run"] == "uv run --no-project --python 3.12 python scripts/run_test_matrix.py "
+        '"$BASH" "$TEST_MATRIX_BOUND"'
     )
     assert pool["env"]["TEST_MATRIX_WORKERS"] == "${{ vars.TEST_MATRIX_WORKERS }}"
     assert not pool.get("continue-on-error")
-    assert summary["run"] == "bash .github/scripts/test_matrix.sh test summary"
+    assert summary["run"] == 'bash .github/scripts/test_matrix.sh test summary "$TEST_MATRIX_BOUND"'
     assert "!cancelled()" in summary["if"]
     assert "steps.setup.outcome == 'success'" in summary["if"]
     assert matrix.CELLS == tuple(product(VERSIONS, ["lowest", "latest"]))
@@ -124,7 +136,7 @@ def test_failure_stops_dispatch_but_collects_the_running_sibling(
             failure_reported.set()
         return passed
 
-    def fake_cell(bash, python, bound, result):
+    def fake_cell(bash, python, bound, result, *, isolated):
         assert python == "3.11", "a queued cell ran after the first failure"
         if bound == "lowest":
             result.write_text("Failed: vercel-queue\n")
@@ -155,7 +167,7 @@ def test_runner_failure_is_summarized_and_skips_later_cells(
     monkeypatch.setenv("TEST_MATRIX_WORKERS", "1")
     monkeypatch.setattr(matrix, "CELLS", matrix.CELLS[:2])
 
-    def fake_cell(bash, python, bound, result):
+    def fake_cell(bash, python, bound, result, *, isolated):
         assert bound == "lowest"
         if failure == "exception":
             raise OSError("cannot create checkout")
@@ -172,3 +184,38 @@ def test_runner_failure_is_summarized_and_skips_later_cells(
     reason = "vercel-queue" if failure == "report" else "runner error"
     assert (results / "lowest").read_text() == f"Failed: {reason}\n"
     assert (results / "latest").read_text() == "Skipped\n"
+
+
+@pytest.mark.parametrize("selection", ["lowest", "latest"])
+@pytest.mark.parametrize("fail", [False, True])
+def test_single_bound_reuses_checkout_and_stops_on_failure(
+    tmp_path: Path, monkeypatch, selection: str, fail: bool
+) -> None:
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+    monkeypatch.setenv("TEST_MATRIX_WORKERS", "10")
+    monkeypatch.delenv("WORKSPACE_POE_GGT_PARALLEL", raising=False)
+    calls = []
+    results = tmp_path / "test-matrix"
+
+    def fake_shell(command, *, cwd, env, stdout, stderr):
+        _, _, mode, python, bound = command
+        assert mode == "test" and bound == selection
+        assert cwd == Path.cwd()
+        assert "WORKSPACE_POE_GGT_PARALLEL" not in env
+        calls.append(python)
+        failed = fail and python == "3.12"
+        (results / python / bound).write_text("Failed: root" if failed else "Passed")
+        return int(failed)
+
+    monkeypatch.setattr(matrix.subprocess, "call", fake_shell)
+    assert matrix.main("bash", selection) == int(fail)
+    assert calls == (VERSIONS[:2] if fail else VERSIONS)
+    for version in VERSIONS:
+        assert not (results / version / ("latest" if selection == "lowest" else "lowest")).exists()
+        if version not in calls:
+            assert (results / version / selection).read_text().strip() == "Skipped"
+
+
+def test_unknown_bound_cannot_pass_an_empty_job() -> None:
+    with pytest.raises(SystemExit, match="Unknown dependency bound"):
+        matrix.main("bash", "invalid")
