@@ -90,6 +90,7 @@ def test_pool_isolates_overlapping_cells_and_refills_workers(
         assert env["RUNNER_TEMP"] == str(tmp_path)
         assert env["UV_CACHE_DIR"] == str(tmp_path / "cache")
         assert "WORKSPACE_POE_PARALLEL" not in env
+        assert env["WORKSPACE_POE_GGT_PARALLEL"] == "0"
         calls[python, bound] = (cwd, env["TMPDIR"])
         if python == "3.11":
             barrier.wait()

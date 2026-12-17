@@ -36,6 +36,8 @@ def run_cell(bash: str, python: str, bound: str, result: Path) -> int:
         env.update(
             GITHUB_WORKSPACE=str(tree),
             UV_PROJECT_ENVIRONMENT=str(tree / ".venv"),
+            # Poe still runs packages concurrently; avoid a CPU-sized pool per package.
+            WORKSPACE_POE_GGT_PARALLEL="0",
             TMPDIR=str(tmp),
             TEMP=str(tmp),
             TMP=str(tmp),

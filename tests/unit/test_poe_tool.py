@@ -22,6 +22,7 @@ def _command(
     force_pytest: bool = False,
     lograil_progress: bool = False,
     parallel: bool = True,
+    ggt_parallel: bool = True,
 ) -> list[str]:
     monkeypatch.delenv("POE_EXTRA_ARGS", raising=False)
     monkeypatch.delenv("WORKSPACE_POE_TEST_RUNNER", raising=False)
@@ -43,6 +44,10 @@ def _command(
         monkeypatch.delenv("WORKSPACE_POE_PARALLEL", raising=False)
     else:
         monkeypatch.setenv("WORKSPACE_POE_PARALLEL", "0")
+    if ggt_parallel:
+        monkeypatch.delenv("WORKSPACE_POE_GGT_PARALLEL", raising=False)
+    else:
+        monkeypatch.setenv("WORKSPACE_POE_GGT_PARALLEL", "0")
     return poe_tool.build_command("pytest", args)
 
 
@@ -83,6 +88,29 @@ def test_pytest_wrapper_falls_back_to_parallel_pytest(monkeypatch) -> None:
 
 def test_pytest_wrapper_can_force_pytest(monkeypatch) -> None:
     assert _command(monkeypatch, ("tests",), force_pytest=True) == [
+        "pytest",
+        "-n",
+        "auto",
+        "tests",
+    ]
+
+
+def test_matrix_limits_only_ggt_workers(monkeypatch) -> None:
+    assert _command(monkeypatch, ("tests",), ggt_parallel=False, lograil_progress=True) == [
+        "ggt",
+        "--output-format",
+        "json",
+        "-j",
+        "1",
+        "tests",
+    ]
+    assert _command(monkeypatch, ("-j", "2", "tests"), ggt_parallel=False) == [
+        "ggt",
+        "-j",
+        "2",
+        "tests",
+    ]
+    assert _command(monkeypatch, ("tests",), ggt_parallel=False, force_pytest=True) == [
         "pytest",
         "-n",
         "auto",
