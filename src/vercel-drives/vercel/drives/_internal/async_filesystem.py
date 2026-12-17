@@ -78,7 +78,7 @@ class DriveReadStream:
 
 
 class DriveFilesystem:
-    """Drive filesystem operations; clean scope exit flushes confirmed writes."""
+    """Scope exit requests a flush for confirmed writes, even on ordinary exceptions."""
 
     def __init__(self, core: FilesystemCore) -> None:
         self._core = core
@@ -110,10 +110,11 @@ class DriveFilesystem:
                 cleanup_error = RuntimeError(
                     "Drive filesystem scope exited with operations still in progress"
                 )
-            # Neither a failed block nor an unfinished operation is a commit
-            # request. Pending remote changes are not rolled back. Deliver a
-            # pending cancellation before starting the automatic flush.
-            if exc is None and not unclosed and cleanup_error is None:
+            if (
+                (exc is None or isinstance(exc, Exception))
+                and not unclosed
+                and cleanup_error is None
+            ):
                 await anyio.lowlevel.checkpoint()
                 await self._state.flush_pending()
         except BaseException as error:

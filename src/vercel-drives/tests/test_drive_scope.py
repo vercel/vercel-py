@@ -140,7 +140,7 @@ async def test_filesystem_rejects_project_change_between_write_and_flush(
 
 
 @respx.mock
-async def test_body_exception_skips_flush_and_preserves_original(api: DriveApi) -> None:
+async def test_body_exception_flushes_and_preserves_original(api: DriveApi) -> None:
     respx.get(f"{DRIVES_URL}/cache").mock(return_value=httpx.Response(200, json=drive_json()))
     respx.post(f"{FS_URL}/write").mock(return_value=httpx.Response(200, json={}))
     flush = respx.post(f"{FS_URL}/flush").mock(
@@ -154,12 +154,12 @@ async def test_body_exception_skips_flush_and_preserves_original(api: DriveApi) 
                 await api.call(fs.write_bytes, path="/a", data=b"a")
                 raise body_error
         assert error.value is body_error
-        assert flush.call_count == 0
-        assert fs.last_flush is None
+        assert flush.call_count == 1
+        assert fs.last_flush.revision == "r1"
 
 
 @respx.mock
-async def test_body_error_does_not_trigger_flush(api: DriveApi) -> None:
+async def test_flush_failure_preserves_body_error_and_cause(api: DriveApi) -> None:
     respx.get(f"{DRIVES_URL}/cache").mock(return_value=httpx.Response(200, json=drive_json()))
     respx.post(f"{FS_URL}/write").mock(return_value=httpx.Response(200, json={}))
     flush = respx.post(f"{FS_URL}/flush").mock(
@@ -168,18 +168,20 @@ async def test_body_error_does_not_trigger_flush(api: DriveApi) -> None:
     async with api.session():
         fs = (await api.call("get_drive", name_or_id="cache")).fs()
         body_error = ValueError("body failed")
+        cause = KeyError("cause")
         with pytest.raises(ValueError) as error:
             async with managed(api, fs):
                 await api.call(fs.write_bytes, path="/a", data=b"a")
-                raise body_error
+                raise body_error from cause
         assert error.value is body_error
-        assert error.value.__cause__ is None
-        assert flush.call_count == 0
+        assert error.value.__cause__ is cause
+        assert "cleanup failed" in error.value.__notes__[0]
+        assert flush.call_count == 1
         assert fs.last_flush is None
 
 
 @respx.mock
-async def test_batch_body_error_discards_staging_and_skips_flush(api: DriveApi) -> None:
+async def test_batch_body_error_discards_staging_but_flushes_prior_write(api: DriveApi) -> None:
     respx.get(f"{DRIVES_URL}/cache").mock(return_value=httpx.Response(200, json=drive_json()))
     respx.post(f"{FS_URL}/write").mock(return_value=httpx.Response(200, json={}))
     batch_route = respx.post(f"{FS_URL}/batch").mock(return_value=httpx.Response(200, json={}))
@@ -195,11 +197,11 @@ async def test_batch_body_error_discards_staging_and_skips_flush(api: DriveApi) 
                     batch.write_text("later", "not sent")
                     raise ValueError("stage failure")
         assert not batch_route.called
-        assert flush.call_count == 0
+        assert flush.call_count == 1
 
 
 @respx.mock
-async def test_failed_batch_skips_automatic_flush(api: DriveApi) -> None:
+async def test_failed_batch_flushes_confirmed_prefix(api: DriveApi) -> None:
     respx.get(f"{DRIVES_URL}/cache").mock(return_value=httpx.Response(200, json=drive_json()))
     batch_route = respx.post(f"{FS_URL}/batch").mock(
         return_value=httpx.Response(
@@ -218,7 +220,7 @@ async def test_failed_batch_skips_automatic_flush(api: DriveApi) -> None:
                     batch.remove("second")
         assert error.value.applied_ops == 1
         assert batch_route.call_count == 1
-        assert flush.call_count == 0
+        assert flush.call_count == 1
 
 
 @respx.mock
@@ -496,7 +498,7 @@ async def test_caught_conflict_without_a_success_does_not_flush(api: DriveApi) -
 
 
 @respx.mock
-async def test_uncaught_conflict_after_success_skips_flush(api: DriveApi) -> None:
+async def test_uncaught_conflict_flushes_prior_success(api: DriveApi) -> None:
     from vercel.drives import DriveRevisionConflictError
 
     respx.get(f"{DRIVES_URL}/cache").mock(return_value=httpx.Response(200, json=drive_json()))
@@ -515,8 +517,8 @@ async def test_uncaught_conflict_after_success_skips_flush(api: DriveApi) -> Non
             async with managed(api, fs):
                 await api.call(fs.write_bytes, path="/first", data=b"written")
                 await api.call(fs.write_bytes, path="/next", data=b"no", if_revision="old")
-        assert fs.last_flush is None
-    assert write.call_count == 2 and flush.call_count == 0
+        assert fs.last_flush.revision == "r1"
+    assert write.call_count == 2 and flush.call_count == 1
 
 
 @respx.mock
@@ -562,12 +564,10 @@ async def test_flush_failure_propagates_without_retry(
     async with api.session():
         fs = (await api.call("get_drive", name_or_id="cache")).fs()
         with pytest.raises(expected_error) as error:
-            if auto_flush:
-                async with managed(api, fs):
-                    await api.call(fs.write_bytes, path="/a", data=b"written")
-            else:
+            async with managed(api, fs):
                 await api.call(fs.write_bytes, path="/a", data=b"written")
-                await api.call(fs.flush)
+                if not auto_flush:
+                    await api.call(fs.flush)
         if isinstance(error.value, DriveFsError):
             assert error.value.status_code == status and error.value.code == "flush_failed"
         assert fs.last_flush is None
@@ -1145,7 +1145,10 @@ def test_batch_flush_overlapping_manual_flush_needs_no_extra_flush() -> None:
         anyio.run(exercise, backend=backend)
 
 
-def test_cancellation_requested_before_scope_exit_prevents_automatic_flush() -> None:
+@pytest.mark.parametrize("body_error", [False, True])
+def test_cancellation_requested_before_scope_exit_prevents_automatic_flush(
+    body_error: bool,
+) -> None:
     import anyio
 
     from vercel.drives._internal.async_filesystem import DriveFilesystem
@@ -1164,11 +1167,17 @@ def test_cancellation_requested_before_scope_exit_prevents_automatic_flush() -> 
 
         core = FakeCore()
         fs = DriveFilesystem(core)  # type: ignore[arg-type]
-        with anyio.CancelScope() as cancel:
-            async with fs:
-                await fs.write_bytes("/file", b"data")
-                cancel.cancel()
-                # No checkpoint occurs inside the block after cancellation.
+        try:
+            with anyio.CancelScope() as cancel:
+                async with fs:
+                    await fs.write_bytes("/file", b"data")
+                    cancel.cancel()
+                    if body_error:
+                        raise ValueError("body failed")
+        except ValueError as exc:
+            assert body_error and str(exc) == "body failed"
+        else:
+            assert not body_error
         assert cancel.cancel_called
         assert core.flush_calls == 0 and fs.last_flush is None
 

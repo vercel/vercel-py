@@ -74,8 +74,8 @@ class ScopeState:
     def __init__(self, core: FilesystemCore) -> None:
         self.core = core
         self._phase = "fresh"
-        self._next_success = 0
-        self._dirty: set[int] = set()
+        self._generation = 0
+        self._flush_requested_through = 0
         self._inflight = 0
         self.last_flush: DriveFsFlushResult | None = None
         self._writers: list[_Abortable] = []
@@ -89,11 +89,11 @@ class ScopeState:
             raise RuntimeError("Drive filesystem scopes can only be entered once")
         self._phase = "active"
 
-    def attempted(self, *, snapshot: bool = False) -> frozenset[int] | None:
+    def attempted(self, *, snapshot: bool = False) -> int | None:
         """Track an in-flight mutation and optionally snapshot confirmed changes."""
         self.check()
         self._inflight += 1
-        return frozenset(self._dirty) if snapshot else None
+        return self._generation if snapshot else None
 
     def writer_attempted(self) -> None:
         self.attempted()
@@ -107,17 +107,16 @@ class ScopeState:
         *,
         succeeded: bool,
         flushed: DriveFsFlushResult | None = None,
-        dirty_before: frozenset[int] | None = None,
+        dirty_before: int | None = None,
     ) -> None:
         """Record confirmed changes and only flush coverage that is certain."""
         self._inflight -= 1
         if flushed is not None:
             self.last_flush = flushed
             if dirty_before is not None:
-                self._dirty.difference_update(dirty_before)
+                self._flush_requested_through = max(self._flush_requested_through, dirty_before)
         elif succeeded:
-            self._next_success += 1
-            self._dirty.add(self._next_success)
+            self._generation += 1
 
     @property
     def has_inflight(self) -> bool:
@@ -137,10 +136,10 @@ class ScopeState:
             self._inflight -= 1
 
     async def _flush(self) -> DriveFsFlushResult:
-        dirty_before = frozenset(self._dirty)
+        # A failed request may have persisted writes. Never retry it on exit.
+        self._flush_requested_through = self._generation
         result = await self.core.flush()
         self.last_flush = result
-        self._dirty.difference_update(dirty_before)
         return result
 
     def begin_close(self) -> bool:
@@ -162,7 +161,7 @@ class ScopeState:
             raise error
 
     async def flush_pending(self) -> None:
-        if self._dirty:
+        if self._generation > self._flush_requested_through:
             await self._flush()
 
     def end_close(self) -> None:
