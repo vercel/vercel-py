@@ -108,6 +108,7 @@ UNBUNDLED_PACKAGES = {
     "vercel-proxy",
     # Split out of the umbrella `vercel` distribution, which never shipped a
     # -bundle, so nothing vendors these.
+    "vercel-context",
     "vercel-cron",
     "vercel-platform",
 }
