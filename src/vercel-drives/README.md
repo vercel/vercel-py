@@ -46,13 +46,21 @@ A Drive must be unmounted before it can be deleted.
 
 ## Read and write files without a sandbox
 
-Use a Drive filesystem scope to access files without a sandbox. On a clean
-exit, the scope flushes confirmed successful writes that have not
-already been flushed. It does not automatically flush when the block raises or
-when operations are still running. A failed flush is raised to the caller and
-is not retried automatically: the server may already have committed the changes.
-The flush is Drive-wide and may include writes from other callers. A scope is
-not a transaction; skipping a flush does not roll back changes.
+Use `drive.fs()` to access files without a sandbox. Handles share the Drive's
+writer. The service serializes mutation requests, not entire Python contexts.
+A batch prevents other API mutations from interleaving during submission, but
+it can partially succeed. An exception while building a batch discards only
+its unsubmitted operations.
+
+Writes are submitted immediately and the service may persist them automatically.
+A flush requests persistence of pending changes across the Drive, including
+other clients' writes. Head reads can still lag. Skipping a flush is not rollback.
+
+On exit, the context requests a flush for confirmed changes not covered by a
+previous flush request, even when the block raises an ordinary exception.
+Cancellation, open writers, or unfinished mutations prevent automatic flushing.
+A failed flush is not automatically retried. On normal exit it raises; if the
+block already raised, the original exception retains a note about the failure.
 
 ```python
 import asyncio

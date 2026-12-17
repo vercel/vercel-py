@@ -69,7 +69,7 @@ class SyncDriveReadStream:
 
 
 class SyncDriveFilesystem:
-    """Drive filesystem operations; clean scope exit flushes confirmed writes."""
+    """Scope exit requests a flush for confirmed writes, even on ordinary exceptions."""
 
     def __init__(self, core: FilesystemCore) -> None:
         self._core = core
@@ -101,7 +101,11 @@ class SyncDriveFilesystem:
                 cleanup_error = RuntimeError(
                     "Drive filesystem scope exited with operations still in progress"
                 )
-            if exc is None and not unclosed and cleanup_error is None:
+            if (
+                (exc is None or isinstance(exc, Exception))
+                and not unclosed
+                and cleanup_error is None
+            ):
                 iter_coroutine(self._state.flush_pending())
         except BaseException as error:
             if cleanup_error is None:
