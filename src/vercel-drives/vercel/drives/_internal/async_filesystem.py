@@ -1,6 +1,5 @@
 """Asynchronous Drive filesystem facade."""
 
-from collections.abc import Mapping, Sequence
 from types import TracebackType
 from typing import Any, Literal, Self, overload
 
@@ -19,16 +18,9 @@ from vercel.drives._internal.filesystem import (
     DriveFsFlushResult,
     DriveFsStat,
     FilesystemCore,
-    RemotePath,
     StreamCore,
 )
-from vercel.drives._internal.fs_api import DriveFsError, DriveRevisionConflictError
-from vercel.drives._internal.scope import (
-    DriveDirectoryEntry,
-    ScopeState,
-    directory_entries,
-    resolve_path,
-)
+from vercel.drives._internal.scope import DriveDirectoryEntry, RemotePath
 
 
 class DriveReadStream:
@@ -82,15 +74,14 @@ class DriveFilesystem:
 
     def __init__(self, core: FilesystemCore) -> None:
         self._core = core
-        self._state = ScopeState(core)
 
     @property
     def last_flush(self) -> DriveFsFlushResult | None:
         """The most recent flush result, or None if this handle has not flushed."""
-        return self._state.last_flush
+        return self._core.last_flush
 
     async def __aenter__(self) -> Self:
-        self._state.enter()
+        self._core.enter()
         return self
 
     async def __aexit__(
@@ -99,57 +90,16 @@ class DriveFilesystem:
         exc: BaseException | None,
         traceback: TracebackType | None,
     ) -> None:
-        unclosed = self._state.begin_close()
-        cleanup_error: BaseException | None = None
-        try:
-            try:
-                await self._state.abort_writers()
-            except BaseException as error:
-                cleanup_error = error
-            if self._state.has_inflight and cleanup_error is None:
-                cleanup_error = RuntimeError(
-                    "Drive filesystem scope exited with operations still in progress"
-                )
-            if (
-                (exc is None or isinstance(exc, Exception))
-                and not unclosed
-                and cleanup_error is None
-            ):
-                await anyio.lowlevel.checkpoint()
-                await self._state.flush_pending()
-        except BaseException as error:
-            if cleanup_error is None:
-                cleanup_error = error
-            else:
-                cleanup_error.__cause__ = error
-        finally:
-            self._state.end_close()
-
-        if exc is not None and cleanup_error is not None:
-            exc.add_note(
-                f"Drive filesystem cleanup failed: {type(cleanup_error).__name__}: {cleanup_error}"
-            )
-            return
-        if exc is None and unclosed:
-            unclosed_error = RuntimeError(
-                "Drive filesystem scope exited with an open writable file"
-            )
-            if cleanup_error is not None:
-                raise unclosed_error from cleanup_error
-            raise unclosed_error
-        if cleanup_error is not None:
-            raise cleanup_error
+        await self._core.exit(exc, checkpoint=anyio.lowlevel.checkpoint)
 
     async def capabilities(self, *, ref: str | None = None) -> DriveFsCapabilities:
-        self._state.check()
         return await self._core.capabilities(ref=ref)
 
     async def stat(
         self, path: RemotePath, *, cwd: RemotePath | None = None, ref: str | None = None
     ) -> DriveFsStat:
         """Describe the entry itself without following symlinks."""
-        self._state.check()
-        return await self._core.stat(resolve_path(path, cwd), ref=ref)
+        return await self._core.stat(path, cwd=cwd, ref=ref)
 
     async def listdir(
         self,
@@ -161,18 +111,14 @@ class DriveFilesystem:
         ref: str | None = None,
     ) -> list[DriveDirectoryEntry]:
         """Return entries relative to the listed directory."""
-        self._state.check()
-        directory = resolve_path(path, cwd)
-        entries = await self._core.listdir(
-            directory, recursive=recursive, page_size=page_size, ref=ref
+        return await self._core.listdir(
+            path, cwd=cwd, recursive=recursive, page_size=page_size, ref=ref
         )
-        return directory_entries(directory, entries, self._core.response_error)
 
     async def read_bytes(
         self, path: RemotePath, *, cwd: RemotePath | None = None, ref: str | None = None
     ) -> bytes:
-        self._state.check()
-        return await self._core.read_bytes(resolve_path(path, cwd), ref=ref)
+        return await self._core.read_bytes(path, cwd=cwd, ref=ref)
 
     async def read_text(
         self,
@@ -183,7 +129,7 @@ class DriveFilesystem:
         errors: str = "strict",
         ref: str | None = None,
     ) -> str:
-        return (await self.read_bytes(path, cwd=cwd, ref=ref)).decode(encoding, errors)
+        return await self._core.read_text(path, cwd=cwd, encoding=encoding, errors=errors, ref=ref)
 
     async def write_bytes(
         self,
@@ -194,15 +140,7 @@ class DriveFilesystem:
         mode: int | None = None,
         if_revision: str | None = None,
     ) -> None:
-        target = resolve_path(path, cwd)
-        self._state.attempted()
-        try:
-            await self._core.write_bytes(target, data, mode=mode, if_revision=if_revision)
-        except BaseException:
-            self._state.completed(succeeded=False)
-            raise
-        else:
-            self._state.completed(succeeded=True)
+        await self._core.write_bytes(path, data, cwd=cwd, mode=mode, if_revision=if_revision)
 
     async def write_text(
         self,
@@ -215,10 +153,14 @@ class DriveFilesystem:
         mode: int | None = None,
         if_revision: str | None = None,
     ) -> None:
-        if not isinstance(text, str):
-            raise TypeError("text must be str")
-        await self.write_bytes(
-            path, text.encode(encoding, errors), cwd=cwd, mode=mode, if_revision=if_revision
+        await self._core.write_text(
+            path,
+            text,
+            cwd=cwd,
+            encoding=encoding,
+            errors=errors,
+            mode=mode,
+            if_revision=if_revision,
         )
 
     async def mkdir(
@@ -230,21 +172,9 @@ class DriveFilesystem:
         mode: int | None = None,
         if_revision: str | None = None,
     ) -> None:
-        target = resolve_path(path, cwd)
-        self._state.attempted()
-        try:
-            await self._core.mkdir(target, recursive=recursive, mode=mode, if_revision=if_revision)
-        except DriveFsError as error:
-            self._state.completed(
-                succeeded=not isinstance(error, DriveRevisionConflictError)
-                and (error.applied_ops or 0) > 0
-            )
-            raise
-        except BaseException:
-            self._state.completed(succeeded=False)
-            raise
-        else:
-            self._state.completed(succeeded=True)
+        await self._core.mkdir(
+            path, cwd=cwd, recursive=recursive, mode=mode, if_revision=if_revision
+        )
 
     async def remove(
         self,
@@ -254,15 +184,7 @@ class DriveFilesystem:
         recursive: bool = False,
         if_revision: str | None = None,
     ) -> None:
-        target = resolve_path(path, cwd)
-        self._state.attempted()
-        try:
-            await self._core.remove(target, recursive=recursive, if_revision=if_revision)
-        except BaseException:
-            self._state.completed(succeeded=False)
-            raise
-        else:
-            self._state.completed(succeeded=True)
+        await self._core.remove(path, cwd=cwd, recursive=recursive, if_revision=if_revision)
 
     async def rename(
         self,
@@ -272,47 +194,7 @@ class DriveFilesystem:
         cwd: RemotePath | None = None,
         if_revision: str | None = None,
     ) -> None:
-        source_path = resolve_path(source, cwd)
-        target = resolve_path(destination, cwd)
-        self._state.attempted()
-        try:
-            await self._core.rename(source_path, target, if_revision=if_revision)
-        except BaseException:
-            self._state.completed(succeeded=False)
-            raise
-        else:
-            self._state.completed(succeeded=True)
-
-    async def _submit_batch(
-        self, ops: Sequence[Mapping[str, Any]], *, flush: bool, if_revision: str | None
-    ) -> DriveFsFlushResult | None:
-        dirty_before = self._state.attempted(snapshot=flush)
-        try:
-            result = await self._core.batch(ops, flush=flush, if_revision=if_revision)
-        except DriveFsError as error:
-            # A batch only reports its completed server flush in an error
-            # after at least one operation has run. A revision in a conflict
-            # response is not a confirmation that anything was flushed.
-            confirmed_flush = (
-                flush
-                and not isinstance(error, DriveRevisionConflictError)
-                and error.revision_present
-                and (error.applied_ops or 0) > 0
-            )
-            flushed = DriveFsFlushResult(revision=error.revision) if confirmed_flush else None
-            self._state.completed(
-                succeeded=not isinstance(error, DriveRevisionConflictError)
-                and (error.applied_ops or 0) > 0,
-                flushed=flushed,
-                dirty_before=dirty_before,
-            )
-            raise
-        except BaseException:
-            self._state.completed(succeeded=False)
-            raise
-        else:
-            self._state.completed(succeeded=True, flushed=result, dirty_before=dirty_before)
-            return result
+        await self._core.rename(source, destination, cwd=cwd, if_revision=if_revision)
 
     def batch(
         self, *, cwd: RemotePath | None = None, flush: bool = False, if_revision: str | None = None
@@ -323,17 +205,11 @@ class DriveFilesystem:
         the server flushes after the last operation and `batch.last_flush` holds
         its result. A batch is not atomic and a failure may leave changes.
         """
-        self._state.check()
-        return DriveBatch(
-            self._submit_batch,
-            lambda path: resolve_path(path, cwd),
-            flush=flush,
-            if_revision=if_revision,
-        )
+        return self._core.batch(DriveBatch, cwd=cwd, flush=flush, if_revision=if_revision)
 
     async def flush(self) -> DriveFsFlushResult:
         """Flush all pending Drive writes, including writes by other callers."""
-        return await self._state.flush()
+        return await self._core.flush()
 
     @overload
     def open(
@@ -414,14 +290,9 @@ class DriveFilesystem:
         if_revision: str | None = None,
     ) -> AsyncDriveReader[Any] | AsyncDriveWriter[Any]:
         """Open a sequential Drive file; writes stream to the direct write API."""
-        self._state.check()
-        if mode in ("r", "rb") and if_revision is not None:
-            raise ValueError("if_revision is only supported for writes")
-        if mode in ("w", "wb") and ref is not None:
-            raise ValueError("ref is only supported for reads")
         return open_async_file(
             self._core.api,
-            resolve_path(path, cwd),
+            self._core.file_path(path, mode, cwd=cwd, ref=ref, if_revision=if_revision),
             mode,
             encoding=encoding,
             errors=errors,
@@ -430,9 +301,9 @@ class DriveFilesystem:
             permissions=permissions,
             ref=ref,
             if_revision=if_revision,
-            on_write_attempt=self._state.writer_attempted,
-            on_open=self._state.writer_opened,
-            on_close=self._state.writer_closed,
+            on_write_attempt=self._core.writer_attempted,
+            on_open=self._core.writer_opened,
+            on_close=self._core.writer_closed,
         )
 
     def open_read(
@@ -443,39 +314,16 @@ class DriveFilesystem:
         start: int | None = None,
         end: int | None = None,
     ) -> DriveReadStream:
-        self._state.check()
-        return DriveReadStream(
-            self._core.open_read(resolve_path(path), ref=ref, start=start, end=end)
-        )
+        return DriveReadStream(self._core.open_read(path, ref=ref, start=start, end=end))
 
     async def export(
         self, *, path: RemotePath = "/", since: str | None = None
     ) -> DriveFsExport[DriveReadStream]:
-        self._state.check()
-        stream, snapshot = await self._core.export(path=resolve_path(path), since=since)
-        return DriveFsExport(stream=DriveReadStream(stream), snapshot_id=snapshot)
+        return await self._core.export(DriveReadStream, path=path, since=since)
 
     async def import_archive(
         self, content: AsyncByteSource, *, path: RemotePath = "/", if_revision: str | None = None
     ) -> DriveFsFlushResult:
-        stream = (
-            bytes(content)
-            if isinstance(content, (bytes, bytearray, memoryview))
-            else AsyncByteStreamRuntime.reader(content)
+        return await self._core.import_archive(
+            content, reader=AsyncByteStreamRuntime.reader, path=path, if_revision=if_revision
         )
-        target = resolve_path(path)
-        dirty_before = self._state.attempted(snapshot=True)
-        try:
-            result = await self._core.import_archive(stream, path=target, if_revision=if_revision)
-        except DriveFsError as error:
-            self._state.completed(
-                succeeded=not isinstance(error, DriveRevisionConflictError)
-                and (error.entries_applied or 0) > 0
-            )
-            raise
-        except BaseException:
-            self._state.completed(succeeded=False)
-            raise
-        else:
-            self._state.completed(succeeded=True, flushed=result, dirty_before=dirty_before)
-            return result
