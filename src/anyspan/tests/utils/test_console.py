@@ -139,3 +139,95 @@ def test_console_prints_stored_child_in_tree() -> None:
     assert [span.name for span in sink.finished_spans] == ["child", "root"]
     sink.spans.clear()
     assert sink.finished_spans == []
+
+
+def test_console_releases_spans_under_remote_parent() -> None:
+    remote = telemetry.Span(
+        name="remote",
+        data=telemetry.CustomSpanData(attrs={}),
+        id="span_remote",
+        trace_id="trace_remote",
+        started_at=telemetry.now_ns(),
+    )
+    restored = telemetry.Span.model_validate(remote.model_dump(mode="json"))
+
+    out = io.StringIO()
+    adapter = console.ConsoleAdapter(out=out)
+    telemetry.register(adapter)
+    try:
+        with telemetry.use_span(restored):
+            with telemetry.span("worker-a"):
+                with telemetry.span("step"):
+                    pass
+        with telemetry.span("worker-b", parent=restored):
+            pass
+    finally:
+        telemetry.unregister(adapter)
+
+    text = out.getvalue()
+    assert "worker-a" in text
+    assert "└─ step" in text
+    assert "worker-b" in text
+    assert adapter._depth == {}
+    assert adapter._ended == {}
+
+
+def test_console_releases_child_ending_after_root() -> None:
+    out = io.StringIO()
+    adapter = console.ConsoleAdapter(out=out)
+    telemetry.register(adapter)
+    try:
+        root = telemetry.create_span("root").stamp_start()
+        root.push()
+        child = telemetry.create_span("late", parent=root).stamp_start()
+        child.push()
+        root.stamp_end().push()
+        child.stamp_end().push()
+    finally:
+        telemetry.unregister(adapter)
+
+    text = out.getvalue()
+    assert "root  " in text
+    assert "late  " in text
+    assert adapter._depth == {}
+    assert adapter._ended == {}
+
+
+def test_console_keeps_concurrent_sibling_subtrees_separate() -> None:
+    remote = telemetry.Span(
+        name="remote",
+        data=telemetry.CustomSpanData(attrs={}),
+        id="span_remote",
+        trace_id="trace_remote",
+        started_at=telemetry.now_ns(),
+    )
+
+    out = io.StringIO()
+    adapter = console.ConsoleAdapter(out=out)
+    telemetry.register(adapter)
+    try:
+        first = telemetry.create_span("first", parent=remote).stamp_start()
+        first.push()
+        second = telemetry.create_span("second", parent=remote).stamp_start()
+        second.push()
+        first_kid = telemetry.create_span(
+            "first-kid", parent=first
+        ).stamp_start()
+        first_kid.push()
+        second_kid = telemetry.create_span(
+            "second-kid", parent=second
+        ).stamp_start()
+        second_kid.push()
+        first_kid.stamp_end().push()
+        second_kid.stamp_end().push()
+        first.stamp_end().push()
+        second.stamp_end().push()
+    finally:
+        telemetry.unregister(adapter)
+
+    text = out.getvalue()
+    assert "└─ first-kid" in text
+    assert "└─ second-kid" in text
+    assert adapter._depth == {}
+    assert adapter._ended == {}
+

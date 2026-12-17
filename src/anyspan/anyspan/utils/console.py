@@ -53,6 +53,7 @@ class ConsoleAdapter(InlineAdapter):
     def __init__(self, *, out: TextIO | None = None) -> None:
         self._out = out if out is not None else sys.stdout
         self._depth: dict[str, int] = {}
+        self._live: set[str] = set()
         self._ended: dict[str, list[Span]] = {}
 
     def label(self, span: Span) -> str:
@@ -67,6 +68,8 @@ class ConsoleAdapter(InlineAdapter):
         if span.parent_id is not None:
             depth = self._depth.get(span.parent_id, -1) + 1
         self._depth[span.id] = depth
+        if span.ended_at is None:
+            self._live.add(span.id)
         replay = "↻ " if span.replay else ""
         self._out.write(f"▸ {'  ' * depth}{replay}{self.label(span)}\n")
 
@@ -80,21 +83,26 @@ class ConsoleAdapter(InlineAdapter):
         )
 
     def on_span_end(self, span: Span) -> None:
-        self._ended.setdefault(span.trace_id, []).append(span)
-        if span.parent_id is not None:
+        self._depth.pop(span.id, None)
+        was_live = span.id in self._live
+        self._live.discard(span.id)
+        if span.parent_id is not None and (
+            span.parent_id in self._depth or not was_live
+        ):
+            self._ended.setdefault(span.trace_id, []).append(span)
             return
 
-        # Root ended: print the tree and forget the trace.
-        spans = self._ended.pop(span.trace_id)
-        for s in spans:
-            self._depth.pop(s.id, None)
+        # Local top span ended: print its tree and drop only its spans.
+        spans = self._ended.get(span.trace_id, [])
         children: dict[str | None, list[Span]] = {}
         for s in spans:
             children.setdefault(s.parent_id, []).append(s)
 
+        rendered: set[str] = set()
         lines = [f"trace {span.trace_id}"]
 
         def render(s: Span, prefix: str, kid_prefix: str) -> None:
+            rendered.add(s.id)
             lines.append(prefix + _line(s, self.label(s)))
             kids = sorted(
                 children.get(s.id, []), key=lambda c: c.started_at or 0
@@ -108,4 +116,9 @@ class ConsoleAdapter(InlineAdapter):
                 )
 
         render(span, "", "")
+        remaining = [s for s in spans if s.id not in rendered]
+        if remaining:
+            self._ended[span.trace_id] = remaining
+        else:
+            self._ended.pop(span.trace_id, None)
         self._out.write("\n".join(lines) + "\n")
