@@ -3,6 +3,7 @@ from vercel.env import Env, get_env
 from vercel.headers import Geo, geolocation, get_headers, ip_address, set_headers
 
 from .deadline import get_deadline
+from .metric import metric
 from .wait_until import wait_until
 
 __all__ = [
@@ -16,6 +17,7 @@ __all__ = [
     "get_cache",
     "RuntimeCache",
     "AsyncRuntimeCache",
+    "metric",
     "wait_until",
     "get_deadline",
 ]

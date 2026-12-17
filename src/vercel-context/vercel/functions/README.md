@@ -10,6 +10,7 @@ from vercel.functions import (
     get_deadline,
     get_env,
     ip_address,
+    metric,
     set_headers,
     wait_until,
 )
@@ -17,6 +18,7 @@ from vercel.functions import (
 
 async def handler(request):
     set_headers(request.headers)
+    metric("orders.total", 42.5, {"currency": "usd"})
     wait_until(record_request_analytics(request))
 
     env = get_env()
@@ -38,6 +40,10 @@ helpers from `vercel.headers`, cache clients from `vercel.cache`, and
 
 `get_deadline()` returns the current invocation deadline as a timezone-aware UTC
 `datetime`, or `None` when the runtime does not provide one.
+
+`metric(name, value, tags=None)` sends a custom metric for the current
+invocation when running on a compatible Vercel runtime, and is a silent no-op
+otherwise.
 
 `wait_until()` is not a durable task queue. Its work must finish within the
 Function's configured maximum duration, and it is not retried if the

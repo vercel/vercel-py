@@ -12,4 +12,5 @@ Helpers for code running inside a Vercel Function, mostly re-exported from the p
 
 - [[src/vercel-context/vercel/functions/wait_until.py#wait_until]] keeps the invocation alive for an awaitable after the response is sent, through the runtime callback registered in the [[vercel-cache#Request context]]. Outside a Function it is a no-op that closes an un-awaited coroutine rather than leaking a warning.
 - [[src/vercel-context/vercel/functions/deadline.py#get_deadline]] returns the invocation deadline from the `vercel_runtime` module when it is present, and `None` off Vercel.
+- [[src/vercel-context/vercel/functions/metric.py#metric]] reports a custom metric through `vercel_runtime.send_metric` when available, and is a silent no-op outside a compatible Vercel Function runtime.
 - [[src/vercel-context/vercel/env.py#get_env]] parses Vercel's system environment variables into a typed [[src/vercel-context/vercel/env.py#Env]].
