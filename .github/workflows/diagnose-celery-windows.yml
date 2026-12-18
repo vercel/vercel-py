@@ -1,0 +1,88 @@
+name: Replay locked Windows Celery failure
+on:
+  push:
+    branches: [ricardo/diagnose-celery-windows-locked]
+permissions: {}
+jobs:
+  test:
+    name: Windows locked workspace
+    runs-on: windows-latest
+    timeout-minutes: 15
+    environment:
+      name: ci
+      deployment: false
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: '0.13.5'
+          enable-cache: false
+
+      # The devalue interop tests run the real JS package against the Python
+      # port. They skip when node is absent locally, but are mandatory here.
+      - name: Install Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+
+      # The interop tests fall back to `npm install devalue` when pointed at
+      # nothing, but here we use a pinned checkout: it also carries the test
+      # fixtures the tarball omits, and it keeps npm out of CI. `index.js` and
+      # `src/` are byte-identical to the published package, so this ref is what
+      # the port is actually verified against.
+      #
+      # Cloned outside the workspace deliberately. `actions/checkout` can only
+      # write inside it, and a copy there puts devalue's own workflows under
+      # our linters, where zizmor reports findings against them.
+      - name: Checkout devalue
+        run: >-
+          git clone --depth 1 --branch v5.9.0
+          https://github.com/sveltejs/devalue.git "$RUNNER_TEMP/devalue"
+
+      # The local-world interop test runs the real `workflow` CLI against the
+      # `.workflow-data` files the Python local world writes. Installed here
+      # rather than left to the test's own npm fallback, so npm runs once per
+      # job in a visible step instead of inside five test processes.
+      #
+      # A git checkout (as for devalue above) is not an option: the CLI is
+      # TypeScript and needs a pnpm workspace install plus a tsc build, so the
+      # published tarball is the practical artifact. `--ignore-scripts` skips
+      # the native postinstalls of @swc/core, esbuild and cbor-extract, which
+      # the read-only `inspect` path does not use.
+      - name: Install the workflow CLI
+        id: setup
+        run: >-
+          npm install workflow@5.5.0 --no-save --no-audit --no-fund
+          --ignore-scripts --prefix "$RUNNER_TEMP/workflow-cli"
+
+      - name: Sync dependencies
+        run: uv sync --all-packages --locked --python 3.12
+      - name: Select archived AnyIO boundary
+        run: uv pip install anyio==4.16.0
+      - name: Arm import diagnostic
+        run: >-
+          uv run --no-sync python -c 'import pathlib, shutil, sysconfig; dest = pathlib.Path(sysconfig.get_path("purelib")); shutil.copyfile(".github/diagnostics/celery_import_probe.py", dest / "_vercel_celery_import_probe.py"); (dest / "_vercel_celery_import_probe.pth").write_text("import _vercel_celery_import_probe\n")'
+      - name: Test
+        run: uv run poe test
+        env:
+          UV_NO_SYNC: '1'
+          LOGRAIL: warning
+          PYTEST_ADDOPTS: -o faulthandler_timeout=120
+          VERCEL_DEVALUE_JS: ${{ runner.temp }}/devalue
+          VERCEL_WORKFLOW_CLI: ${{ runner.temp }}/workflow-cli/node_modules/workflow
+          CELERY_PROBE_LOG: ${{ runner.temp }}/celery-probe.log
+      - name: Show import diagnostic
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: cat "$CELERY_PROBE_LOG"
+        env:
+          CELERY_PROBE_LOG: ${{ runner.temp }}/celery-probe.log
