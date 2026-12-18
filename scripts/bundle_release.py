@@ -111,6 +111,9 @@ UNBUNDLED_PACKAGES = {
     "vercel-context",
     "vercel-cron",
     "vercel-platform",
+    # OpenTelemetry keeps its tracer provider and propagator in global state
+    # that the application configures, so it cannot be vendored.
+    "vercel-otel",
 }
 COMMON_DROP_TRANSFORMATIONS = (
     "*.so",
