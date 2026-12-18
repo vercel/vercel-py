@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import inspect
 import logging
 import os
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from typing import Protocol, TypeVar, cast, overload
 
 from opentelemetry import propagate, trace
 from opentelemetry.propagators import composite, textmap
@@ -16,8 +18,21 @@ from .propagator import VercelRuntimePropagator
 
 _logger = logging.getLogger("vercel.otel")
 
+
+class SpanProcessorTarget(Protocol):
+    """A tracer provider that takes span processors.
+
+    The SDK's ``TracerProvider`` and subclasses of it (such as Phoenix's), and
+    providers that wrap one (such as Logfire's).
+    """
+
+    def add_span_processor(self, span_processor: sdk_trace.SpanProcessor, /) -> None: ...
+
+
+_ProviderT = TypeVar("_ProviderT", bound=SpanProcessorTarget)
+
 _lock = threading.Lock()
-_registered: sdk_trace.TracerProvider | None = None
+_registered: SpanProcessorTarget | None = None
 
 
 class _VercelCompositePropagator(composite.CompositePropagator):
@@ -63,6 +78,27 @@ def _install_propagator(propagators: Sequence[textmap.TextMapPropagator] | None)
     propagate.set_global_textmap(_VercelCompositePropagator(base))
 
 
+def _add_span_processor(
+    provider: SpanProcessorTarget, span_processor: sdk_trace.SpanProcessor
+) -> None:
+    """Add a span processor without removing the provider's own.
+
+    Some providers replace their default processor on `add_span_processor`,
+    such as Phoenix's (``replace_default_processor=True``), which would drop
+    the exporter to the application's own backend.
+    """
+    add = cast("Callable[..., None]", provider.add_span_processor)
+    try:
+        replaces_default = "replace_default_processor" in inspect.signature(add).parameters
+    except (TypeError, ValueError):
+        replaces_default = False
+    if replaces_default:
+        add(span_processor, replace_default_processor=False)
+    else:
+        add(span_processor)
+
+
+@overload
 def register_otel(
     service_name: str | None = None,
     *,
@@ -70,8 +106,28 @@ def register_otel(
     span_processors: Sequence[sdk_trace.SpanProcessor] = (),
     sampler: sampling.Sampler | None = None,
     propagators: Sequence[textmap.TextMapPropagator] | None = None,
-    tracer_provider: sdk_trace.TracerProvider | None = None,
-) -> sdk_trace.TracerProvider:
+    tracer_provider: None = None,
+) -> sdk_trace.TracerProvider: ...
+
+
+@overload
+def register_otel(
+    *,
+    span_processors: Sequence[sdk_trace.SpanProcessor] = (),
+    propagators: Sequence[textmap.TextMapPropagator] | None = None,
+    tracer_provider: _ProviderT,
+) -> _ProviderT: ...
+
+
+def register_otel(
+    service_name: str | None = None,
+    *,
+    attributes: Mapping[str, types.AttributeValue] | None = None,
+    span_processors: Sequence[sdk_trace.SpanProcessor] = (),
+    sampler: sampling.Sampler | None = None,
+    propagators: Sequence[textmap.TextMapPropagator] | None = None,
+    tracer_provider: SpanProcessorTarget | None = None,
+) -> SpanProcessorTarget:
     """Set up OpenTelemetry to report spans to Vercel tracing.
 
     Call it once, at import time, before creating the application. It
@@ -79,6 +135,10 @@ def register_otel(
     `VercelSpanProcessor`) and makes it the global tracer provider, and
     installs a global propagator that parents incoming requests to the
     request's span in Vercel tracing (see `VercelRuntimePropagator`).
+
+    When another library sets up OpenTelemetry (such as Phoenix's
+    ``register()`` or ``logfire.configure()``), call this after it and pass
+    its tracer provider as ``tracer_provider``.
 
     Args:
         service_name: The ``service.name`` resource attribute. Defaults to
@@ -92,9 +152,10 @@ def register_otel(
             Defaults to the current global propagator, which honors
             ``OTEL_PROPAGATORS`` (W3C Trace Context and Baggage by default).
         tracer_provider: An existing tracer provider to add the Vercel span
-            processor to, instead of creating one. It becomes the global
-            tracer provider unless one is already set. Cannot be combined
-            with ``service_name``, ``attributes``, or ``sampler``.
+            processor to, instead of creating one: any object with
+            ``add_span_processor``. Its own processors are kept. It becomes
+            the global tracer provider unless one is already set. Cannot be
+            combined with ``service_name``, ``attributes``, or ``sampler``.
 
     Returns:
         The tracer provider.
@@ -111,30 +172,34 @@ def register_otel(
         )
 
     with _lock:
+        provider: SpanProcessorTarget
         if tracer_provider is None and _registered is not None:
             _logger.warning("register_otel() was already called; reusing its tracer provider")
             provider = _registered
         elif tracer_provider is None:
-            provider = sdk_trace.TracerProvider(
+            sdk_provider = sdk_trace.TracerProvider(
                 resource=_resource(service_name, attributes), sampler=sampler
             )
-            provider.add_span_processor(VercelSpanProcessor())
+            sdk_provider.add_span_processor(VercelSpanProcessor())
             if not isinstance(trace.get_tracer_provider(), trace.ProxyTracerProvider):
                 _logger.warning(
                     "a global tracer provider is already set, so spans from it are not sent"
-                    " to Vercel; pass it as register_otel(tracer_provider=...) instead"
+                    " to Vercel; call register_otel() after the library that set it, and pass"
+                    " its provider as register_otel(tracer_provider=...)"
                 )
-            trace.set_tracer_provider(provider)
-            _registered = provider
+            trace.set_tracer_provider(sdk_provider)
+            provider = _registered = sdk_provider
         else:
             provider = tracer_provider
             if provider is not _registered:
-                provider.add_span_processor(VercelSpanProcessor())
+                _add_span_processor(provider, VercelSpanProcessor())
                 _registered = provider
-            if isinstance(trace.get_tracer_provider(), trace.ProxyTracerProvider):
+            if isinstance(trace.get_tracer_provider(), trace.ProxyTracerProvider) and isinstance(
+                provider, trace.TracerProvider
+            ):
                 trace.set_tracer_provider(provider)
 
         for processor in span_processors:
-            provider.add_span_processor(processor)
+            _add_span_processor(provider, processor)
         _install_propagator(propagators)
     return provider

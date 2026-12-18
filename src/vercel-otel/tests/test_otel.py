@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 from conftest import SPAN_ID, TRACE_ID, FakeTelemetry, install_runtime
@@ -278,4 +279,69 @@ class TestRegisterOtel:
 
     def test_existing_tracer_provider_rejects_provider_options(self) -> None:
         with pytest.raises(ValueError, match="cannot be combined"):
-            register_otel("my-app", tracer_provider=_provider())
+            cast("Any", register_otel)("my-app", tracer_provider=_provider())
+
+
+class _PhoenixLikeProvider(sdk_trace.TracerProvider):
+    """Replaces its default processor on `add_span_processor`, as Phoenix's does."""
+
+    def __init__(self, exporter: InMemorySpanExporter) -> None:
+        super().__init__()
+        self.default_processor = SimpleSpanProcessor(exporter)
+        super().add_span_processor(self.default_processor)
+
+    def add_span_processor(
+        self, span_processor: sdk_trace.SpanProcessor, replace_default_processor: bool = True
+    ) -> None:
+        if replace_default_processor:
+            self._active_span_processor._span_processors = tuple(
+                p
+                for p in self._active_span_processor._span_processors
+                if p is not self.default_processor
+            )
+        super().add_span_processor(span_processor)
+
+
+class _WrappingProvider(trace.TracerProvider):
+    """Not an SDK provider, but wraps one, as Logfire's does."""
+
+    def __init__(self, provider: sdk_trace.TracerProvider) -> None:
+        self.provider = provider
+
+    def get_tracer(self, *args: Any, **kwargs: Any) -> trace.Tracer:
+        return self.provider.get_tracer(*args, **kwargs)
+
+    def add_span_processor(self, span_processor: sdk_trace.SpanProcessor) -> None:
+        self.provider.add_span_processor(span_processor)
+
+
+class TestOtherLibraryProviders:
+    def test_keeps_a_replacing_providers_default_processor(self, telemetry: FakeTelemetry) -> None:
+        exporter = InMemorySpanExporter()
+        extra = InMemorySpanExporter()
+        provider = _PhoenixLikeProvider(exporter)
+
+        result = register_otel(
+            tracer_provider=provider, span_processors=[SimpleSpanProcessor(extra)]
+        )
+
+        assert result is provider
+        with provider.get_tracer("t").start_as_current_span("work"):
+            pass
+        assert [span.name for span in exporter.get_finished_spans()] == ["work"]
+        assert [span.name for span in extra.get_finished_spans()] == ["work"]
+        assert [span["name"] for span in telemetry.spans()] == ["work"]
+
+    def test_accepts_a_provider_that_wraps_the_sdk(self, telemetry: FakeTelemetry) -> None:
+        exporter = InMemorySpanExporter()
+        provider = _WrappingProvider(_provider(SimpleSpanProcessor(exporter)))
+
+        result: _WrappingProvider = register_otel(tracer_provider=provider)
+
+        assert result is provider
+        assert trace.get_tracer_provider() is provider
+        with trace.get_tracer("t").start_as_current_span("work"):
+            pass
+        assert [span.name for span in exporter.get_finished_spans()] == ["work"]
+        assert [span["name"] for span in telemetry.spans()] == ["work"]
+        assert isinstance(_global_propagators()[-1], VercelRuntimePropagator)

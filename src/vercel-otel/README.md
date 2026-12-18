@@ -47,7 +47,36 @@ register_otel("my-app", span_processors=[BatchSpanProcessor(OTLPSpanExporter())]
 ```
 
 If you already create your own `TracerProvider`, pass it instead:
-`register_otel(tracer_provider=provider)`.
+`register_otel(tracer_provider=provider)`. The Vercel span processor is added
+to it, and its own processors and exporters are kept.
+
+## With other OpenTelemetry libraries
+
+Libraries such as Phoenix and Logfire set up their own global tracer provider.
+Call `register_otel()` after them and pass their provider, so spans go to both
+that library's backend and Vercel. Otherwise the second library to run cannot
+set the global provider, and `logfire.configure()` also replaces the global
+propagator.
+
+[Phoenix](https://arize.com/docs/phoenix/sdk-api-reference/python/arize-phoenix-otel):
+
+```python
+from phoenix.otel import register
+from vercel.otel import register_otel
+
+tracer_provider = register(project_name="my-app")
+register_otel(tracer_provider=tracer_provider)
+```
+
+[Logfire](https://pydantic.dev/docs/logfire/get-started/first-trace/):
+
+```python
+import logfire
+from vercel.otel import register_otel
+
+instance = logfire.configure()
+register_otel(tracer_provider=instance.config.get_tracer_provider())
+```
 
 Outside a Vercel Function, or on a runtime version without span export, no
 spans are sent to Vercel; other span processors still receive them.

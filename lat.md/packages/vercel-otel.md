@@ -23,3 +23,9 @@ Finished spans go to the runtime one at a time, and incoming requests are parent
 `register_otel()` is the one call an application makes, at import time, to wire the processor, resource, and propagator into OpenTelemetry's globals.
 
 [[src/vercel-otel/vercel/otel/_internal/register.py#register_otel]] creates a `TracerProvider` with the Vercel processor and makes it global, or adds the processor to a provider the application passes in. Resource attributes match `@vercel/otel`, with `service.name` from `OTEL_SERVICE_NAME`, the argument, then `"app"`, and `OTEL_RESOURCE_ATTRIBUTES` merged last ([[src/vercel-otel/vercel/otel/_internal/register.py#_resource]]). The global propagator becomes the given propagators, or the current global one (which honors `OTEL_PROPAGATORS`), followed by the Vercel propagator last so the platform root wins over a client `traceparent`. Repeated calls reuse the first provider and never stack a second Vercel processor or propagator.
+
+### Other libraries' providers
+
+Libraries such as Phoenix and Logfire install their own provider, so the application passes it to `register_otel()` rather than letting the runtime guess.
+
+A passed provider only needs `add_span_processor` ([[src/vercel-otel/vercel/otel/_internal/register.py#SpanProcessorTarget]]), so Logfire's wrapper, which is not an SDK `TracerProvider`, is accepted. [[src/vercel-otel/vercel/otel/_internal/register.py#_add_span_processor]] passes `replace_default_processor=False` to providers that accept it, because Phoenix's provider otherwise drops its own exporter when another processor is added. Tests use stand-ins for both shapes instead of depending on the libraries.
