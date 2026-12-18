@@ -244,7 +244,7 @@ def test_callbacks_are_looked_up_at_each_push(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     seen: list[str] = []
-    target = anyspan.AdapterMixin()
+    target = anyspan.InlineAdapter()
     anyspan.register(target)
     try:
         monkeypatch.setattr(

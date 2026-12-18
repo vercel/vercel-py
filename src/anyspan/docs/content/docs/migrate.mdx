@@ -93,4 +93,6 @@ class Collector(anyspan.InlineAdapter):
     def on_span_end(self, span): ...
 ```
 
+`AdapterMixin` is no longer public; use `InlineAdapter` for `isinstance` checks and as a base class.
+
 For a slow or async backend, copy a recipe from [Send spans to slow backends](./slow-adapters.mdx).

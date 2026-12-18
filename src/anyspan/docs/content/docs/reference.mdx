@@ -176,10 +176,10 @@ Base class with callbacks that do nothing. See [Choose a layout](./slow-adapters
 ```python
 def adapter(
     target: type[T] | Callable[[Span], Generator[None, Any, None]],
-) -> type[T] | AdapterMixin: ...  # T: an AdapterCallable class
+) -> type[T] | InlineAdapter: ...  # T: an AdapterCallable class
 ```
 
-Turns a sync generator function into an `InlineAdapter`, or mixes `AdapterMixin` into a class with a sync generator `__call__`. See [Write a generator adapter](./write-an-adapter.mdx#write-a-generator-adapter).
+Turns a sync generator function into an `InlineAdapter`, or mixes the adapter callbacks into a class with a sync generator `__call__`. See [Write a generator adapter](./write-an-adapter.mdx#write-a-generator-adapter).
 
 ### `AdapterProtocol`
 
@@ -192,15 +192,6 @@ class AdapterProtocol(Protocol):
 ```
 
 Adapter protocol. An adapter can also define `flush(timeout=None)`. `on_span_start` runs at the first `started_at`, `on_span_event` for each new event, and `on_span_end` at the first `ended_at`. A finished span pushed whole, or pushed again, runs all three.
-
-### `AdapterMixin`
-
-{/* doc:signature */}
-```python
-class AdapterMixin(InlineAdapter): ...
-```
-
-Mixin added by `@anyspan.adapter`. Don't subclass directly.
 
 ### `AdapterCallable`
 
@@ -329,7 +320,7 @@ Prints live starts and events to `out`, which defaults to `sys.stdout`, and prin
 
 {/* doc:signature */}
 ```python
-class OtelAdapter(AdapterMixin):  # anyspan.otel
+class OtelAdapter(InlineAdapter):  # anyspan.otel
     def __init__(self, *, tracer_provider: TracerProvider | None = None) -> None: ...
     def span_name(self, span: Span, /) -> str: ...
     def span_attrs(self, span: Span, /) -> dict[str, Any]: ...

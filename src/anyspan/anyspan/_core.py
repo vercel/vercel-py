@@ -756,7 +756,7 @@ class DictAdapter(InlineAdapter):
         ]
 
 
-class AdapterMixin(InlineAdapter):
+class _AdapterMixin(InlineAdapter):
     """The driver :func:`adapter` mixes into a decorated class.
 
     Implements the adapter callbacks. Don't subclass it directly. Put
@@ -832,7 +832,7 @@ class AdapterMixin(InlineAdapter):
         raise RuntimeError("adapter generator yielded again after span end")
 
 
-class _AdapterFn(AdapterMixin):
+class _AdapterFn(_AdapterMixin):
     """Adapter built by :func:`adapter` from a function."""
 
     def __init__(
@@ -857,13 +857,13 @@ def adapter(target: type[_AdapterCallableT]) -> type[_AdapterCallableT]: ...
 @overload
 def adapter(
     target: Callable[[Span], Generator[None, Any, None]],
-) -> AdapterMixin: ...
+) -> InlineAdapter: ...
 
 
 def adapter(
     target: type[_AdapterCallableT]
     | Callable[[Span], Generator[None, Any, None]],
-) -> type[_AdapterCallableT] | AdapterMixin:
+) -> type[_AdapterCallableT] | InlineAdapter:
     """Build an adapter from a generator function or class.
 
     Decorating a free-standing generator function returns a
@@ -871,7 +871,7 @@ def adapter(
 
     Decorating a class whose ``__call__`` is a
     generator method returns that class with the adapter
-    machinery (:class:`AdapterMixin`) mixed in::
+    callbacks mixed in::
 
         @adapter
         class Vendor:
@@ -917,7 +917,7 @@ def adapter(
       it never kills the run.
     """
     if inspect.isclass(target):
-        if issubclass(target, AdapterMixin):
+        if issubclass(target, _AdapterMixin):
             raise TypeError(
                 f"{target.__name__} is already an adapter in anyspan"
             )
@@ -929,7 +929,7 @@ def adapter(
             )
         mixed = type(
             target.__name__,
-            (target, AdapterMixin),
+            (target, _AdapterMixin),
             {
                 "__module__": target.__module__,
                 "__qualname__": target.__qualname__,

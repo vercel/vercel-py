@@ -2,7 +2,6 @@
 
 from ._core import (
     AdapterCallable,
-    AdapterMixin,
     AdapterProtocol,
     DictAdapter,
     InlineAdapter,
@@ -42,7 +41,6 @@ __all__ = [
     "HOOK_RESOLVED",
     "RESPONSE_COMPLETE",
     "AdapterCallable",
-    "AdapterMixin",
     "AdapterProtocol",
     "CustomSpanData",
     "DictAdapter",

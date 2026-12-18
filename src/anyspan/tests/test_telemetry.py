@@ -16,6 +16,7 @@ import pytest
 
 import anyspan as telemetry
 from anyspan import ids, use_random
+from anyspan._core import _AdapterMixin
 
 from .conftest import Recorder
 
@@ -881,7 +882,7 @@ def test_adapter_class_keeps_identity() -> None:
     assert Vendor.__name__ == "Vendor"
     assert Vendor.__qualname__.endswith("Vendor")
     assert Vendor.__doc__ == "Vendor bridge."
-    assert isinstance(Vendor(), telemetry.AdapterMixin)
+    assert isinstance(Vendor(), telemetry.InlineAdapter)
 
 
 def test_adapter_decorated_class_supports_subclassing() -> None:
@@ -946,9 +947,9 @@ def test_register_rejects_undecorated_class() -> None:
 
 
 def test_adapter_defaults_are_noops(recorder: Recorder) -> None:
-    # A bare AdapterMixin (its defaults) is valid: no per-span
+    # A bare _AdapterMixin (its defaults) is valid: no per-span
     # frames.
-    with _registered(telemetry.AdapterMixin()):
+    with _registered(_AdapterMixin()):
         with telemetry.span("s") as sp:
             _add_event(sp, "e")
     assert [s.name for s in recorder.ended] == ["s"]
@@ -1008,7 +1009,7 @@ def test_adapter_function_returns_adapter() -> None:
         while (yield) is not None:
             pass
 
-    assert isinstance(vendor, telemetry.AdapterMixin)
+    assert isinstance(vendor, telemetry.InlineAdapter)
     assert "adapter" in repr(vendor)
 
 

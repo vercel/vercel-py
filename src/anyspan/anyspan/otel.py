@@ -31,7 +31,7 @@ from typing import Any, Protocol, runtime_checkable
 
 from . import data as telemetry
 from . import errors
-from ._core import AdapterMixin, Span
+from ._core import Span, _AdapterMixin
 from .data import SpanEvent  # noqa: TC001 - runtime type hints
 
 try:
@@ -126,7 +126,7 @@ class _Flushable(Protocol):
     def shutdown(self) -> None: ...
 
 
-class OtelAdapter(AdapterMixin):
+class OtelAdapter(_AdapterMixin):
     """Maps framework spans onto otel spans."""
 
     tracer_name = "anyspan"
