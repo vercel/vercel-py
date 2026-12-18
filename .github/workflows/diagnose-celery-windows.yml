@@ -5,7 +5,11 @@ on:
 permissions: {}
 jobs:
   test:
-    name: Windows fan-out (latest)
+    name: Windows fan-out (latest, ${{ matrix.sample }})
+    strategy:
+      fail-fast: false
+      matrix:
+        sample: [1, 2, 3]
     runs-on: windows-latest
     timeout-minutes: 15
     environment:

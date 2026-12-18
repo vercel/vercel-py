@@ -26,12 +26,18 @@ def install():
         return monitoring.DISABLE
 
     def unwind(code, offset, exc):
+        worker_failure = relevant(code) and isinstance(exc, ImportError)
         if code.co_name == '__getattr__' and code.co_filename.endswith(os.path.join('celery', 'local.py')):
             frame = sys._getframe(1)
             if frame.f_locals.get('name') != 'Celery':
                 return
         elif not relevant(code):
             return
+        causes = []
+        cause = exc.__context__
+        while cause is not None:
+            causes.append(f'{type(cause).__name__}: {cause!r}, winerror={getattr(cause, "winerror", None)}')
+            cause = cause.__context__
         frames = []
         tb = exc.__traceback__
         while tb:
@@ -39,7 +45,16 @@ def install():
             tb = tb.tb_next
         module = sys.modules.get('celery')
         record(f'{code.co_filename}:{code.co_name} unwound: {type(exc).__name__}: {exc}; '
-               f'celery={module!r} type={type(module)!r}\n' + '\n'.join(frames))
+               f'celery={module!r} type={type(module)!r}\n' + '\n'.join(frames + causes))
+        if worker_failure:
+            from ctypes import WinDLL
+            for name, options in [('shell32', {}), ('shell32.dll', {'winmode': 0x800})]:
+                try:
+                    WinDLL(name, **options)
+                except OSError as error:
+                    record(f'after failure: load {name}: {error!r}, winerror={error.winerror}')
+                else:
+                    record(f'after failure: load {name} succeeded')
 
     if any('celery' in arg for arg in sys.orig_argv) or os.getcwd().lower().endswith('vercel-celery'):
         record(f'installed: {sys.version} cwd={os.getcwd()} argv={sys.orig_argv}')
