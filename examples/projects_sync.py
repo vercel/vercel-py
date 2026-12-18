@@ -14,7 +14,7 @@ Usage:
 """
 
 import os
-from datetime import datetime
+from uuid import uuid4
 
 from dotenv import load_dotenv
 
@@ -58,7 +58,7 @@ def main() -> None:
 
         # 2. Create a new test project
         print("\n2️⃣ Creating a new test project...")
-        test_project_name = f"vercel-py-sync-test-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
+        test_project_name = f"vercel-py-sync-test-{uuid4().hex}"
 
         create_response = create_project(
             body={

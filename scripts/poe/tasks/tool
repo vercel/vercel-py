@@ -154,7 +154,9 @@ def build_command(task_name: str, argv: Sequence[str]) -> list[str]:
         if not has_workers:
             if test_runner == "pytest" and parallel:
                 scope_args[:0] = ["-n", "auto"]
-            elif test_runner == "ggt" and not parallel:
+            elif test_runner == "ggt" and (
+                not parallel or not enabled("WORKSPACE_POE_GGT_PARALLEL", default=True)
+            ):
                 scope_args[:0] = ["-j", "1"]
 
     if not scope_args:

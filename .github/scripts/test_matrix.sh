@@ -4,13 +4,21 @@ mode=${1:?expected test, wheels or upgrade}
 results="$RUNNER_TEMP/$mode-matrix"
 
 summarize() {
-    local bounds=(lowest latest) total=0 passed=0 dir bound result
+    local bounds=(lowest latest) total=0 passed=0 skipped=0 dir bound result
     {
         echo "### ${RUNNER_OS:-local} $mode matrix"
         echo
         if [[ $mode == upgrade ]]; then
             bounds=(upgrade)
             echo '| Python | Upgrade |'
+            echo '| --- | --- |'
+        elif [[ $mode == test && ${1:-both} != both ]]; then
+            case $1 in
+                lowest) echo '| Python | Lowest |' ;;
+                latest) echo '| Python | Latest |' ;;
+                *) echo "Unknown dependency bound: $1" >&2; return 1 ;;
+            esac
+            bounds=("$1")
             echo '| --- | --- |'
         else
             echo '| Python | Lowest | Latest |'
@@ -23,16 +31,19 @@ summarize() {
                 printf ' %s |' "$result"
                 total=$((total + 1))
                 if [[ $result == Passed ]]; then passed=$((passed + 1)); fi
+                if [[ $result == Skipped ]]; then skipped=$((skipped + 1)); fi
             done
             echo
         done
     } >> "$GITHUB_STEP_SUMMARY"
-    echo "::notice title=${RUNNER_OS:-local} $mode matrix::$passed of $total combinations passed."
+    local notice="$passed of $total combinations passed."
+    if ((skipped)); then notice+=" $skipped skipped after failure."; fi
+    echo "::notice title=${RUNNER_OS:-local} $mode matrix::$notice"
 }
 
 if [[ $2 == summary ]]; then
     set -e
-    summarize
+    summarize "${3:-both}"
     exit 0
 fi
 
@@ -67,12 +78,14 @@ run_cell() {
         export PYTEST_ADDOPTS="-o faulthandler_timeout=120"
     fi
     echo "Running tests on Python $python with $bound dependencies"
-    uv run poe test
-    if [[ $python == 3.12 ]]; then
-        uv run poe test-examples
-    fi
     if [[ $mode == upgrade ]]; then
+        uv run poe test
+        if [[ $python == 3.12 ]]; then
+            uv run poe test-examples
+        fi
         ./scripts/build.sh
+    else
+        uv run poe test -- -m 'not live'
     fi
 }
 

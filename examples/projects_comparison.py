@@ -16,7 +16,7 @@ Usage:
 import asyncio
 import os
 import time
-from datetime import datetime
+from uuid import uuid4
 
 from dotenv import load_dotenv
 
@@ -38,7 +38,7 @@ async def async_operations(token: str, team_id: str | None = None) -> tuple[str,
 
     try:
         # Create project
-        test_project_name = f"vercel-py-async-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
+        test_project_name = f"vercel-py-async-{uuid4().hex}"
         create_response = await create_project_async(
             body={
                 "name": test_project_name,
@@ -83,7 +83,7 @@ def sync_operations(token: str, team_id: str | None = None) -> tuple[str, float]
 
     try:
         # Create project
-        test_project_name = f"vercel-py-sync-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
+        test_project_name = f"vercel-py-sync-{uuid4().hex}"
         create_response = create_project(
             body={
                 "name": test_project_name,

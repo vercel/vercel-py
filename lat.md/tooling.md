@@ -18,11 +18,23 @@ Repo-managed hooks run the same checks against exactly what is being committed o
 
 `uv run poe setup` installs hooks from `scripts/githooks/`. Pre-commit runs against a snapshot of the staged index and pre-push against the pushed commit tree, selected with `WORKSPACE_POE_GIT_SCOPE`. CI uses the pull request's base commit and remains authoritative.
 
+The hook and news-fragment tests use [[tests/unit/conftest.py#git_tmp_path]] for disposable repositories so cleanup can remove read-only Git objects on Windows.
+
 ### Dependency compatibility matrix
 
-[[.github/workflows/ci.yml]] allocates one test runner per OS. Each Python and dependency combination runs as a separate step, so a failure has its own log without preventing later combinations from running.
+[[.github/workflows/ci.yml]] uses five test jobs. Linux and Windows each split lowest and latest dependencies across two runners. macOS shares one runner across both bounds to avoid queueing for a second machine.
 
-[[.github/scripts/test_matrix.sh]] runs one combination at a time, including examples on Python 3.12. Test logs retain warnings and failures instead of listing every passing test. A final step reads the per-step results and reports failed packages by Python version and dependency bound.
+[[scripts/run_test_matrix.py#main]] runs the five Python versions sequentially in each single-bound job, reusing the checkout and normal ggt parallelism. On macOS, the pool defaults to two concurrent cells; `TEST_MATRIX_WORKERS` selects one to ten.
+
+On macOS, [[scripts/run_test_matrix.py#cell_workspace]] gives each combination a detached worktree, virtual environment and temporary directory. Cells share the installed JavaScript fixtures and uv's download cache, persisted across runs using [[uv.lock]]. Each cell keeps the standard [[scripts/poe/workspace_poe.py#run_group]] package parallelism but sets `WORKSPACE_POE_GGT_PARALLEL=0` so [[scripts/poe/tasks/tool]] defaults to one ggt worker per package.
+
+[[.github/scripts/test_matrix.sh]] excludes live tests from all 30 compatibility cells. The Linux latest job runs `poe test-live` and `poe test-examples` once per CI run on Python 3.12 with locked dependencies. Only that step receives API credentials; missing credentials still skip the corresponding tests.
+
+[[scripts/poe/workspace_poe.py#live_test_scopes]] discovers live API modules under each workspace member's `tests/live/` directory and runs them through the package test task with `-m live`. It excludes `test_examples.py`, which belongs to the separate example aggregate.
+
+[[tests/unit/test_workflow_matrix.py#test_compatibility_cells_run_once_and_only_one_job_runs_live|Matrix coverage]] checks that each OS, Python version and dependency bound occurs once and that only one job opts into live tests.
+
+The pool groups each cell's output. After a failure it stops starting cells, lets active cells finish cleanup and marks unstarted combinations as skipped in the per-package failure summary. GitHub Actions cancels the other test jobs when a test job fails. The scheduled upgrade workflow retains its own test and example selection.
 
 [[scripts/dependency_versions.py#runtime_requirements]] reads installed workspace metadata, including extras and interpreter markers, omitting local peers. [[scripts/dependency_versions.py#workspace_requirements]] keeps development tools locked while allowing shared runtime requirements to vary.
 
