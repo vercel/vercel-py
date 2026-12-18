@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        sample: [1, 2, 3]
+        sample: [4, 5, 6]
     runs-on: windows-latest
     timeout-minutes: 15
     environment:
@@ -70,6 +70,7 @@ jobs:
           --ignore-scripts --prefix "$RUNNER_TEMP/workflow-cli"
 
       - name: Python 3.12 / latest
+        timeout-minutes: 5
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         env:
           CELERY_PROBE_LOG: ${{ runner.temp }}/celery-probe.log
