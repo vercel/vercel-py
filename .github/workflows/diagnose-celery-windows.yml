@@ -1,13 +1,17 @@
-name: Diagnose Windows Celery collection
+name: Diagnose Windows Celery in workspace fan-out
 on:
   push:
-    branches: [ricardo/diagnose-celery-windows-312]
+    branches: [ricardo/diagnose-celery-windows-full]
 permissions: {}
 jobs:
   test:
-    name: Windows Celery collection diagnostic
+    name: Windows fan-out (${{ matrix.bound }})
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        bound: [lowest, latest]
     environment:
       name: ci
       deployment: false
@@ -65,33 +69,13 @@ jobs:
           npm install workflow@5.5.0 --no-save --no-audit --no-fund
           --ignore-scripts --prefix "$RUNNER_TEMP/workflow-cli"
 
-      - name: Python 3.11 / lowest
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: bash .github/scripts/test_matrix.sh test 3.11 lowest
-      - name: Python 3.11 / latest
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: bash .github/scripts/test_matrix.sh test 3.11 latest
-      - name: Python 3.12 / lowest
+      - name: Python 3.12 / ${{ matrix.bound }}
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         env:
           CELERY_PROBE_LOG: ${{ runner.temp }}/celery-probe.log
-        run: bash .github/scripts/test_matrix.sh test 3.12 lowest
+        run: bash .github/scripts/test_matrix.sh test 3.12 '${{ matrix.bound }}'
       - name: Show import diagnostic
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: |
-          cat "$CELERY_PROBE_LOG"
-          rm "$CELERY_PROBE_LOG"
-        env:
-          CELERY_PROBE_LOG: ${{ runner.temp }}/celery-probe.log
-      - name: Python 3.12 / latest
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        env:
-          CELERY_PROBE_LOG: ${{ runner.temp }}/celery-probe.log
-        run: bash .github/scripts/test_matrix.sh test 3.12 latest
-      - name: Show import diagnostic
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: |
-          cat "$CELERY_PROBE_LOG"
-          rm "$CELERY_PROBE_LOG"
+        run: cat "$CELERY_PROBE_LOG"
         env:
           CELERY_PROBE_LOG: ${{ runner.temp }}/celery-probe.log
