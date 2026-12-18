@@ -16,7 +16,8 @@ import sys
 
 def deny_shell32(event, args):
     if event == "ctypes.dlopen" and str(args[0]).lower().endswith(("shell32", "shell32.dll")):
-        print("Controlled shell32 load failure", file=sys.stderr, flush=True)
+        with open(os.environ.get("CELERY_PROBE_EVENTS", os.devnull), "a", encoding="utf-8") as log:
+            log.write("shell32\\n")
         raise OSError("Controlled shell32 load failure")
 
 
@@ -28,10 +29,12 @@ if os.environ.get("CELERY_PROBE_DENY_SHELL32") == "1":
 (site / "_vercel_celery_shell32_control.pth").write_text(
     "import _vercel_celery_shell32_control\n", encoding="utf-8"
 )
+events = Path(os.environ["RUNNER_TEMP"]) / "celery-shell32-events.txt"
+events.touch(exist_ok=False)
 collector = Path(sysconfig.get_path("scripts")) / "ggt.exe"
 kwargs = dict(
     cwd="integrations/vercel-celery",
-    env={**os.environ, "CELERY_PROBE_DENY_SHELL32": "1"},
+    env={**os.environ, "CELERY_PROBE_DENY_SHELL32": "1", "CELERY_PROBE_EVENTS": str(events)},
     stderr=subprocess.STDOUT,
     stdout=subprocess.PIPE,
     text=True,
@@ -39,7 +42,8 @@ kwargs = dict(
 print(f"Control: Click {importlib.metadata.version('click')}, Celery {importlib.metadata.version('celery')}", flush=True)
 control = subprocess.run([collector, "--list", "."], **kwargs)
 print(control.stdout, flush=True)
-assert control.returncode and "Controlled shell32 load failure" in control.stdout
+assert control.returncode and "shell32" in events.read_text(encoding="utf-8")
+events.write_text("", encoding="utf-8")
 assert "ImportError: cannot import name 'Celery'" in control.stdout
 source = site / "click" / "_winconsole.py"
 code = source.read_text(encoding="utf-8")
@@ -55,5 +59,5 @@ patched = subprocess.run([collector, "--list", "."], **kwargs)
 if patched.returncode or patched.stdout.count("tests.integration.test_celery_vqs_worker::") != 6:
     print(patched.stdout, flush=True)
     raise SystemExit("Expected six worker cases on the real collector")
-assert "Controlled shell32 load failure" not in patched.stdout
+assert not events.read_text(encoding="utf-8")
 print("Patched under the same fault: all six worker cases collected", flush=True)
