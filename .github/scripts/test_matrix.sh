@@ -70,6 +70,26 @@ run_cell() {
         export PYTEST_ADDOPTS="-o faulthandler_timeout=120"
     fi
     echo "Running tests on Python $python with $bound dependencies"
+    if [[ -n ${CELERY_PROBE_SAMPLE:-} ]]; then
+        bad=0
+        (
+            cd integrations/vercel-celery
+            echo "Sampling $CELERY_PROBE_SAMPLE fresh ggt collectors"
+            bad=0
+            for ((i=1; i<=CELERY_PROBE_SAMPLE; i++)); do
+                log="$RUNNER_TEMP/ggt-sample-$i.log"
+                if ! uv run --no-sync ggt --list . > "$log" 2>&1 || [[ $(grep -c 'tests.integration.test_celery_vqs_worker::' "$log") != 6 ]]; then
+                    echo "Sample $i failed"
+                    cat "$log"
+                    bad=$((bad + 1))
+                fi
+            done
+            echo "$bad/$CELERY_PROBE_SAMPLE samples failed"
+            ((bad == 0))
+        ) || bad=1
+        LOGRAIL=info uv run poe test vercel-celery || bad=1
+        return "$bad"
+    fi
     uv run poe test
     if [[ $python == 3.12 ]]; then
         uv run poe test-examples
