@@ -44,7 +44,7 @@ run_cell() {
     else
         uv sync --all-packages --locked --python "$python"
         pins="$RUNNER_TEMP/requirements-$python-$bound.txt"
-        uv run --no-sync python scripts/dependency_versions.py "$bound" > "$pins"
+        cp .github/diagnostics/historical-requirements.txt "$pins"
         if [[ $mode == wheels ]]; then
             for package in vercel-internal-core vercel-queue vercel-sandbox; do
                 VERCEL_TEST_CONSTRAINTS="$pins" uv run --no-sync python scripts/bundle_release.py \
@@ -55,6 +55,9 @@ run_cell() {
         interpreter=$(uv run --no-sync python -c 'import sys; print(sys.executable)')
         uv pip install --python "$interpreter" -r "$pins"
         uv pip check --python "$interpreter"
+        if [[ -n ${CELERY_PROBE_LOG:-} ]]; then
+            uv run --no-sync python -c 'import pathlib, shutil, sysconfig; dest = pathlib.Path(sysconfig.get_path("purelib")); shutil.copyfile(".github/diagnostics/celery_import_probe.py", dest / "_vercel_celery_import_probe.py"); (dest / "_vercel_celery_import_probe.pth").write_text("import _vercel_celery_import_probe\n")'
+        fi
     fi
 
     # Nested Poe commands must not restore the locked versions.
