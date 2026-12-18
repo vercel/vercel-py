@@ -541,7 +541,7 @@ class _RegistrySink:
         if seen is None:
             self._dispatch(lambda a: a.on_span_start(span))
         for event in fresh:
-            # the default binds `event` now; a plain lambda would trip B023
+            # Bind `event` as a default so each iteration keeps its own value.
             def call(a: AdapterProtocol, ev: SpanEvent = event) -> None:
                 return a.on_span_event(span, ev)
 
