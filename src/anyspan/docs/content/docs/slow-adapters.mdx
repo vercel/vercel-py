@@ -110,14 +110,14 @@ Limits:
 
 ## Send spans from an asyncio task
 
-Reuse an `asyncio` client such as `httpx.AsyncClient` on the running loop:
+Reuse an `asyncio` client such as `httpx.AsyncClient` on the running loop, and open `AsyncAdapter` with `async with` so `aclose()` runs on exit:
 
 ```python
 import asyncio
 import logging
 import threading
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import Any, Self
 
 import anyspan
 
@@ -133,6 +133,12 @@ class AsyncAdapter(anyspan.InlineAdapter):
         self._queue: asyncio.Queue[Any] = asyncio.Queue()
         self._worker = self._loop.create_task(self._run(), name="span-sender")
 
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        await self.aclose()
+
     def on_span_end(self, span: anyspan.Span, /) -> None:
         if not self._worker.done():
             record = span.model_dump(mode="json")
@@ -145,7 +151,9 @@ class AsyncAdapter(anyspan.InlineAdapter):
             self._queue.put_nowait(record)
 
     def flush(self, timeout: float | None = None) -> bool:
-        if self._worker.done() or threading.current_thread() is self._thread:
+        if threading.current_thread() is self._thread:
+            raise RuntimeError("call await asyncio.to_thread(anyspan.flush)")
+        if self._worker.done():
             return False
         done = threading.Event()
         self._loop.call_soon_threadsafe(self._queue.put_nowait, done)
@@ -172,15 +180,14 @@ async def slow_send(record: dict[str, Any]) -> None:
 
 
 async def main() -> None:
-    adapter = AsyncAdapter(slow_send)
-    anyspan.register(adapter)
-    try:
-        with anyspan.span("request"):
-            await asyncio.sleep(0)
-        print("span closed")
-    finally:
-        anyspan.unregister(adapter)
-        await adapter.aclose()
+    async with AsyncAdapter(slow_send) as adapter:
+        anyspan.register(adapter)
+        try:
+            with anyspan.span("request"):
+                await asyncio.sleep(0)
+            print("span closed")
+        finally:
+            anyspan.unregister(adapter)
     print("backend closed")
 
 
@@ -191,6 +198,27 @@ asyncio.run(main())
 span closed
 sent: request
 backend closed
+```
+
+Calling `anyspan.flush()` on the adapter's event-loop thread logs the `RuntimeError` and returns `False`. Run it in a worker thread instead:
+
+{/* doc:continues */}
+{/* doc:capture-logs */}
+```python
+async def check_flush() -> None:
+    async with AsyncAdapter(slow_send) as adapter:
+        with anyspan.use_adapters([adapter]):
+            print("on loop thread:", anyspan.flush(0.1))
+            print("on worker thread:", await asyncio.to_thread(anyspan.flush, 5.0))
+
+
+asyncio.run(check_flush())
+```
+
+```text
+ERROR:anyspan:telemetry adapter <__main__.AsyncAdapter object at 0x<addr>> raised in flush (RuntimeError: call await asyncio.to_thread(anyspan.flush))
+on loop thread: False
+on worker thread: True
 ```
 
 FastAPI lifespan binding to the running loop:
@@ -211,10 +239,12 @@ async def lifespan(app: FastAPI):
         async def send(record):
             (await client.post("/spans", json=record)).raise_for_status()
 
-        anyspan.register(adapter := AsyncAdapter(send))
-        yield
-        anyspan.unregister(adapter)
-        await adapter.aclose()
+        async with AsyncAdapter(send) as adapter:
+            anyspan.register(adapter)
+            try:
+                yield
+            finally:
+                anyspan.unregister(adapter)
 
 
 app = FastAPI(lifespan=asynccontextmanager(lifespan))
@@ -223,10 +253,10 @@ app = FastAPI(lifespan=asynccontextmanager(lifespan))
 Limits:
 
 - `asyncio` only (Trio needs a Trio token and memory channel) and finished spans only.
-- Call `await adapter.aclose()`, or `asyncio.run` cancels the worker and drops queued spans.
+- Use `async with AsyncAdapter(...)` or `await adapter.aclose()`, or `asyncio.run` cancels the worker and drops queued spans.
 - Items pending in `call_soon_threadsafe` while the loop blocks don't count against `limit`.
 - `CancelledError` from `send` stops the worker and re-raises in `aclose`.
-- `flush()` returns `False` on the loop thread. Call it from a worker thread.
+- `flush()` raises `RuntimeError` on the loop thread; `anyspan.flush()` logs it and returns `False`. Call `await asyncio.to_thread(anyspan.flush)` instead.
 
 ## Wait for an adapter with `flush`
 

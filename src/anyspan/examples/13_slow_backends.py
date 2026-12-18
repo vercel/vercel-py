@@ -59,15 +59,17 @@ class ThreadAdapter(anyspan.InlineAdapter):
 
 def main() -> None:
     sent: list[tuple[str, str]] = []
-    allow_send = threading.Event()
+    # The backend waits for this event, which is set after both spans close.
+    # So the output shows that closing a span does not wait for the backend.
+    backend_ready = threading.Event()
 
-    def slow_send(record: dict[str, Any]) -> None:
-        allow_send.wait()  # stands in for a blocking HTTP or file write
+    def send_to_backend(record: dict[str, Any]) -> None:
+        backend_ready.wait()  # simulates a blocking HTTP or file write
         where = threading.current_thread().name
         sent.append((record["name"], where))
         print(f"thread backend got {record['name']!r} on {where}")
 
-    adapter = ThreadAdapter(slow_send)
+    adapter = ThreadAdapter(send_to_backend)
     anyspan.register(adapter)
     atexit.register(adapter.close)
     try:
@@ -77,12 +79,12 @@ def main() -> None:
         caller = threading.current_thread().name
         print(f"both spans closed on {caller} while backend was still waiting")
         assert not sent
-        allow_send.set()
+        backend_ready.set()
         assert anyspan.flush(5.0)
         assert [name for name, _ in sent] == ["query", "request"]
         assert all(where == "anyspan-worker" for _, where in sent)
     finally:
-        allow_send.set()
+        backend_ready.set()
         anyspan.unregister(adapter)
         assert adapter.close(5.0)
 
