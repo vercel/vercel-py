@@ -1,7 +1,7 @@
-name: Sample Windows Celery collection
+name: Compare Click Windows console binding
 on:
   push:
-    branches: [ricardo/diagnose-celery-windows-collection]
+    branches: [ricardo/diagnose-celery-windows-click]
 permissions: {}
 jobs:
   test:
@@ -31,11 +31,3 @@ jobs:
 
       - name: Run real collector and Celery tests
         run: bash .github/scripts/test_matrix.sh test 3.12 '${{ matrix.bound }}'
-        env:
-          CELERY_PROBE_LOG: ${{ runner.temp }}/celery-probe.log
-          CELERY_PROBE_SAMPLE: '30'
-      - name: Show import diagnostic
-        if: ${{ !cancelled() }}
-        run: cat "$CELERY_PROBE_LOG"
-        env:
-          CELERY_PROBE_LOG: ${{ runner.temp }}/celery-probe.log
