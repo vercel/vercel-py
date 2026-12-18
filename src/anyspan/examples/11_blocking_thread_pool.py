@@ -9,19 +9,19 @@ import anyspan as telemetry
 
 def process(item, parent):
     assert telemetry.current_span() is None
-    sink = telemetry.DictSink()
+    collector = telemetry.DictAdapter()
     with (
-        telemetry.use_sink(sink),
+        telemetry.use_adapters([collector]),
         telemetry.span("process item", parent=parent) as span,
     ):
         span.set_attrs(item=item, result=item * 2)
         span.add_event("finished")
-    return sink.finished_spans[0]
+    return collector.finished_spans[0]
 
 
 def main():
     with (
-        telemetry.use_sink(telemetry.DictSink()),
+        telemetry.use_adapters([telemetry.DictAdapter()]),
         telemetry.span("batch") as parent,
     ):
         parent.trace_attrs["batch_id"] = "batch_42"

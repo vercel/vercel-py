@@ -19,15 +19,15 @@ async def instrumented():
 
 
 async def capture():
-    sink = telemetry.DictSink()
+    collector = telemetry.DictAdapter()
     ticks = iter((100, 101, 102))
     with (
-        telemetry.use_sink(sink),
+        telemetry.use_adapters([collector]),
         telemetry.use_time(lambda: next(ticks)),
         telemetry.use_random(random.Random(42)),
     ):
         assert await instrumented() == 3
-    return sink.finished_spans[0]
+    return collector.finished_spans[0]
 
 
 async def test_deterministic_spans():

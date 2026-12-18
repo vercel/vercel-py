@@ -122,8 +122,8 @@ def test_subclass_can_override_label() -> None:
 
 
 def test_console_prints_stored_child_in_tree() -> None:
-    sink = telemetry.DictSink()
-    with telemetry.use_sink(sink), telemetry.span("root"):
+    collector = telemetry.DictAdapter()
+    with telemetry.use_adapters([collector]), telemetry.span("root"):
         with telemetry.span("child"):
             pass
 
@@ -131,14 +131,14 @@ def test_console_prints_stored_child_in_tree() -> None:
     adapter = console.ConsoleAdapter(out=out)
     telemetry.register(adapter)
     try:
-        telemetry.push_all(sink.finished_spans)
+        telemetry.push_all(collector.finished_spans)
     finally:
         telemetry.unregister(adapter)
 
     assert "└─ child" in out.getvalue()
-    assert [span.name for span in sink.finished_spans] == ["child", "root"]
-    sink.spans.clear()
-    assert sink.finished_spans == []
+    assert [span.name for span in collector.finished_spans] == ["child", "root"]
+    collector.spans.clear()
+    assert collector.finished_spans == []
 
 
 def test_console_releases_spans_under_remote_parent() -> None:

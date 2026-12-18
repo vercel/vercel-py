@@ -8,7 +8,7 @@ export const navbarBrand: GeistdocsNavbarBrand = "vercel";
 export const Logo = () => <span className="font-semibold text-lg">anyspan</span>;
 export const title = "anyspan";
 export const description =
-  "Spans, sinks, and telemetry adapters for async and blocking Python";
+  "Spans and telemetry adapters for async and blocking Python";
 export const github = {
   branch: "main",
   editPath: "docs/content/docs/{path}",

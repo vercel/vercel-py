@@ -1,12 +1,11 @@
-"""Telemetry: spans, sinks, adapters, and the ambient current span."""
+"""Telemetry: spans, adapters, and the ambient current span."""
 
 from ._core import (
     AdapterCallable,
     AdapterMixin,
     AdapterProtocol,
-    DictSink,
+    DictAdapter,
     InlineAdapter,
-    Sink,
     Span,
     adapter,
     create_span,
@@ -17,7 +16,7 @@ from ._core import (
     register,
     span,
     unregister,
-    use_sink,
+    use_adapters,
     use_span,
     use_time,
 )
@@ -46,9 +45,8 @@ __all__ = [
     "AdapterMixin",
     "AdapterProtocol",
     "CustomSpanData",
-    "DictSink",
+    "DictAdapter",
     "InlineAdapter",
-    "Sink",
     "Span",
     "SpanData",
     "SpanError",
@@ -64,8 +62,8 @@ __all__ = [
     "register_span_data",
     "span",
     "unregister",
+    "use_adapters",
     "use_random",
-    "use_sink",
     "use_span",
     "use_time",
 ]

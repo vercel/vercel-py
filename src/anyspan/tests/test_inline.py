@@ -98,10 +98,10 @@ async def test_with_works_in_concurrent_tasks(recorder: Recorder) -> None:
 
 @pytest.mark.anyio
 async def test_scopes_decorate_async_functions() -> None:
-    sink = anyspan.DictSink()
+    collector = anyspan.DictAdapter()
     ticks = iter(range(100, 200))
 
-    @anyspan.use_sink(sink)
+    @anyspan.use_adapters([collector])
     @anyspan.use_time(lambda: next(ticks))
     @anyspan.use_random(random.Random(7))
     @anyspan.span("decorated")
@@ -114,8 +114,8 @@ async def test_scopes_decorate_async_functions() -> None:
     first = await run()
     second = await run()
     assert first != second
-    assert [s.name for s in sink.finished_spans] == ["decorated"] * 2
-    assert [s.started_at for s in sink.finished_spans] == [100, 102]
+    assert [s.name for s in collector.finished_spans] == ["decorated"] * 2
+    assert [s.started_at for s in collector.finished_spans] == [100, 102]
     # Each call left its block: nothing is routed or current out here.
     assert not anyspan.is_enabled()
     assert anyspan.current_span() is None
@@ -130,7 +130,7 @@ def test_scopes_reject_decorating_generator_functions() -> None:
 
     for decorator in (
         anyspan.span("stream"),
-        anyspan.use_sink(anyspan.DictSink()),
+        anyspan.use_adapters([anyspan.DictAdapter()]),
         anyspan.use_time(lambda: 1),
         anyspan.use_random(random.Random(1)),
     ):

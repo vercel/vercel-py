@@ -11,7 +11,7 @@ import anyspan
 
 async def produce(queue):
     with (
-        anyspan.use_sink(anyspan.DictSink()),
+        anyspan.use_adapters([anyspan.DictAdapter()]),
         anyspan.span("enqueue") as parent,
     ):
         parent.trace_attrs["order_id"] = "order_42"
@@ -26,15 +26,15 @@ async def produce(queue):
 def consume(queue):
     message = json.loads(queue.get(timeout=10))
     parent = anyspan.Span.model_validate(message["span"])
-    sink = anyspan.DictSink()
+    collector = anyspan.DictAdapter()
     assert anyspan.current_span() is None
-    with anyspan.use_sink(sink), anyspan.use_span(parent):
+    with anyspan.use_adapters([collector]), anyspan.use_span(parent):
         with anyspan.span("ship order") as child:
             child.set_attrs(order_id=message["order_id"])
             assert child.parent_id == parent.id
             assert child.trace_id == parent.trace_id
             assert child.trace_attrs == {"order_id": "order_42"}
-    finished = sink.finished_spans[0]
+    finished = collector.finished_spans[0]
     print(
         f"consumer trace={finished.trace_id}, child.parent={finished.parent_id}"
     )

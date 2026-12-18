@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "anyspan"
 dynamic = ["version"]
-description = "Spans, sinks, and telemetry adapters for async and blocking Python"
+description = "Spans and telemetry adapters for async and blocking Python"
 keywords = ["telemetry", "tracing", "spans", "observability"]
 license = "MIT"
 license-files = ["LICENSE"]

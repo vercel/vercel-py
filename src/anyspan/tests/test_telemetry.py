@@ -450,15 +450,15 @@ def test_push_lifecycle_split_across_pushes(
 
 
 def test_push_snapshots_are_frozen(recorder: Recorder) -> None:
-    sink = telemetry.DictSink()
+    collector = telemetry.DictAdapter()
     data = LocalSpanData(args={"x": 1})
-    with telemetry.use_sink(sink):
+    with telemetry.use_adapters([collector]):
         sp = telemetry.create_span(data)
         sp.started_at = telemetry.now_ns()
         sp.push()
         # Mutations after a push don't leak into the snapshot.
         sp.data.args = {"x": 2}
-    snapshot = sink.spans[sp.id]
+    snapshot = collector.spans[sp.id]
     assert isinstance(snapshot.data, LocalSpanData)
     assert snapshot.data.args == {"x": 1}
 
@@ -543,12 +543,12 @@ def test_repush_after_end_redelivers(recorder: Recorder) -> None:
     assert recorder.ended[0].id == recorder.ended[1].id
 
 
-# ── Sinks ─────────────────────────────────────────────────────────
+# ── Context adapters ──────────────────────────────────────────────
 
 
-def test_use_sink_reroutes_pushes(recorder: Recorder) -> None:
-    sink = telemetry.DictSink()
-    with telemetry.use_sink(sink):
+def test_use_adapters_reroutes_pushes(recorder: Recorder) -> None:
+    collector = telemetry.DictAdapter()
+    with telemetry.use_adapters([collector]):
         with telemetry.span("inside") as sp:
             sp.events.append(
                 telemetry.SpanEvent(
@@ -558,48 +558,240 @@ def test_use_sink_reroutes_pushes(recorder: Recorder) -> None:
                 )
             )
             sp.push()
-    # Adapters saw nothing; the sink kept the latest snapshot.
+    # Global adapters saw nothing; the block adapter kept the latest snapshot.
     assert recorder.started == []
     assert recorder.ended == []
-    (snapshot,) = sink.spans.values()
+    (snapshot,) = collector.spans.values()
     assert snapshot.name == "inside"
     assert snapshot.ended_at is not None
     assert [e.name for e in snapshot.events] == ["milestone"]
-    # Outside the context pushes reach adapters again.
+    # Outside the context pushes reach registered adapters again.
     with telemetry.span("outside"):
         pass
     assert [s.name for s in recorder.ended] == ["outside"]
 
 
-def test_use_sink_accepts_none(recorder: Recorder) -> None:
-    with telemetry.use_sink(None):
-        with telemetry.span("inside"):
-            pass
-    assert [s.name for s in recorder.ended] == ["inside"]
+def test_use_adapters_empty_disables_recording(recorder: Recorder) -> None:
+    clock_calls = 0
 
+    def clock() -> int:
+        nonlocal clock_calls
+        clock_calls += 1
+        return 1
 
-def test_use_sink_none_preserves_outer_sink(recorder: Recorder) -> None:
-    sink = telemetry.DictSink()
+    class CountingRandom(random.Random):
+        def __init__(self) -> None:
+            super().__init__(7)
+            self.calls = 0
+
+        def getrandbits(self, k: int) -> int:
+            self.calls += 1
+            return super().getrandbits(k)
+
+    rng = CountingRandom()
     with (
-        telemetry.use_sink(sink),
-        telemetry.use_sink(None),
+        telemetry.use_adapters([]),
+        telemetry.use_time(clock),
+        use_random(rng),
     ):
-        with telemetry.span("inside"):
+        assert not telemetry.is_enabled()
+        with telemetry.span("inside") as sp:
             pass
-    assert [s.name for s in sink.finished_spans] == ["inside"]
+    assert sp.id == ""
+    assert clock_calls == 0
+    assert rng.calls == 0
     assert recorder.ended == []
 
 
-def test_dict_sink_ships_to_adapters_exactly_as_pushed(
+def test_use_adapters_nesting(recorder: Recorder) -> None:
+    outer = telemetry.DictAdapter()
+    inner = telemetry.DictAdapter()
+    with telemetry.use_adapters([outer]):
+        with telemetry.span("outer-before"):
+            pass
+        with telemetry.use_adapters([inner]):
+            with telemetry.span("inner"):
+                pass
+        with telemetry.span("outer-after"):
+            pass
+    with telemetry.span("global"):
+        pass
+    assert [s.name for s in outer.finished_spans] == [
+        "outer-before",
+        "outer-after",
+    ]
+    assert [s.name for s in inner.finished_spans] == ["inner"]
+    assert [s.name for s in recorder.ended] == ["global"]
+
+
+def test_use_adapters_flush() -> None:
+    flushed: list[str] = []
+
+    class BufferingAdapter(telemetry.InlineAdapter):
+        def __init__(self, label: str) -> None:
+            self.label = label
+
+        def flush(self, timeout: float | None = None) -> bool:
+            flushed.append(self.label)
+            return True
+
+    global_adapter = BufferingAdapter("global")
+    block_adapter = BufferingAdapter("block")
+    with _registered(global_adapter):
+        with telemetry.use_adapters([block_adapter]):
+            assert telemetry.flush() is True
+        assert flushed == ["block"]
+        assert telemetry.flush() is True
+        assert flushed == ["block", "global"]
+
+
+def test_use_adapters_register_inside_block(recorder: Recorder) -> None:
+    scoped = telemetry.DictAdapter()
+    extra = telemetry.DictAdapter()
+    try:
+        with telemetry.use_adapters([scoped]):
+            telemetry.register(extra)
+            with telemetry.span("in-block"):
+                pass
+        with telemetry.span("after-block"):
+            pass
+    finally:
+        telemetry.unregister(extra)
+    assert [s.name for s in scoped.finished_spans] == ["in-block"]
+    assert [s.name for s in extra.finished_spans] == ["after-block"]
+    assert [s.name for s in recorder.ended] == ["after-block"]
+
+
+def test_use_adapters_deduplicates_and_copies_entries() -> None:
+    seen: list[str] = []
+
+    @telemetry.adapter
+    def log_end(span: telemetry.Span) -> Generator[None, Any, None]:
+        while (yield) is not None:
+            pass
+        seen.append(span.name)
+
+    entries: list[telemetry.AdapterProtocol] = [log_end, log_end]
+    scope = telemetry.use_adapters(entries)
+    entries.clear()
+    with scope, telemetry.span("once"):
+        pass
+    assert seen == ["once"]
+
+    gen_scope = telemetry.use_adapters(a for a in [log_end])
+    with gen_scope, telemetry.span("first"):
+        pass
+    with gen_scope, telemetry.span("second"):
+        pass
+    assert seen == ["once", "first", "second"]
+
+
+def test_use_adapters_validation() -> None:
+    class AsyncAdapter:
+        async def on_span_start(self, span: telemetry.Span) -> None: ...
+        async def on_span_event(
+            self, span: telemetry.Span, event: telemetry.SpanEvent
+        ) -> None: ...
+        async def on_span_end(self, span: telemetry.Span) -> None: ...
+
+    bad_async: Any = [AsyncAdapter()]
+    bad_empty: Any = [object()]
+    bad_none: Any = None
+    bad_single: Any = telemetry.DictAdapter()
+
+    for bad in (bad_async, bad_empty):
+        with pytest.raises(TypeError, match="anyspan\\.use_adapters"):
+            telemetry.use_adapters(bad)
+    for bad in (bad_none, bad_single):
+        with pytest.raises(TypeError):
+            telemetry.use_adapters(bad)
+
+
+def test_use_adapters_decorates_def_and_async_def(recorder: Recorder) -> None:
+    collector = telemetry.DictAdapter()
+
+    @telemetry.use_adapters([collector])
+    def sync_work(label: str) -> None:
+        with telemetry.span(label):
+            pass
+
+    @telemetry.use_adapters([collector])
+    async def async_work(label: str) -> None:
+        await asyncio.sleep(0)
+        with telemetry.span(label):
+            pass
+
+    sync_work("sync-1")
+    sync_work("sync-2")
+    asyncio.run(async_work("async-1"))
+    asyncio.run(async_work("async-2"))
+    with telemetry.span("outside"):
+        pass
+
+    assert [s.name for s in collector.finished_spans] == [
+        "sync-1",
+        "sync-2",
+        "async-1",
+        "async-2",
+    ]
+    assert [s.name for s in recorder.ended] == ["outside"]
+
+
+def test_dict_adapter_copies_and_finished_order() -> None:
+    collector = telemetry.DictAdapter()
+    with telemetry.use_adapters([collector]):
+        with telemetry.span("outer") as outer:
+            outer.set_attrs(step="start")
+            with telemetry.span("inner") as inner:
+                inner.add_event("e1")
+                inner.add_event("e2")
+                inner.push()
+                after_events = collector.spans[inner.id]
+                inner.set_attrs(step="mutated")
+            assert isinstance(after_events.data, telemetry.CustomSpanData)
+            assert after_events.data.attrs == {}
+            assert [e.name for e in after_events.events] == ["e1", "e2"]
+        outer.set_attrs(step="after-end")
+        # Stored snapshot from span end is unaffected by later mutations.
+        stored_end = collector.spans[outer.id]
+        assert isinstance(stored_end.data, telemetry.CustomSpanData)
+        assert stored_end.data.attrs == {"step": "start"}
+        # Re-pushing a finished span does not duplicate it in finished_spans.
+        outer.push()
+
+    assert [s.name for s in collector.finished_spans] == ["inner", "outer"]
+    assert stored_end.data.attrs == {"step": "start"}
+    latest = collector.spans[outer.id]
+    assert isinstance(latest.data, telemetry.CustomSpanData)
+    assert latest.data.attrs == {"step": "after-end"}
+
+
+def test_push_all_into_use_adapters_block(recorder: Recorder) -> None:
+    source = telemetry.DictAdapter()
+    target = telemetry.DictAdapter()
+    with telemetry.use_adapters([source]):
+        with telemetry.span("parent"):
+            with telemetry.span("child"):
+                pass
+    payload = [s.model_dump(mode="json") for s in source.finished_spans]
+
+    with telemetry.use_adapters([target]):
+        telemetry.push_all(payload)
+
+    assert [s.name for s in target.finished_spans] == ["child", "parent"]
+    assert recorder.ended == []
+
+
+def test_dict_adapter_ships_to_adapters_exactly_as_pushed(
     recorder: Recorder,
 ) -> None:
     # The durable-body pattern: collect inside, re-push from a "step".
-    sink = telemetry.DictSink()
-    with telemetry.use_sink(sink):
+    collector = telemetry.DictAdapter()
+    with telemetry.use_adapters([collector]):
         with telemetry.span("outer"):
             with telemetry.span("inner"):
                 pass
-    payload = [s.model_dump(mode="json") for s in sink.spans.values()]
+    payload = [s.model_dump(mode="json") for s in collector.spans.values()]
 
     for item in payload:
         telemetry.Span.model_validate(item).push()
@@ -612,13 +804,16 @@ def test_dict_sink_ships_to_adapters_exactly_as_pushed(
 
 
 def test_push_never_raises(recorder: Recorder) -> None:
-    class BrokenSink:
-        def on_push(self, span: telemetry.Span) -> None:
-            raise RuntimeError("sink bug")
+    class BrokenAdapter(telemetry.InlineAdapter):
+        def on_span_start(self, span: telemetry.Span) -> None:
+            raise RuntimeError("adapter bug")
 
-    with telemetry.use_sink(BrokenSink()):
+        def on_span_end(self, span: telemetry.Span) -> None:
+            raise RuntimeError("adapter bug")
+
+    with telemetry.use_adapters([BrokenAdapter()]):
         with telemetry.span("s"):
-            pass  # both pushes hit the broken sink; neither raises
+            pass  # both pushes hit the broken adapter; neither raises
 
 
 # ── span/trace ids ────────────────────────────────────────────────
@@ -1234,13 +1429,13 @@ def test_no_rng_draws_without_adapters() -> None:
     assert id_after_spans(0) == id_after_spans(5)
 
 
-def test_routed_sink_keeps_spans_live_without_adapters() -> None:
-    sink = telemetry.DictSink()
-    with telemetry.use_sink(sink):
+def test_use_adapters_keeps_spans_live_without_registered_adapters() -> None:
+    collector = telemetry.DictAdapter()
+    with telemetry.use_adapters([collector]):
         with telemetry.span("s") as sp:
             pass
     assert sp.id
-    assert [s.name for s in sink.finished_spans] == ["s"]
+    assert [s.name for s in collector.finished_spans] == ["s"]
 
 
 # ── use_time ──────────────────────────────────────────────────────
@@ -1316,11 +1511,14 @@ def test_use_span_accepts_none(recorder: Recorder) -> None:
     assert child.parent_id is None
 
 
-def test_is_enabled_reflects_sinks_and_adapters() -> None:
-    # No adapters registered here (no recorder fixture), default sink.
+def test_is_enabled_reflects_use_adapters_and_registered() -> None:
+    # No adapters registered here (no recorder fixture).
     assert not telemetry.is_enabled()
-    sink = telemetry.DictSink()
-    with telemetry.use_sink(sink):
+    collector = telemetry.DictAdapter()
+    with telemetry.use_adapters([collector]):
+        assert telemetry.is_enabled()
+        with telemetry.use_adapters([]):
+            assert not telemetry.is_enabled()
         assert telemetry.is_enabled()
     assert not telemetry.is_enabled()
 
@@ -1365,44 +1563,47 @@ def test_stamp_start_and_end_noop_reads_no_clock() -> None:
     assert sp.started_at is None
     assert sp.ended_at is None
 
-    sink = telemetry.DictSink()
-    with telemetry.use_sink(sink), telemetry.use_time(_ticking_clock(100)):
+    collector = telemetry.DictAdapter()
+    with (
+        telemetry.use_adapters([collector]),
+        telemetry.use_time(_ticking_clock(100)),
+    ):
         live = telemetry.create_span("x").stamp_start().stamp_end()
         live.push()
 
     assert live.started_at == 110
     assert live.ended_at == 120
-    assert [s.name for s in sink.finished_spans] == ["x"]
+    assert [s.name for s in collector.finished_spans] == ["x"]
 
 
 def test_add_event_appends_without_pushing() -> None:
-    sink = telemetry.DictSink()
-    with telemetry.use_sink(sink):
+    collector = telemetry.DictAdapter()
+    with telemetry.use_adapters([collector]):
         with telemetry.span("s") as sp:
             event = sp.add_event("cache_hit", {"cache.key": "k"}, size=3)
             assert event.attrs == {"cache.key": "k", "size": 3}
             assert sp.events == [event]
             # Append only: the latest snapshot (from the start push)
             # doesn't have it yet.
-            assert sink.spans[sp.id].events == []
+            assert collector.spans[sp.id].events == []
     # The end push delivered it.
-    assert [e.name for e in sink.spans[sp.id].events] == ["cache_hit"]
+    assert [e.name for e in collector.spans[sp.id].events] == ["cache_hit"]
 
 
-def test_dict_sink_finished_spans_and_push_all(
+def test_dict_adapter_finished_spans_and_push_all(
     recorder: Recorder,
 ) -> None:
-    sink = telemetry.DictSink()
-    with telemetry.use_sink(sink):
+    collector = telemetry.DictAdapter()
+    with telemetry.use_adapters([collector]):
         with telemetry.span("done"):
             pass
         dangling = telemetry.create_span("open").stamp_start()
         dangling.push()
     # Only complete records are safe to ship.
-    assert [s.name for s in sink.finished_spans] == ["done"]
+    assert [s.name for s in collector.finished_spans] == ["done"]
 
     # The ship step: re-deliver dumped payloads where the adapters are.
-    payload = [s.model_dump(mode="json") for s in sink.finished_spans]
+    payload = [s.model_dump(mode="json") for s in collector.finished_spans]
     telemetry.push_all(payload)
     assert [s.name for s in recorder.started] == ["done"]
     assert [s.name for s in recorder.ended] == ["done"]

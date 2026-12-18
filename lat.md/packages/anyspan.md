@@ -1,6 +1,6 @@
 # anyspan
 
-Standalone telemetry library for recording spans and sending them to sinks and adapters, with one API for blocking and async Python.
+Standalone telemetry library for recording spans and sending them to adapters, with one API for blocking and async Python.
 
 Lives in [[src/anyspan]] and is exposed as the top-level package [[src/anyspan/anyspan/__init__.py|anyspan]]. It has no workspace dependencies, declares static runtime dependencies (`pydantic` and `typing-extensions`), and does not publish a `-bundle` variant.
 
@@ -8,7 +8,7 @@ Lives in [[src/anyspan]] and is exposed as the top-level package [[src/anyspan/a
 
 Blocking and async code open spans with the same plain `with`; nothing in the API awaits, so there is no separate async surface.
 
-[[src/anyspan/anyspan/_core.py]] holds the public API: [[src/anyspan/anyspan/_core.py#Span]], [[src/anyspan/anyspan/_core.py#span]], [[src/anyspan/anyspan/_core.py#create_span]], [[src/anyspan/anyspan/_core.py#register]], and [[src/anyspan/anyspan/_core.py#DictSink]]. The current span is a context variable, so each asyncio or Trio task and each thread tracks its own. Recording stays off, without reading the clock or generating random IDs, until an adapter is registered or a sink is routed.
+[[src/anyspan/anyspan/_core.py]] holds the public API: [[src/anyspan/anyspan/_core.py#Span]], [[src/anyspan/anyspan/_core.py#span]], [[src/anyspan/anyspan/_core.py#create_span]], [[src/anyspan/anyspan/_core.py#register]], [[src/anyspan/anyspan/_core.py#use_adapters]], and [[src/anyspan/anyspan/_core.py#DictAdapter]]. The current span is a context variable, so each asyncio or Trio task and each thread tracks its own. Recording stays off, without reading the clock or generating random IDs, until an adapter is active via `register` or `use_adapters`.
 
 The context managers are built with [[src/anyspan/anyspan/_scope.py#scope]]. A [[src/anyspan/anyspan/_scope.py#Scope]] is a `with` block that also decorates `def` and `async def` functions; plain `contextlib.contextmanager` would exit before an async function body runs. Durable workflows rely on this to wrap an `async def` in [[src/anyspan/anyspan/_core.py#use_time]] and [[src/anyspan/anyspan/ids.py#use_random]].
 
@@ -16,9 +16,9 @@ The context managers are built with [[src/anyspan/anyspan/_scope.py#scope]]. A [
 
 anyspan starts no thread and no task of its own: a push calls the adapters in the pushing thread, and an adapter decides how to offload slow work.
 
-[[src/anyspan/anyspan/_core.py#Span#push]] hands the span itself, without a copy, to the current sink. The default sink is [[src/anyspan/anyspan/_core.py#_RegistrySink]], which keeps one counter per open span, the number of events adapters have seen, and turns pushes into `on_span_start`, `on_span_event`, and `on_span_end` calls before the push returns. Adapter callbacks are plain `def`, must not block, and may run concurrently when several threads push; `async def` callbacks are rejected by [[src/anyspan/anyspan/_core.py#register]], which ignores an adapter object that is already registered by identity. A sink routed with [[src/anyspan/anyspan/_core.py#use_sink]] replaces the registry for that context. [[src/anyspan/anyspan/_core.py#DictSink]] copies what it keeps, because the owner goes on mutating the span.
+[[src/anyspan/anyspan/_core.py#Span#push]] hands the span itself, without a copy, to the active [[src/anyspan/anyspan/_core.py#_RegistrySink]]. The default instance drives the global list managed by [[src/anyspan/anyspan/_core.py#register]], while [[src/anyspan/anyspan/_core.py#use_adapters]] installs a fresh instance with its own adapter list and open-span counter table for that context. Each instance keeps one counter per open span (events delivered so far) and turns pushes into `on_span_start`, `on_span_event`, and `on_span_end` calls before the push returns. Adapter callbacks are plain `def`, must not block, and may run concurrently when several threads push; `async def` callbacks and uninstantiated classes are rejected by `register` and `use_adapters`, both of which deduplicate adapters by identity. [[src/anyspan/anyspan/_core.py#DictAdapter]] copies what it keeps (at start, at the last new event of a push, and at end), because the owner goes on mutating the span.
 
-[[src/anyspan/anyspan/_core.py#InlineAdapter]] supplies default callbacks that do nothing, and any object with the three callbacks is treated the same way. [[src/anyspan/anyspan/_core.py#flush]] calls `flush(timeout)` on each registered adapter that defines it, which matters only for adapters that buffer. After `os.fork`, [[src/anyspan/anyspan/ids.py]] gives the child a fresh ID generator.
+[[src/anyspan/anyspan/_core.py#InlineAdapter]] supplies default callbacks that do nothing, and any object with the three callbacks is treated the same way. [[src/anyspan/anyspan/_core.py#flush]] calls `flush(timeout)` on each active adapter that defines it, which matters only for adapters that buffer. After `os.fork`, [[src/anyspan/anyspan/ids.py]] gives the child a fresh ID generator.
 
 ## Span data and adapters
 

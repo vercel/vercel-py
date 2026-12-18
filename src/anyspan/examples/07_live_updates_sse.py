@@ -1,4 +1,4 @@
-"""Shows: A request-local sink streams span snapshots over SSE during work.
+"""Shows: A request-local adapter streams span snapshots over SSE during work.
 Code: async
 Run: uv run --frozen --with fastapi --with httpx python examples/07_live_updates_sse.py
 """
@@ -17,17 +17,20 @@ app = FastAPI()
 async def live():
     queue = asyncio.Queue()
 
-    class Updates:
-        def on_push(self, span):
-            phase = (
-                "end" if span.ended_at else "event" if span.events else "start"
-            )
-            queue.put_nowait((phase, span.model_dump(mode="json")))
+    class Updates(telemetry.InlineAdapter):
+        def on_span_start(self, span):
+            queue.put_nowait(("start", span.model_dump(mode="json")))
+
+        def on_span_event(self, span, event):
+            queue.put_nowait(("event", span.model_dump(mode="json")))
+
+        def on_span_end(self, span):
+            queue.put_nowait(("end", span.model_dump(mode="json")))
 
     async def work():
         try:
             with (
-                telemetry.use_sink(Updates()),
+                telemetry.use_adapters([Updates()]),
                 telemetry.span("answer") as span,
             ):
                 await asyncio.sleep(0.01)

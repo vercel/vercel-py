@@ -3,7 +3,7 @@ title: "Open and structure spans"
 description: "Open spans, attach typed or untyped data, shape trace trees, and keep context across streams and threads."
 ---
 
-Open spans with `with anyspan.span` or `@anyspan.span` after enabling recording via `register` or `use_sink`.
+Open spans with `with anyspan.span` or `@anyspan.span` after enabling recording via `register` or `use_adapters`.
 
 ## Open a span and record data
 
@@ -62,7 +62,7 @@ class SearchData(pydantic.BaseModel):
 
 anyspan.register_span_data(SearchData)
 
-with anyspan.use_sink(anyspan.DictSink()):
+with anyspan.use_adapters([anyspan.DictAdapter()]):
     with anyspan.span(SearchData(query="tracing")) as sp:
         sp.data.hits = 3  # set_attrs raises TypeError on typed spans
 
@@ -124,7 +124,7 @@ async def stream():
 
 
 async def main() -> None:
-    with anyspan.use_sink(anyspan.DictSink()), anyspan.span("turn"):
+    with anyspan.use_adapters([anyspan.DictAdapter()]), anyspan.span("turn"):
         async for _ in stream():
             break
 

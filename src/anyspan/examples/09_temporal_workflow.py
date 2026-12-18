@@ -29,11 +29,13 @@ class Checkout:
     @telemetry.use_random(workflow.random)
     @telemetry.use_time(workflow.time_ns)
     async def run(self) -> list[dict]:
-        sink = telemetry.DictSink()
-        with telemetry.use_sink(sink), telemetry.span("checkout"):
+        collector = telemetry.DictAdapter()
+        with telemetry.use_adapters([collector]), telemetry.span("checkout"):
             with telemetry.span("price") as span:
                 span.set_attrs(total=42)
-        spans = [span.model_dump(mode="json") for span in sink.finished_spans]
+        spans = [
+            span.model_dump(mode="json") for span in collector.finished_spans
+        ]
         await workflow.execute_activity(
             deliver, spans, start_to_close_timeout=timedelta(seconds=10)
         )

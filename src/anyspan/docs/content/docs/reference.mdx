@@ -115,7 +115,7 @@ Removes an adapter by identity without flushing.
 def is_enabled() -> bool: ...
 ```
 
-Returns `True` if an adapter is registered or a sink is active.
+Returns `True` if an adapter is active.
 
 ### `flush`
 
@@ -124,7 +124,39 @@ Returns `True` if an adapter is registered or a sink is active.
 def flush(timeout: float | None = None) -> bool: ...
 ```
 
-Calls `flush` on each registered adapter within one shared `timeout` in seconds. It blocks and returns `False` on timeout or error. See [Wait for an adapter with `flush`](./slow-adapters.mdx#wait-for-an-adapter-with-flush).
+Calls `flush` on each active adapter within one shared `timeout` in seconds. It blocks and returns `False` on timeout or error. See [Wait for an adapter with `flush`](./slow-adapters.mdx#wait-for-an-adapter-with-flush).
+
+### `use_adapters`
+
+{/* doc:signature */}
+```python
+def use_adapters(
+    adapters: Iterable[AdapterProtocol | AdapterCallable],
+) -> Scope[None]: ...
+```
+
+Replaces active adapters in this context. Pass `[]` to disable recording.
+
+### `DictAdapter`
+
+{/* doc:signature */}
+```python
+class DictAdapter(InlineAdapter):
+    spans: dict[str, Span]
+    @property
+    def finished_spans(self) -> list[Span]: ...
+```
+
+Stores deep copies. `spans` keeps first-start order. `finished_spans` keeps end order, so each child comes before its parent.
+
+### `push_all`
+
+{/* doc:signature */}
+```python
+def push_all(spans: Iterable[Span | Mapping[str, Any]]) -> None: ...
+```
+
+Pushes each `Span` or record in order. A record is `span.model_dump(mode="json")`. See [Collect and replay spans with `DictAdapter`](./when-spans-record.mdx#collect-and-replay-spans-with-dictadapter).
 
 ### `InlineAdapter`
 
@@ -179,49 +211,6 @@ class AdapterCallable(Protocol):
 ```
 
 Typing protocol for `@anyspan.adapter` classes.
-
-## Sinks
-
-### `use_sink`
-
-{/* doc:signature */}
-```python
-def use_sink(sink: Sink | None) -> Scope[None]: ...
-```
-
-Routes pushes in this context to `sink` instead of the adapters, and enables recording. `None` does nothing.
-
-### `DictSink`
-
-{/* doc:signature */}
-```python
-class DictSink:
-    spans: dict[str, Span]
-    @property
-    def finished_spans(self) -> list[Span]: ...
-    def on_push(self, span: Span, /) -> None: ...
-```
-
-Stores deep copies. `spans` keeps first-push order. `finished_spans` keeps end order, so each child comes before its parent.
-
-### `push_all`
-
-{/* doc:signature */}
-```python
-def push_all(spans: Iterable[Span | Mapping[str, Any]]) -> None: ...
-```
-
-Pushes each `Span` or record in order. A record is `span.model_dump(mode="json")`. See [Collect and replay spans with a sink](./when-spans-record.mdx#collect-and-replay-spans-with-a-sink).
-
-### `Sink`
-
-{/* doc:signature */}
-```python
-class Sink(Protocol):
-    def on_push(self, span: Span, /) -> None: ...
-```
-
-Sink protocol receiving the live span in the pushing thread.
 
 ## Determinism
 
@@ -361,9 +350,8 @@ Invalid calls and bad nesting raise at once:
 
 - `async with anyspan.span(...)`: `TypeError: 'anyspan._scope.Scope' object does not support the asynchronous context manager protocol (missed __aexit__ method) but it supports the context manager protocol. Did you mean to use 'with'?`
 - Decorating a generator function: `TypeError: cannot decorate generator function '<name>'; open the span or context with 'with' inside the generator instead`
-- `register` bad callback: `TypeError: anyspan.register requires plain def callbacks, not async def: <name>; decorate generator classes with @adapter`
+- `register` / `use_adapters` bad callback: `TypeError: <caller> requires plain def callbacks, not async def: <name>; decorate generator classes with @adapter`
 - `unregister` missing: `ValueError: adapter is not registered`
-- `use_sink` bad `on_push`: `TypeError: anyspan.use_sink requires a sink with a plain def on_push, not async def`
 - `create_span` bad `parent`: `TypeError: anyspan.create_span parent must be an anyspan.Span`
 - `use_span` non-`Span`: `TypeError: anyspan.use_span requires an anyspan.Span`
 - `push_all` bare `SpanRecord`: `TypeError: anyspan.push_all requires local spans or dumped data`
@@ -375,10 +363,9 @@ Invalid calls and bad nesting raise at once:
 - `@adapter` existing adapter class: `TypeError: <Class> is already an adapter in anyspan`
 - Out-of-order / cross-task close: `RuntimeError: span '<name>' closed out of order: it is not the current span at close, or was closed in a different task than it was opened in. A span that sets itself as current must be closed innermost-first in the opening task; open overlapping spans with set_as_current=False.`
 
-Adapter and sink errors at run time only log:
+Adapter errors at run time only log:
 
 - Adapter callback raises: `ERROR:anyspan:telemetry adapter <adapter> raised`
 - Adapter `flush` raises, and `flush` returns `False`: `ERROR:anyspan:telemetry adapter <adapter> raised in flush`
 - Generator yields after end: `ERROR:anyspan:telemetry adapter adapter('<name>') raised` with `RuntimeError: adapter generator yielded again after span end`
-- Sink `on_push` raises: `ERROR:anyspan:telemetry sink <sink> raised in on_push`
 - `OtelAdapter` continues a remote trace with a non-SDK provider, logged once: `WARNING:anyspan.otel:otel adapter: continuing a trace from another process needs an SDK tracer provider to control span ids; ids will not line up across processes`

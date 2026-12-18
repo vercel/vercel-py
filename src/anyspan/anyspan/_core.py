@@ -1,4 +1,4 @@
-"""Telemetry API: spans, sinks, and adapters.
+"""Telemetry API: spans and adapters.
 
 :class:`Span` is a record of work. It carries ids, timestamps, parent id, and
 work-specific data::
@@ -39,12 +39,12 @@ ways to open a span.  Use the first one that fits.
 
 3. The manual API, when you need to set fields before the span starts or
    to control each push.  :func:`create_span` makes the span,
-   :meth:`Span.push` hands it to the current *sink*, and
+   :meth:`Span.push` hands it to the active adapters, and
    ``try``/``finally`` makes sure that the span ends::
 
     sp = anyspan.create_span("turn")         # identity only, reports nothing
     sp.set_attrs(session=sid)
-    sp.stamp_start().push()                  # visible to sinks/adapters
+    sp.stamp_start().push()                  # visible to adapters
     error = None
     try:
         with anyspan.use_span(sp):           # children parent under it
@@ -92,14 +92,11 @@ define ``flush(timeout=None)`` so :func:`flush` can wait for it.
 :func:`adapter` builds an adapter from a generator function or
 class, using the pytest fixture-style trick.
 
-A :class:`Sink` is what sits *before* the adapters and routes spans.
-It exists, again, because of the durable execution case: the user can control
-whether spans in the current context get sent to telemetry adapters, collected
-into a list to be pushed later, or discarded.
+:func:`use_adapters` overrides the active adapters in the current context,
+for example to collect spans into a :class:`DictAdapter` inside a durable
+workflow or test, or to disable recording with ``use_adapters([])``.
 
-:func:`use_sink` sets the current sink.
-
-If telemetry is off, i.e. no adapters registered and no sink used, the module
+If telemetry is off, i.e. no adapters are active, the module
 doesn't use random or read the clock.
 
 A :class:`SpanEvent` is a named, timestamped milestone inside a span's
@@ -141,45 +138,24 @@ from .data import (
 
 
 class Span(data.SpanRecord[data.DataT_co]):
-    """A span record that can be pushed to the current sink."""
+    """A span record that can be pushed to the active adapters."""
 
     def push(self) -> None:
-        """Hand this span to the current sink.
+        """Hand this span to the active adapters.
 
-        The default sink calls the registered adapters (see
-        :func:`register`) before this returns; :func:`use_sink` reroutes
-        pushes within a context.  The sink gets the span itself, not a
-        copy, so keep mutating and push again as the work progresses. The
-        last push with ``ended_at`` set is the complete record.
+        By default this calls the registered adapters (see
+        :func:`register`) before returning; :func:`use_adapters`
+        overrides which adapters receive pushes within a context.
+        Adapters get the span itself, not a copy, so keep mutating and
+        push again as the work progresses. The last push with
+        ``ended_at`` set is the complete record.
 
-        Telemetry never kills the run: a sink (or adapter) failure is
-        logged and swallowed.
+        Telemetry never kills the run: an adapter failure is logged and
+        swallowed.
         """
         if not self.id:
             return  # noop: telemetry was off at creation
-        sink = _current_sink.get() or _registry_sink
-        try:
-            sink.on_push(self)
-        except Exception:
-            logger.exception("telemetry sink %r raised in on_push", sink)
-
-
-class Sink(Protocol):
-    """Where :meth:`Span.push` sends spans.
-
-    ``push`` calls the sink in the pushing thread and passes the span
-    itself.  Read what you need before you return, and copy the span
-    (``span.model_copy(deep=True)``) if you keep it: the code that owns
-    it goes on changing it.
-    """
-
-    def on_push(self, span: Span, /) -> None:
-        """Receive the span at each :meth:`Span.push`.
-
-        :meth:`Span.push` logs an exception that this method raises and
-        does not raise it again.
-        """
-        ...
+        (_current_sink.get() or _registry_sink).on_push(self)
 
 
 @runtime_checkable
@@ -198,8 +174,8 @@ class AdapterProtocol(Protocol):
     def on_span_start(self, span: Span, /) -> None:
         """Handle the first push of ``span`` that has ``started_at`` set.
 
-        The default sink logs an exception that a callback raises, and
-        the other adapters still get the span.
+        An exception that a callback raises is logged, and the other
+        adapters still get the span.
         """
         ...
 
@@ -210,8 +186,8 @@ class AdapterProtocol(Protocol):
     def on_span_end(self, span: Span, /) -> None:
         """Handle the first push of ``span`` that has ``ended_at`` set.
 
-        The default sink then forgets the span. A later push of the same
-        finished span delivers it again, from :meth:`on_span_start`.
+        The span is then forgotten. A later push of the same finished
+        span delivers it again, from :meth:`on_span_start`.
         """
         ...
 
@@ -221,7 +197,7 @@ class AdapterCallable(Protocol):
 
     Static-typing companion to :class:`AdapterProtocol`: checkers don't
     see the callbacks :func:`adapter` mixes into a decorated class, so
-    :func:`register` accepts this shape as well.
+    :func:`register` and :func:`use_adapters` accept this shape as well.
     """
 
     def __call__(self, span: Span, /) -> Generator[None, Any, None] | None:
@@ -229,55 +205,37 @@ class AdapterCallable(Protocol):
         ...
 
 
-class DictSink:
-    """A sink that keeps the latest snapshot of every span pushed to it.
-
-    ``spans`` maps span id to the most recent snapshot, in first-push
-    order.  Scoop the complete ones out as data (:attr:`finished_spans`) and
-    re-push them where the real sink is available::
-
-        sink = DictSink()
-        with use_sink(sink):
-            ...  # replayed / suspendable code
-        payload = [s.model_dump(mode="json") for s in sink.finished_spans]
-
-        # elsewhere (a workflow step, another process):
-        push_all(payload)
-    """
-
-    def __init__(self) -> None:
-        self.spans: dict[str, Span] = {}
-        self._ended: dict[str, None] = {}
-
-    def on_push(self, span: Span, /) -> None:
-        """Keep a copy of ``span`` as the latest snapshot for its id."""
-        span = span.model_copy(deep=True)
-        self.spans[span.id] = span
-        if span.ended_at is not None:
-            self._ended.setdefault(span.id)
-
-    @property
-    def finished_spans(self) -> list[Span]:
-        """Ended spans, in the order of their first push with an end time."""
-        return [
-            s
-            for i in self._ended
-            if (s := self.spans.get(i)) is not None and s.ended_at is not None
-        ]
-
-
 _adapters: list[AdapterProtocol] = []
 _current: contextvars.ContextVar[Span | None] = contextvars.ContextVar(
     "anyspan_current", default=None
 )
-_current_sink: contextvars.ContextVar[Sink | None] = contextvars.ContextVar(
-    "anyspan_sink", default=None
+_current_sink: contextvars.ContextVar[_RegistrySink | None] = (
+    contextvars.ContextVar("anyspan_adapters", default=None)
 )
 
 
 def current_span() -> Span | None:
     """Return the current span of this task or thread, or None."""
     return _current.get()
+
+
+def _validate_adapter(
+    adapter: AdapterProtocol | AdapterCallable,
+    caller: str,
+) -> AdapterProtocol:
+    for name in ("on_span_start", "on_span_event", "on_span_end"):
+        method = getattr(adapter, name, None)
+        if (
+            not callable(method)
+            or inspect.iscoroutinefunction(method)
+            or inspect.isasyncgenfunction(method)
+        ):
+            raise TypeError(
+                f"{caller} requires plain def callbacks, "
+                f"not async def: {name}; "
+                "decorate generator classes with @adapter"
+            )
+    return cast("AdapterProtocol", adapter)
 
 
 def register(
@@ -288,21 +246,10 @@ def register(
     Registering an adapter object that is already registered does
     nothing.
     """
-    for name in ("on_span_start", "on_span_event", "on_span_end"):
-        method = getattr(adapter, name, None)
-        if (
-            not callable(method)
-            or inspect.iscoroutinefunction(method)
-            or inspect.isasyncgenfunction(method)
-        ):
-            raise TypeError(
-                "anyspan.register requires plain def callbacks, "
-                f"not async def: {name}; "
-                "decorate generator classes with @adapter"
-            )
-    if any(entry is adapter for entry in _adapters):
+    validated = _validate_adapter(adapter, "anyspan.register")
+    if any(entry is validated for entry in _adapters):
         return
-    _adapters.append(cast("AdapterProtocol", adapter))
+    _adapters.append(validated)
 
 
 def unregister(
@@ -317,12 +264,8 @@ def unregister(
 
 
 def is_enabled() -> bool:
-    """Whether anything is listening for spans.
-
-    True when a sink is routed with :func:`use_sink` or at least one
-    adapter is registered.
-    """
-    return _current_sink.get() is not None or bool(_adapters)
+    """Whether any active adapter is listening for spans."""
+    return bool((_current_sink.get() or _registry_sink)._adapters)
 
 
 @overload
@@ -447,9 +390,9 @@ def use_span(span_: Span | None) -> Generator[None, None, None]:
 
     ``None`` is a no-op.
 
-    ``use_span`` does not turn recording on. With no adapter registered
-    and no sink routed, a span opened inside gets an empty
-    ``id`` and ``trace_id`` and reports nothing::
+    ``use_span`` does not turn recording on. With no adapter active,
+    a span opened inside gets an empty ``id`` and ``trace_id`` and
+    reports nothing::
 
         with anyspan.use_span(turn_span):
             with anyspan.span("child") as child:
@@ -467,37 +410,31 @@ def use_span(span_: Span | None) -> Generator[None, None, None]:
         _current.reset(token)
 
 
-# sinks are used to control where spans go within the current context.
-# that could be the adapter registry (so they immediately get sent to the
-# observability backend; or it could be a DictSink that allows us to defer
-# sending them until later.
+def use_adapters(
+    adapters: Iterable[AdapterProtocol | AdapterCallable],
+) -> Scope[None]:
+    """Route span pushes to ``adapters`` within this context.
+
+    Replaces the registered adapters and any outer ``use_adapters`` in
+    this context. Works as a ``with`` block or as a decorator on ``def``
+    and ``async def``. Inside a durable workflow body where side effects
+    are not allowed, route to a :class:`DictAdapter` instead and
+    re-push the collected spans from a step / activity. Pass ``[]`` to
+    disable recording in this context.
+    """
+    entries: list[AdapterProtocol] = []
+    for item in adapters:
+        validated = _validate_adapter(item, "anyspan.use_adapters")
+        if not any(existing is validated for existing in entries):
+            entries.append(validated)
+    return _use_adapters_impl(entries)
 
 
 @scope
-def use_sink(sink: Sink | None) -> Generator[None, None, None]:
-    """Route span pushes to ``sink`` within this context.
-
-    The default (outside any ``use_sink``) is the adapter registry.
-    Inside a durable workflow body where side effects are not allowed, you
-    can route to a :class:`DictSink` instead and re-push the collected spans
-    from a step / activity.
-
-    ``None`` is a no-op.
-    """
-    if sink is None:
-        yield
-        return
-    method = getattr(sink, "on_push", None)
-    if (
-        not callable(method)
-        or inspect.iscoroutinefunction(method)
-        or inspect.isasyncgenfunction(method)
-    ):
-        raise TypeError(
-            "anyspan.use_sink requires a sink with a plain def on_push, "
-            "not async def"
-        )
-    token = _current_sink.set(sink)
+def _use_adapters_impl(
+    entries: list[AdapterProtocol],
+) -> Generator[None, None, None]:
+    token = _current_sink.set(_RegistrySink(entries))
     try:
         yield
     finally:
@@ -507,7 +444,7 @@ def use_sink(sink: Sink | None) -> Generator[None, None, None]:
 def push_all(spans: Iterable[Span | Mapping[str, Any]]) -> None:
     """Push each span, in order; dumped spans are validated first.
 
-    This is a utility that can be used with :class:`DictSink` to push
+    This is a utility that can be used with :class:`DictAdapter` to push
     a bunch of collected spans all at once::
 
         push_all(payload)
@@ -522,13 +459,13 @@ def push_all(spans: Iterable[Span | Mapping[str, Any]]) -> None:
 
 
 def flush(timeout: float | None = None) -> bool:
-    """Wait for the adapters that buffer to deliver what they hold.
+    """Wait for the active adapters that buffer to deliver what they hold.
 
     Adapters are called before a push returns, so most code never needs
     this.  It matters for an adapter that hands spans on to something
     else, such as an OpenTelemetry batch processor: call it before a
     serverless invocation returns, or in a test before reading what such
-    an adapter recorded.  It calls ``flush(timeout)`` on each registered
+    an adapter recorded.  It calls ``flush(timeout)`` on each active
     adapter that has one.
 
     It blocks the calling thread.  In async code, await it in a worker
@@ -542,7 +479,7 @@ def flush(timeout: float | None = None) -> bool:
     """
     deadline = None if timeout is None else time.monotonic() + timeout
     flushed = True
-    for entry in list(_adapters):
+    for entry in list((_current_sink.get() or _registry_sink)._adapters):
         flush_entry = getattr(entry, "flush", None)
         if flush_entry is None:
             continue
@@ -559,7 +496,7 @@ def flush(timeout: float | None = None) -> bool:
 
 
 class _RegistrySink:
-    """The default sink: drives registered adapters.
+    """Drives a list of adapters from pushed span snapshots.
 
     Translates a stream of span snapshots into
     ``on_span_start`` / ``on_span_event`` / ``on_span_end`` callbacks.
@@ -578,9 +515,20 @@ class _RegistrySink:
       re-delivers it in full.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, adapters: list[AdapterProtocol]) -> None:
+        self._adapters = adapters
         # The number of events of each open span that adapters have seen.
         self._seen: dict[str, int] = {}
+
+    def _dispatch(
+        self,
+        call: Callable[[AdapterProtocol], None],
+    ) -> None:
+        for entry in list(self._adapters):
+            try:
+                call(entry)
+            except Exception:
+                logger.exception("telemetry adapter %r raised", entry)
 
     def on_push(self, span: Span, /) -> None:
         if span.started_at is None:
@@ -591,32 +539,19 @@ class _RegistrySink:
         # inside one of them does not deliver the same thing twice.
         self._seen[span.id] = len(span.events)
         if seen is None:
-            _dispatch(lambda a: a.on_span_start(span))
+            self._dispatch(lambda a: a.on_span_start(span))
         for event in fresh:
             # the default binds `event` now; a plain lambda would trip B023
             def call(a: AdapterProtocol, ev: SpanEvent = event) -> None:
                 return a.on_span_event(span, ev)
 
-            _dispatch(call)
+            self._dispatch(call)
         if span.ended_at is not None:
             self._seen.pop(span.id, None)
-            _dispatch(lambda a: a.on_span_end(span))
+            self._dispatch(lambda a: a.on_span_end(span))
 
 
-_registry_sink = _RegistrySink()
-
-
-# adapter registry utilities
-
-
-def _dispatch(
-    call: Callable[[AdapterProtocol], None],
-) -> None:
-    for entry in list(_adapters):
-        try:
-            call(entry)
-        except Exception:
-            logger.exception("telemetry adapter %r raised", entry)
+_registry_sink = _RegistrySink(_adapters)
 
 
 @overload
@@ -772,6 +707,53 @@ class InlineAdapter(AdapterProtocol):
 
     def on_span_end(self, span: Span, /) -> None:
         """Handle the end of ``span``."""
+
+
+class DictAdapter(InlineAdapter):
+    """An adapter that keeps the latest snapshot of every span it sees.
+
+    ``spans`` maps span id to the most recent snapshot, in first-start
+    order.  Scoop the complete ones out as data (:attr:`finished_spans`) and
+    re-push them where the registered adapters are::
+
+        collector = DictAdapter()
+        with use_adapters([collector]):
+            ...  # replayed / suspendable code
+        payload = [s.model_dump(mode="json") for s in collector.finished_spans]
+
+        # elsewhere (a workflow step, another process):
+        push_all(payload)
+    """
+
+    def __init__(self) -> None:
+        self.spans: dict[str, Span] = {}
+        self._ended: dict[str, None] = {}
+
+    def _record(self, span: Span) -> None:
+        self.spans[span.id] = span.model_copy(deep=True)
+
+    def on_span_start(self, span: Span, /) -> None:
+        """Keep a copy of ``span`` at start."""
+        self._record(span)
+
+    def on_span_event(self, span: Span, event: SpanEvent, /) -> None:
+        """Update the stored copy of ``span`` at the last event of a push."""
+        if event is span.events[-1]:
+            self._record(span)
+
+    def on_span_end(self, span: Span, /) -> None:
+        """Keep a final copy of ``span`` and record its end order."""
+        self._record(span)
+        self._ended.setdefault(span.id)
+
+    @property
+    def finished_spans(self) -> list[Span]:
+        """Ended spans, in the order of their first end."""
+        return [
+            s
+            for i in self._ended
+            if (s := self.spans.get(i)) is not None and s.ended_at is not None
+        ]
 
 
 class AdapterMixin(InlineAdapter):

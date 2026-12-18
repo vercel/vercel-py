@@ -1,6 +1,6 @@
 {
   "name": "anyspan-docs",
-  "description": "Spans, sinks, and telemetry adapters for async and blocking Python",
+  "description": "Spans and telemetry adapters for async and blocking Python",
   "version": "0.0.0",
   "private": true,
   "scripts": {

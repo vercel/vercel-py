@@ -21,12 +21,12 @@ import anyspan
 {/* doc:before-after */}
 ```python
 # before
-async with anyspan.span("answer"), anyspan.use_sink(sink):
+async with anyspan.span("answer"), anyspan.use_sink(anyspan.DictSink()):
     async with anyspan.use_time(clock), anyspan.use_random(rng):
         ...
 
 # after
-with anyspan.span("answer"), anyspan.use_sink(sink):
+with anyspan.span("answer"), anyspan.use_adapters([anyspan.DictAdapter()]):
     with anyspan.use_time(clock), anyspan.use_random(rng):
         ...
 ```
@@ -46,9 +46,9 @@ span.push()
 anyspan.push_all(records)
 ```
 
-## Write adapters and sinks with `def`
+## Write adapters with `def`
 
-An adapter and a sink now get the live span. Copy it before you keep it or send it to another thread:
+An adapter now gets the live span. Copy it before you keep it or send it to another thread:
 
 {/* doc:before-after */}
 ```python
@@ -87,8 +87,10 @@ class Collector:
     async def on_push(self, span): ...
 
 # after
-class Collector:
-    def on_push(self, span): ...
+class Collector(anyspan.InlineAdapter):
+    def on_span_start(self, span): ...
+    def on_span_event(self, span, event): ...
+    def on_span_end(self, span): ...
 ```
 
 For a slow or async backend, copy a recipe from [Send spans to slow backends](./slow-adapters.mdx).
