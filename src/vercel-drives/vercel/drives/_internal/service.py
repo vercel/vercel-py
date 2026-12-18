@@ -29,6 +29,7 @@ from vercel.drives._internal.options import (
 
 if TYPE_CHECKING:
     from vercel._internal.core.session import SdkSession, SyncSdkSession
+    from vercel.drives._internal.filesystem import FilesystemCore
 
 
 def _check_name(name: str, label: str) -> str:
@@ -54,6 +55,21 @@ class DriveService:
         self._api_client = api_client
         self._ensure_open = ensure_open
         self._region = region
+
+    def filesystem(self, drive: str, *, project_id: str) -> "FilesystemCore":
+        """Create filesystem operations bound to a project-local Drive name."""
+        from vercel.drives._internal.filesystem import FilesystemCore
+        from vercel.drives._internal.fs_api import DriveFilesystemAPI
+
+        return FilesystemCore(
+            DriveFilesystemAPI(
+                self._api_client,
+                self._ensure_open,
+                _check_name(drive, "drive"),
+                project_id=project_id,
+            ),
+            self.response_error,
+        )
 
     @property
     def region(self) -> RegionInput:
