@@ -10,7 +10,9 @@ Lookup prefers ambient sources and refreshes from the Vercel CLI only in a linke
 
 [[src/vercel-oidc/vercel/oidc/token.py#get_vercel_oidc_token_from_context]] checks the request header, then `VERCEL_OIDC_TOKEN`, then the file named by `VERCEL_OIDC_TOKEN_FILE`. A header token is cached and reused while it is unexpired, so a later call in a different context still finds a token.
 
-[[src/vercel-oidc/vercel/oidc/token.py#get_vercel_oidc_token]] goes further when the ambient token is missing or expired. If a `.vercel` project link exists and the per-project disk cache is stale or empty, it asks `vercel project token` for a fresh token, caches the result, and exports it as `VERCEL_OIDC_TOKEN`. Only a missing CLI or an unsupported command allows the legacy `auth.json` exchange, and DPoP and keyring logins never use that fallback. Without a project link it fails with an actionable error instead of guessing.
+[[src/vercel-oidc/vercel/oidc/token.py#get_vercel_oidc_token]] goes further when the ambient token is missing or expired. If a `.vercel` project link exists and the per-project disk cache is stale or empty, it asks `vercel project token` for a fresh token and validates its JWT payload before caching it or exporting it as `VERCEL_OIDC_TOKEN`. Without a project link it fails with an actionable error.
+
+Like the JS SDK, it falls back to the legacy `auth.json` exchange only for file-backed logins with a bearer token, and only when the CLI is missing or exits with a positive nonzero status. DPoP and keyring logins, signal termination, timeouts, other execution errors, and malformed output from a zero exit never trigger fallback.
 
 The file source is re-read shortly before the cached token expires and backs off after a failed read, so a rotating file does not cause a read on every call.
 

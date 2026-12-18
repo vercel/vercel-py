@@ -303,6 +303,34 @@ async def test_refresh_rejects_invalid_cli_output_without_fallback(
     assert not legacy_http.called
 
 
+@pytest.mark.parametrize(
+    "invalid_token",
+    [
+        pytest.param("not-a-jwt", id="unparseable-jwt"),
+        pytest.param(f"header.{b64url(b'{}')}.signature", id="missing-expiration"),
+    ],
+)
+async def test_refresh_retries_after_invalid_cli_jwt(
+    get_token: Callable[[], Awaitable[str]],
+    legacy_http: Route,
+    oidc_token: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    invalid_token: str,
+) -> None:
+    monkeypatch.delenv("VERCEL_OIDC_TOKEN")
+    _install_cli(tmp_path, stdout=json.dumps({"token": invalid_token}))
+
+    with pytest.raises(VercelOidcTokenError, match="invalid OIDC token"):
+        await get_token()
+    assert "VERCEL_OIDC_TOKEN" not in os.environ
+    assert load_token("prj_123") is None
+
+    _install_cli(tmp_path, stdout=json.dumps({"token": oidc_token}))
+    assert await get_token() == oidc_token
+    assert not legacy_http.called
+
+
 async def test_refresh_does_not_fall_back_on_signal(
     get_token: Callable[[], Awaitable[str]], legacy_http: Route, tmp_path: Path
 ) -> None:

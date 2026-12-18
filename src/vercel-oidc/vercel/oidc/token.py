@@ -311,6 +311,19 @@ def _get_cli_oidc_token(project: ProjectInfo) -> VercelTokenResponse:
     token = data.get("token") if isinstance(data, dict) else None
     if not isinstance(token, str) or not token.strip() or "\0" in token:
         raise VercelOidcTokenError("`vercel project token` did not return a valid token string")
+    try:
+        payload = get_token_payload(token)
+        exp = payload.get("exp") if isinstance(payload, dict) else None
+        if (
+            isinstance(exp, bool)
+            or not isinstance(exp, (int, float))
+            or not math.isfinite(exp * 1000)
+        ):
+            raise ValueError("Invalid expiration claim")
+    except (ValueError, OverflowError):
+        raise VercelOidcTokenError(
+            "`vercel project token` returned an invalid OIDC token"
+        ) from None
     return VercelTokenResponse(token=token)
 
 
