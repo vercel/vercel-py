@@ -3,11 +3,11 @@ title: "Control recording, active adapters, and workflows"
 description: "Control when spans record, collect spans with DictAdapter, and make durable workflow spans deterministic."
 ---
 
-Recording stays off until an adapter is active via `register` or `use_adapters`, reading no clock and no random generator.
+Recording is off by default and turns on only while at least one adapter is active through [`register`](./reference.mdx#register) or [`use_adapters`](./reference.mdx#use_adapters). While recording is off, `anyspan` skips clock reads, ID generation, and adapter calls, so spans return empty no-op records.
 
 ## Check whether recording is on
 
-`register` enables recording globally, `use_adapters` sets active adapters per context, and `use_span` sets only the parent:
+[`register`](./reference.mdx#register) enables recording process-wide, [`use_adapters`](./reference.mdx#use_adapters) replaces the active adapters inside one block, and [`use_span`](./reference.mdx#use_span) sets only the parent span. [`DictAdapter`](./reference.mdx#dictadapter) stores deep copies of spans in memory instead of sending them to an external backend:
 
 ```python
 import anyspan
@@ -45,7 +45,7 @@ with use_adapters + use_span: trace_1 span_1
 
 ## Collect and replay spans with `DictAdapter`
 
-`use_adapters(adapters)` replaces registered adapters in this context. Collect deep copies in `DictAdapter` and replay `finished_spans` (end order, children before parent) with `push_all`:
+[`use_adapters`](./reference.mdx#use_adapters) routes pushes inside a block to its adapter list instead of registered adapters. Collect deep copies in [`DictAdapter`](./reference.mdx#dictadapter) and replay `finished_spans` in end order, children before parent, with [`push_all`](./reference.mdx#push_all):
 
 ```python
 import anyspan

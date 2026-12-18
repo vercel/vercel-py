@@ -3,7 +3,7 @@ title: "Open and structure spans"
 description: "Open spans, attach typed or untyped data, shape trace trees, and keep context across streams and threads."
 ---
 
-Open spans with `with anyspan.span` or `@anyspan.span` after enabling recording via `register` or `use_adapters`.
+Open spans with `with anyspan.span` or `@anyspan.span` after turning recording on with [`register`](./reference.mdx#register) globally or [`use_adapters`](./reference.mdx#use_adapters) for one block. Examples below pass [`DictAdapter`](./reference.mdx#dictadapter) to `use_adapters` to record spans in memory without printing.
 
 ## Open a span and record data
 
@@ -14,7 +14,7 @@ import anyspan
 from anyspan.utils.console import ConsoleAdapter
 
 
-@anyspan.span("embed")  # decorates def and async def
+@anyspan.span("embed")  # decorates def and async def, not generators
 def embed(text: str) -> int:
     return len(text)
 
@@ -109,7 +109,7 @@ request  0.00s
 
 ## Wrap a stream
 
-Current spans must close innermost-first in their opening task and thread. Breaking out of an async generator leaves its span current and raises `RuntimeError`:
+`@anyspan.span` raises `TypeError` on a generator function, so open the span with `with` inside the generator. Current spans must close innermost-first in their opening task and thread. Breaking out of an async generator leaves its span current and raises `RuntimeError`:
 
 {/* doc:raises RuntimeError */}
 ```python
@@ -206,16 +206,16 @@ session  0.00s
 └─ turn  0.00s
 ```
 
-Use `create_span` with `try` and `finally` to set `trace_attrs` before start or control pushes:
+Use the manual API when you must set fields such as `trace_attrs` before `on_span_start` runs, or control each push. [`create_span`](./reference.mdx#create_span) allocates the span without starting it, `stamp_start().push()` reports its start, [`use_span`](./reference.mdx#use_span) makes it current for child spans, and `stamp_end(error=error).push()` in `finally` reports its end:
 
 ```python
 import anyspan
 from anyspan.utils.console import ConsoleAdapter
 
 anyspan.register(ConsoleAdapter())
-span = anyspan.create_span("turn")
+span = anyspan.create_span("turn")  # allocates IDs only, reports nothing
 span.trace_attrs["request_id"] = "req_1"  # children copy it
-span.stamp_start().push()
+span.stamp_start().push()  # sets started_at and notifies adapters
 error: BaseException | None = None
 try:
     with anyspan.use_span(span), anyspan.span("step"):
@@ -223,7 +223,7 @@ try:
 except ValueError as exc:  # catch BaseException and re-raise in production
     error = exc
 finally:
-    span.stamp_end(error=error).push()
+    span.stamp_end(error=error).push()  # sets ended_at and notifies adapters
 ```
 
 ```text

@@ -3,11 +3,15 @@ title: "Write an adapter"
 description: "Send spans to your backend with a class or generator adapter."
 ---
 
-Adapters run inline in the pushing thread through three plain `def` callbacks: `on_span_start`, `on_span_event`, and `on_span_end`.
+Adapters run inline in the pushing thread through three plain `def` callbacks defined by [`AdapterProtocol`](./reference.mdx#adapterprotocol):
+
+- `on_span_start(span)` runs on the first push after `started_at` is set and receives the live `Span`.
+- `on_span_event(span, event)` runs for each new [`SpanEvent`](./reference.mdx#spanevent) on a push and receives the live `Span` and that event.
+- `on_span_end(span)` runs on the first push after `ended_at` is set and receives the finished `Span`.
 
 ## Write a class adapter
 
-Subclass `InlineAdapter`, or define all three callbacks on any class. Callbacks get the live `Span` read-only, must not block, and can run concurrently across threads:
+Subclass [`InlineAdapter`](./reference.mdx#inlineadapter), or define all three callbacks on any class. Callbacks get the span itself, not a copy. Read it, do not change it, and copy it if you keep it. Callbacks must not block, and several threads can call them at once:
 
 ```python
 import json
@@ -45,7 +49,7 @@ with open("spans.jsonl") as file:
 
 ## Write a generator adapter
 
-Decorate a sync generator function or a class with a sync generator `__call__` using `@anyspan.adapter`:
+A generator adapter runs one sync generator per span instead of three callbacks, so local variables and `with` blocks stay alive from start to end. Pick [`@anyspan.adapter`](./reference.mdx#adapter) over a class adapter when wrapping a vendor SDK `with` block or keeping per-span state without a map of open spans:
 
 ```python
 import anyspan
@@ -95,7 +99,7 @@ vendor: charge
 
 See [`examples/04_braintrust_adapter.py`](https://github.com/vercel/vercel-py/blob/main/src/anyspan/examples/04_braintrust_adapter.py) for wrapping a vendor SDK.
 
-## Isolate adapter failures
+## Adapter failures stay isolated
 
 Exceptions in callbacks log to logger `anyspan` while remaining adapters still run:
 
@@ -123,40 +127,6 @@ with anyspan.span("checkout"):
 ```text
 ERROR:anyspan:telemetry adapter <__main__.BrokenAdapter object at 0x<addr>> raised (RuntimeError: collector unavailable)
 good adapter got: checkout
-```
-
-## Get trace attributes at span start
-
-`trace_attrs` set inside `with anyspan.span` aren't present at `on_span_start`. Use `create_span` before `stamp_start().push()`:
-
-```python
-import anyspan
-
-
-class StartPrinter(anyspan.InlineAdapter):
-    def on_span_start(self, span: anyspan.Span) -> None:
-        print("start:", span.name, span.trace_attrs)
-
-
-anyspan.register(StartPrinter())
-
-with anyspan.span("late") as span:
-    span.trace_attrs["request_id"] = "req_1"
-
-root = anyspan.create_span("request")
-root.trace_attrs["request_id"] = "req_2"
-root.stamp_start().push()
-try:
-    with anyspan.use_span(root), anyspan.span("child"):
-        pass
-finally:
-    root.stamp_end().push()
-```
-
-```text
-start: late {}
-start: request {'request_id': 'req_2'}
-start: child {'request_id': 'req_2'}
 ```
 
 ## Customize `ConsoleAdapter`
