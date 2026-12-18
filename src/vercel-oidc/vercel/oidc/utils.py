@@ -4,6 +4,7 @@ import base64
 import json
 import os
 import sys
+from pathlib import Path
 from typing import Any
 
 from .types import ProjectInfo, VercelTokenResponse
@@ -24,28 +25,80 @@ def _user_data_dir() -> str | None:
         return None
 
 
-def get_vercel_data_dir() -> str | None:
-    base = _user_data_dir()
-    if not base:
-        return None
-    return os.path.join(base, "com.vercel.cli")
+def get_vercel_data_dir() -> Path:
+    home = Path.home()
+    xdg_home = os.environ.get("XDG_DATA_HOME")
+    app_data = Path(os.environ.get("APPDATA") or home / "AppData" / "Roaming")
+    windows = sys.platform == "win32"
+    if xdg_home:
+        primary = Path(xdg_home) / "com.vercel.cli"
+    elif windows:
+        primary = app_data / "com.vercel.cli" / "Data"
+    else:
+        primary = Path(_user_data_dir() or home) / "com.vercel.cli"
+
+    shared = [Path(path) for path in os.environ.get("XDG_DATA_DIRS", "").split(os.pathsep) if path]
+    candidates = [primary, *(path / "com.vercel.cli" for path in shared)]
+    if windows and not xdg_home:
+        candidates.append(app_data / "xdg.data" / "com.vercel.cli")
+    candidates.append(home / ".now")
+    candidates.append(
+        app_data / "now" / "Data" if windows and not xdg_home else primary.with_name("now")
+    )
+    candidates.extend(path / "now" for path in shared)
+    if windows and (local_app_data := os.environ.get("LOCALAPPDATA")):
+        candidates.append(Path(local_app_data) / "com.vercel.cli")
+    return next((path for path in candidates if path.is_dir()), primary)
 
 
-def get_vercel_cli_token() -> str | None:
-    data_dir = get_vercel_data_dir()
-    if not data_dir:
-        return None
-    token_path = os.path.join(data_dir, "auth.json")
-    if not os.path.exists(token_path):
-        return None
+def _read_cli_config(path: Path) -> dict[str, Any]:
     try:
-        with open(token_path, encoding="utf-8") as f:
-            data = json.load(f)
-        token = data.get("token")
-        if isinstance(token, str) and token:
-            return token
-        return None
-    except Exception:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return {}
+    if not isinstance(data, dict):
+        raise ValueError(f"Expected a JSON object in {path}")
+    return data
+
+
+def requires_cli_login(data_dir: Path) -> bool:
+    dpop_flag = os.environ.get("__VERCEL_FF_DPOP")
+    override = os.environ.get("VERCEL_TOKEN_STORAGE")
+    if dpop_flag == "1" or override == "keyring":
+        return True
+
+    config = (
+        _read_cli_config(data_dir / "config.json") if override is None or dpop_flag != "0" else {}
+    )
+    configured_storage = config.get("credStorage", "file")
+    if configured_storage not in ("file", "keyring", "auto"):
+        raise ValueError(
+            "Invalid credStorage in Vercel CLI config: expected file, keyring, or auto"
+        )
+    storage = override if override is not None else configured_storage
+    if storage not in ("file", "keyring", "auto"):
+        raise ValueError("Invalid VERCEL_TOKEN_STORAGE: expected file, keyring, or auto")
+    saved_dpop = config.get("dpopLogin", False)
+    if not isinstance(saved_dpop, bool):
+        raise ValueError("Invalid dpopLogin in Vercel CLI config: expected a boolean")
+    if storage == "keyring" or (dpop_flag != "0" and saved_dpop):
+        return True
+    if storage == "auto":
+        try:
+            auth = _read_cli_config(data_dir / "auth.json")
+        except (OSError, ValueError):
+            return True
+        return not any(
+            isinstance(auth.get(key), str) and auth[key] for key in ("token", "refreshToken")
+        )
+    return False
+
+
+def get_vercel_cli_token(data_dir: Path) -> str | None:
+    try:
+        token = _read_cli_config(data_dir / "auth.json").get("token")
+        return token if isinstance(token, str) and token else None
+    except (OSError, ValueError):
         return None
 
 

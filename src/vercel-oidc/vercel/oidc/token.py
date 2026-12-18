@@ -1,25 +1,33 @@
 from __future__ import annotations
 
+import errno
+import json
 import math
 import os
+import re
+import subprocess
+import sys
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol, runtime_checkable
 
 import httpx2 as httpx
 from anyio import to_thread
 
 from vercel.headers import get_headers
 
-from .types import VercelTokenResponse
+from .types import ProjectInfo, VercelTokenResponse
 from .utils import (
+    _find_root_dir,
     find_project_info,
     get_token_payload,
     get_vercel_cli_token,
+    get_vercel_data_dir,
     is_expired,
     load_token,
+    requires_cli_login,
     save_token,
 )
 
@@ -40,6 +48,10 @@ class VercelOidcTokenError(Exception):
             message = f"{message}: {cause}"
         super().__init__(message)
         self.cause = cause
+
+
+class _CliUnavailableError(VercelOidcTokenError):
+    """The CLI is missing or exited with a positive status."""
 
 
 def get_vercel_oidc_token_from_context() -> str:
@@ -119,6 +131,12 @@ def _get_file_oidc_token() -> str | None:
         return _cached_file_token[0] if _cached_file_token is not None else None
 
 
+@runtime_checkable
+class _KeyedHeaders(Protocol):
+    def keys(self) -> Iterable[object]: ...
+    def __getitem__(self, key: object, /) -> str: ...
+
+
 def _token_from_headers(headers: object) -> str | None:
     if not headers:
         return None
@@ -131,10 +149,9 @@ def _token_from_headers(headers: object) -> str | None:
             if isinstance(item, (list, tuple)) and len(item) == 2:
                 k, v = item
                 lower_headers[str(k).lower()] = v
-    elif hasattr(headers, "keys") and hasattr(headers, "__getitem__"):
+    elif isinstance(headers, _KeyedHeaders):
         for k in headers.keys():
-            v = headers[k]
-            lower_headers[str(k).lower()] = v
+            lower_headers[str(k).lower()] = headers[k]
     return lower_headers.get("x-vercel-oidc-token")
 
 
@@ -207,46 +224,143 @@ def _clear_cached_oidc_token() -> None:
 get_vercel_oidc_token_sync = get_vercel_oidc_token_from_context
 
 
-def refresh_token() -> None:
+def _local_project_and_token() -> tuple[ProjectInfo, VercelTokenResponse | None]:
     project = find_project_info()
-    project_id: str = project["projectId"]
-    team_id = project.get("teamId")
+    for kind, identifier in (("project", project["projectId"]), ("team", project["teamId"])):
+        if (kind == "project" or identifier) and not re.fullmatch(
+            r"[A-Za-z0-9][A-Za-z0-9._-]*", identifier or ""
+        ):
+            raise VercelOidcTokenError(
+                f"Invalid {kind} ID or name. Try re-linking with `vercel link`"
+            )
+    cached = load_token(project["projectId"])
+    if cached and not is_expired(get_token_payload(cached.token)):
+        return project, cached
+    return project, None
 
-    maybe = load_token(project_id)
-    if not maybe or is_expired(get_token_payload(maybe.token)):
-        auth_token = get_vercel_cli_token()
-        if not auth_token:
-            raise VercelOidcTokenError("Failed to refresh OIDC token: login to vercel cli")
-        if not project_id:
-            raise VercelOidcTokenError("Failed to refresh OIDC token: project id not found")
-        new_token = fetch_vercel_oidc_token(auth_token, project_id, team_id)
-        if not new_token:
-            raise VercelOidcTokenError("Failed to refresh OIDC token")
-        save_token(new_token, project_id)
-        os.environ["VERCEL_OIDC_TOKEN"] = new_token.token
-    else:
-        os.environ["VERCEL_OIDC_TOKEN"] = maybe.token
+
+def _cli_path() -> tuple[Path | None, str]:
+    # Neither the executable nor its child PATH should come from the checkout.
+    cwd = Path.cwd()
+    checkout = next(
+        (parent for parent in (cwd, *cwd.parents) if (parent / ".git").exists()),
+        Path(_find_root_dir() or cwd),
+    ).resolve()
+    entries = []
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        directory = Path(entry)
+        if not directory.is_absolute():
+            continue
+        resolved = directory.resolve()
+        if any(
+            path.is_relative_to(checkout) or path.parts[-2:] == ("node_modules", ".bin")
+            for path in (directory, resolved)
+        ):
+            continue
+        entries.append(directory)
+
+    path_env = os.pathsep.join(map(str, entries))
+    names = ("vercel.cmd", "vercel.exe", "vercel") if sys.platform == "win32" else ("vercel",)
+    for name in names:
+        for directory in entries:
+            candidate = directory / name
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                resolved = candidate.resolve()
+                if not resolved.is_relative_to(checkout):
+                    return candidate, path_env
+    return None, path_env
+
+
+def _get_cli_oidc_token(project: ProjectInfo) -> VercelTokenResponse:
+    binary, path_env = _cli_path()
+    if binary is None:
+        raise _CliUnavailableError("Vercel CLI not found on PATH")
+
+    command = [str(binary), "project", "token", project["projectId"], "--format=json"]
+    if team_id := project["teamId"]:
+        command.extend(("--scope", team_id))
+    try:
+        result = subprocess.run(
+            command,
+            env={**os.environ, "PATH": path_env},
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=30,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        if isinstance(error, FileNotFoundError) or (
+            isinstance(error, OSError) and error.errno == errno.ENOENT
+        ):
+            raise _CliUnavailableError("Vercel CLI could not be found", error) from error
+        raise VercelOidcTokenError("Could not run `vercel project token`", error) from error
+
+    if result.returncode < 0:
+        raise VercelOidcTokenError(
+            f"`vercel project token` was terminated by signal {-result.returncode}"
+        )
+    if result.returncode > 0:
+        detail = result.stderr.decode(errors="replace").strip()
+        message = f"`vercel project token` failed (exit code {result.returncode})"
+        raise _CliUnavailableError(f"{message}: {detail}" if detail else message)
+
+    try:
+        data = json.loads(result.stdout)
+    except ValueError:
+        raise VercelOidcTokenError("`vercel project token` returned invalid JSON") from None
+    token = data.get("token") if isinstance(data, dict) else None
+    if not isinstance(token, str) or not token.strip() or "\0" in token:
+        raise VercelOidcTokenError("`vercel project token` did not return a valid token string")
+    try:
+        payload = get_token_payload(token)
+        exp = payload.get("exp") if isinstance(payload, dict) else None
+        if (
+            isinstance(exp, bool)
+            or not isinstance(exp, (int, float))
+            or not math.isfinite(exp * 1000)
+        ):
+            raise ValueError("Invalid expiration claim")
+    except (ValueError, OverflowError):
+        raise VercelOidcTokenError(
+            "`vercel project token` returned an invalid OIDC token"
+        ) from None
+    return VercelTokenResponse(token=token)
+
+
+def _get_cli_oidc_or_legacy_bearer(project: ProjectInfo) -> VercelTokenResponse | str:
+    try:
+        return _get_cli_oidc_token(project)
+    except _CliUnavailableError:
+        data_dir = get_vercel_data_dir()
+        if not requires_cli_login(data_dir) and (auth_token := get_vercel_cli_token(data_dir)):
+            return auth_token
+        raise
+
+
+def refresh_token() -> None:
+    project, token = _local_project_and_token()
+    if token is None:
+        result = _get_cli_oidc_or_legacy_bearer(project)
+        token = (
+            fetch_vercel_oidc_token(result, project["projectId"], project["teamId"])
+            if isinstance(result, str)
+            else result
+        )
+        save_token(token, project["projectId"])
+    os.environ["VERCEL_OIDC_TOKEN"] = token.token
 
 
 async def refresh_token_async() -> None:
-    project = find_project_info()
-    project_id: str = project["projectId"]
-    team_id = project.get("teamId")
-
-    maybe = load_token(project_id)
-    if not maybe or is_expired(get_token_payload(maybe.token)):
-        auth_token = get_vercel_cli_token()
-        if not auth_token:
-            raise VercelOidcTokenError("Failed to refresh OIDC token: login to vercel cli")
-        if not project_id:
-            raise VercelOidcTokenError("Failed to refresh OIDC token: project id not found")
-        new_token = await fetch_vercel_oidc_token_async(auth_token, project_id, team_id)
-        if not new_token:
-            raise VercelOidcTokenError("Failed to refresh OIDC token")
-        save_token(new_token, project_id)
-        os.environ["VERCEL_OIDC_TOKEN"] = new_token.token
-    else:
-        os.environ["VERCEL_OIDC_TOKEN"] = maybe.token
+    project, token = await to_thread.run_sync(_local_project_and_token)
+    if token is None:
+        result = await to_thread.run_sync(_get_cli_oidc_or_legacy_bearer, project)
+        token = (
+            await fetch_vercel_oidc_token_async(result, project["projectId"], project["teamId"])
+            if isinstance(result, str)
+            else result
+        )
+        await to_thread.run_sync(save_token, token, project["projectId"])
+    os.environ["VERCEL_OIDC_TOKEN"] = token.token
 
 
 def get_vercel_oidc_token() -> str:
@@ -295,7 +409,7 @@ async def get_vercel_oidc_token_async() -> str:
                 return file_token
             # Only attempt refresh in environments that look like local dev with a .vercel folder
             try:
-                _ = find_project_info()
+                await to_thread.run_sync(find_project_info)
             except Exception as e:
                 if err and isinstance(err, Exception) and getattr(err, "message", None):
                     e.args = (f"{err}\n{e}",)
@@ -314,7 +428,7 @@ async def get_vercel_oidc_token_async() -> str:
 
 def fetch_vercel_oidc_token(
     auth_token: str, project_id: str, team_id: str | None
-) -> VercelTokenResponse | None:
+) -> VercelTokenResponse:
     url = f"{BASE_URL}/projects/{project_id}/token?source=vercel-oidc-refresh"
     if team_id:
         url += f"&teamId={team_id}"
@@ -330,7 +444,7 @@ def fetch_vercel_oidc_token(
 
 async def fetch_vercel_oidc_token_async(
     auth_token: str, project_id: str, team_id: str | None
-) -> VercelTokenResponse | None:
+) -> VercelTokenResponse:
     url = f"{BASE_URL}/projects/{project_id}/token?source=vercel-oidc-refresh"
     if team_id:
         url += f"&teamId={team_id}"
