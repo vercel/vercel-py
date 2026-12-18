@@ -78,6 +78,7 @@ from vercel.sandbox._internal.models import (
     TagFilter,
     _Omitted,
     _parse_network_policy,
+    _private_fields,
     _RemotePathT,
     _serialize_drive_mounts,
     _serialize_network_policy,
@@ -1166,7 +1167,7 @@ class SandboxApiClient:
             expiry_notification_lead_time=expiry_notification_lead_time,
         )
         body = request.to_api_dict()
-        body.update(private_parameters)
+        body.update(_private_fields(private_parameters))
         encoded_body = json.dumps(
             body, ensure_ascii=False, separators=(",", ":"), allow_nan=False
         ).encode("utf-8")
@@ -1311,7 +1312,7 @@ class SandboxApiClient:
             format_url_path("v2/sandboxes/{source_sandbox}/fork", source_sandbox=source_sandbox),
             credentials=credentials,
             params={"projectId": project_id or credentials.project_id},
-            body={**request.to_api_dict(), **(private_parameters)},
+            body={**request.to_api_dict(), **_private_fields(private_parameters)},
         )
         return _validate_response(_SandboxResponse, data).to_sandbox()
 
@@ -1334,7 +1335,7 @@ class SandboxApiClient:
             "GET",
             format_url_path("v2/sandboxes/{name}", name=name),
             credentials=credentials,
-            params={**request.to_api_dict(), **(private_parameters)},
+            params={**request.to_api_dict(), **_private_fields(private_parameters)},
         )
         return _validate_response(_SandboxResponse, data).to_sandbox()
 
@@ -1447,7 +1448,7 @@ class SandboxApiClient:
             body["keepLastSnapshots"] = (
                 None if snapshot_retention is None else snapshot_retention.to_api_dict()
             )
-        body.update(private_parameters)
+        body.update(_private_fields(private_parameters))
         data = await self._request_json(
             "PATCH",
             format_url_path("v2/sandboxes/{name}", name=name),

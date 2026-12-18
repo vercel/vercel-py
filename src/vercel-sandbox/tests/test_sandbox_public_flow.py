@@ -187,19 +187,27 @@ async def test_async_lifecycle_forwards_private_parameters_without_leaking_to_po
     )
 
     async with session(service_options=_session_options()):
-        await sandbox.create_sandbox(name="created", __networkId="network_123")
+        await sandbox.create_sandbox(
+            name="created",
+            __networkId="network_123",
+            resources=SandboxResources(vcpus=4, __florb={"wibbles": [{"__zorp": "blip"}]}),
+        )
         await sandbox.fork_sandbox(
             source_sandbox="created", name="forked", __networkId="network_123"
         )
         await sandbox.get_sandbox(name="fetched", __includeSystemRoutes=True)
         await sandbox.resume_sandbox(name="resumed", __includeSystemRoutes=True)
 
-    assert json.loads(create_route.calls.last.request.content)["__networkId"] == "network_123"
-    assert "__networkId" not in create_poll.calls.last.request.url.params
-    assert json.loads(fork_route.calls.last.request.content)["__networkId"] == "network_123"
-    assert "__networkId" not in fork_poll.calls.last.request.url.params
-    assert get_route.calls.last.request.url.params["__includeSystemRoutes"] == "true"
-    assert resume_route.calls.last.request.url.params["__includeSystemRoutes"] == "true"
+    assert json.loads(create_route.calls.last.request.content)["resources"] == {
+        "vcpus": 4,
+        "florb": {"wibbles": [{"zorp": "blip"}]},
+    }
+    assert json.loads(create_route.calls.last.request.content)["networkId"] == "network_123"
+    assert "networkId" not in create_poll.calls.last.request.url.params
+    assert json.loads(fork_route.calls.last.request.content)["networkId"] == "network_123"
+    assert "networkId" not in fork_poll.calls.last.request.url.params
+    assert get_route.calls.last.request.url.params["includeSystemRoutes"] == "true"
+    assert resume_route.calls.last.request.url.params["includeSystemRoutes"] == "true"
 
 
 @respx.mock
@@ -211,7 +219,7 @@ def test_sync_get_forwards_private_parameters(mock_env_clear: None) -> None:
     with session(service_options=_session_options()):
         sandbox_sync.get_sandbox(name="preview", __includeSystemRoutes=True)
 
-    assert route.calls.last.request.url.params["__includeSystemRoutes"] == "true"
+    assert route.calls.last.request.url.params["includeSystemRoutes"] == "true"
 
 
 def test_sync_sandbox_supports_legacy_httpx_session_client(mock_env_clear: None) -> None:
@@ -1315,18 +1323,18 @@ async def test_update_forwards_private_parameters_without_leaking_to_live_sessio
         persistent=True,
         network_policy=_authored_network_policy(),
         __interactive=True,
-        __privateFeature={"enabled": True},
+        __privateFeature={"items": [{"__config": {"__enabled": True}, "config": {"old": 1}}]},
     )
 
     assert order == ["extend", "policy", "patch"]
-    assert "__interactive" not in json.loads(extend_route.calls.last.request.content)
-    assert "__privateFeature" not in json.loads(extend_route.calls.last.request.content)
-    assert "__interactive" not in json.loads(policy_route.calls.last.request.content)
-    assert "__privateFeature" not in json.loads(policy_route.calls.last.request.content)
+    assert "interactive" not in json.loads(extend_route.calls.last.request.content)
+    assert "privateFeature" not in json.loads(extend_route.calls.last.request.content)
+    assert "interactive" not in json.loads(policy_route.calls.last.request.content)
+    assert "privateFeature" not in json.loads(policy_route.calls.last.request.content)
     patch_body = json.loads(patch_route.calls.last.request.content)
     assert patch_body["persistent"] is True
-    assert patch_body["__interactive"] is True
-    assert patch_body["__privateFeature"] == {"enabled": True}
+    assert patch_body["interactive"] is True
+    assert patch_body["privateFeature"] == {"items": [{"config": {"enabled": True}}]}
 
 
 @respx.mock
@@ -2749,7 +2757,7 @@ async def test_async_get_or_create_recreates_stale_snapshot(mock_env_clear: None
             "projectId": "prj_123",
             "name": "stale",
             "image": "stale-repository:latest",
-            "__networkId": "network_123",
+            "networkId": "network_123",
         }
         return httpx.Response(
             200,
@@ -2770,8 +2778,8 @@ async def test_async_get_or_create_recreates_stale_snapshot(mock_env_clear: None
     assert recreated.image == "my-repository@sha256:resolved"
     assert not hasattr(recreated, "runtime")
     assert get_route.calls.last.request.url.params["resume"] == "true"
-    assert get_route.calls.last.request.url.params["__networkId"] == "network_123"
-    assert "__networkId" not in delete_route.calls.last.request.url.params
+    assert get_route.calls.last.request.url.params["networkId"] == "network_123"
+    assert "networkId" not in delete_route.calls.last.request.url.params
     assert delete_route.call_count == 1
     assert create_route.call_count == 1
 

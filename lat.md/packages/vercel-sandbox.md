@@ -50,6 +50,8 @@ Existing lifecycle, pagination, streaming, process-output, and user-context test
 
 [[src/vercel-sandbox/tests/test_sandbox_public_flow.py#test_deferred_sandbox_inputs_validate_on_construction|Deferred-input tests]] verify invalid create/fork names fail before awaiting or making a request. [[src/vercel-sandbox/tests/test_sandbox_public_flow.py#test_create_and_fork_reject_non_network_policy|Policy input tests]] preserve rejection of policy dictionaries, strings, and readback objects on both APIs.
 
+[[src/vercel-sandbox/vercel/sandbox/_internal/models.py#_private_fields|Private request fields]] lose one `__` prefix per key, including inside arrays. Prefixed keys replace ordinary fields wholesale, regardless of order. SDK-defined wire aliases are unchanged. [[src/vercel-sandbox/vercel/sandbox/_internal/models.py#_PrivateInputModel|Structured request models]] accept private extras but reject unknown ordinary fields. [[src/vercel-sandbox/vercel/sandbox/_internal/models.py#SandboxResources|Resource options]] accept private keyword arguments alongside CPU and memory settings.
+
 ## Configuration and clients
 
 Sandbox configuration comes from the active SDK session, or from a standalone client that never touches the session.

@@ -550,12 +550,15 @@ async def test_private_parameters_are_forwarded_to_sandbox_api() -> None:
     transport = RecordingJsonTransport(response)
     client = _sandbox_client(transport)
 
-    await client.create_sandbox(private_parameters={"__networkId": "network_123"})
+    await client.create_sandbox(
+        name="original", private_parameters={"__name": "override", "__networkId": "network_123"}
+    )
 
     assert transport.request is not None
     body = transport.request[4]
     assert isinstance(body, BytesBody)
-    assert json.loads(body.data)["__networkId"] == "network_123"
+    assert json.loads(body.data)["name"] == "override"
+    assert json.loads(body.data)["networkId"] == "network_123"
 
     await client.fork_sandbox(
         source_sandbox="preview",
@@ -565,7 +568,7 @@ async def test_private_parameters_are_forwarded_to_sandbox_api() -> None:
     assert transport.request is not None
     body = transport.request[4]
     assert isinstance(body, JSONBody)
-    assert body.data["__privateFeature"] == {"enabled": True}
+    assert body.data["privateFeature"] == {"enabled": True}
 
     await client.get_sandbox(
         name="preview",
@@ -578,7 +581,7 @@ async def test_private_parameters_are_forwarded_to_sandbox_api() -> None:
         "teamId": "team_123",
         "projectId": "prj_123",
         "resume": "false",
-        "__includeSystemRoutes": True,
+        "includeSystemRoutes": True,
     }
 
     await client.update_sandbox(
@@ -592,7 +595,7 @@ async def test_private_parameters_are_forwarded_to_sandbox_api() -> None:
     assert path == "https://sandbox.test/v2/sandboxes/preview"
     assert params == {"teamId": "team_123", "projectId": "prj_123"}
     assert isinstance(body, JSONBody)
-    assert body.data == {"__interactive": True}
+    assert body.data == {"interactive": True}
 
 
 async def test_stop_runtime_session_retains_sparse_sandbox_metadata() -> None:

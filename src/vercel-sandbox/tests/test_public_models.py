@@ -195,3 +195,16 @@ def test_drive_queries_keep_their_sandbox_api_and_work_with_vercel_drives(
     assert isinstance(
         query, drives.DriveQueryByCreatedAt | drives.DriveQueryByUpdatedAt | drives.DriveQueryByName
     )
+
+
+def test_private_input_fields_preserve_aliases_and_override_public_values() -> None:
+    source = sandbox.SnapshotSource.model_validate(
+        {"snapshot_id": "original", "__snapshotId": "override", "__options": [{"__florb": "blip"}]}
+    )
+    assert source.to_api_dict() == {
+        "type": "snapshot",
+        "snapshotId": "override",
+        "options": [{"florb": "blip"}],
+    }
+    with pytest.raises(ValueError, match="vcpu"):
+        sandbox.SandboxResources.model_validate({"vcpu": 4})
