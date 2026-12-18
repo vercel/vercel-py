@@ -87,6 +87,8 @@ http.get  parent=None
 one trace: True
 ```
 
+A span opened inside a raw OpenTelemetry span and continued in another process with `use_span` or `parent=` lands in another OpenTelemetry trace. The other process derives the trace ID from `span.trace_id`, not from the raw span. To keep one trace, send the OpenTelemetry context with `opentelemetry.propagate.inject`, attach `propagate.extract(carrier)` in the other process, and open the span there without `use_span` or `parent=`.
+
 ## Filter attributes before export
 
 `OtelAdapter` doesn't read `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT`. Override `span_attrs`, `span_name`, or `span_kind` to filter or rename exported data:

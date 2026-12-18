@@ -445,3 +445,42 @@ def test_use_span_on_outer_span_exports_child_under_outer(
     parent = spans["child"].parent
     assert parent is not None
     assert parent.span_id == spans["outer"].context.span_id
+
+
+def test_propagated_otel_context_keeps_remote_span_in_raw_trace() -> None:
+    from opentelemetry import context as otel_context
+    from opentelemetry import propagate
+
+    exporter_a = InMemorySpanExporter()
+    provider_a = TracerProvider()
+    provider_a.add_span_processor(SimpleSpanProcessor(exporter_a))
+    tracer_a = provider_a.get_tracer("http")
+    carrier: dict[str, str] = {}
+
+    with telemetry.use_adapters([otel.OtelAdapter(tracer_provider=provider_a)]):
+        with tracer_a.start_as_current_span("http.request"):
+            with telemetry.span("handler"):
+                propagate.inject(carrier)
+
+    exporter_b = InMemorySpanExporter()
+    provider_b = TracerProvider()
+    provider_b.add_span_processor(SimpleSpanProcessor(exporter_b))
+
+    with telemetry.use_adapters([otel.OtelAdapter(tracer_provider=provider_b)]):
+        token = otel_context.attach(propagate.extract(carrier))
+        try:
+            with telemetry.span("worker.propagated"):
+                pass
+        finally:
+            otel_context.detach(token)
+
+    spans_a = {s.name: s for s in exporter_a.get_finished_spans()}
+    spans_b = {s.name: s for s in exporter_b.get_finished_spans()}
+    req = spans_a["http.request"]
+    handler_otel = spans_a["handler"]
+    via_propagate = spans_b["worker.propagated"]
+
+    assert handler_otel.context.trace_id == req.context.trace_id
+    assert via_propagate.context.trace_id == req.context.trace_id
+    assert via_propagate.parent is not None
+    assert via_propagate.parent.span_id == handler_otel.context.span_id
