@@ -1,0 +1,114 @@
+---
+title: "Control recording, active adapters, and workflows"
+description: "Control when spans record, collect spans with DictAdapter, and make durable workflow spans deterministic."
+---
+
+Recording is off by default and turns on only while at least one adapter is active through [`register`](./reference.mdx#register) or [`use_adapters`](./reference.mdx#use_adapters). While recording is off, `anyspan` skips clock reads, ID generation, and adapter calls, so spans return empty no-op records.
+
+## Check whether recording is on
+
+[`register`](./reference.mdx#register) enables recording process-wide, [`use_adapters`](./reference.mdx#use_adapters) replaces the active adapters inside one block, and [`use_span`](./reference.mdx#use_span) sets only the parent span. [`DictAdapter`](./reference.mdx#dictadapter) stores deep copies of spans in memory instead of sending them to an external backend:
+
+```python
+import anyspan
+
+print("enabled:", anyspan.is_enabled())
+with anyspan.span("lookup") as noop:
+    noop.set_attrs(user="u_1")
+# Created while off: empty id, no timestamps, stays a no-op even if registered later
+print("noop id:", repr(noop.id), "started_at:", noop.started_at)
+
+restored = anyspan.Span.model_validate(
+    {
+        "name": "turn",
+        "data": {"kind": "custom", "attrs": {}},
+        "id": "span_1",
+        "trace_id": "trace_1",
+    }
+)
+with anyspan.use_span(restored), anyspan.span("child") as off_child:
+    pass
+print("under use_span only:", repr(off_child.id), off_child.parent_id)
+
+with anyspan.use_adapters([anyspan.DictAdapter()]), anyspan.use_span(restored):
+    with anyspan.span("child") as on_child:
+        pass
+print("with use_adapters + use_span:", on_child.trace_id, on_child.parent_id)
+```
+
+```text
+enabled: False
+noop id: '' started_at: None
+under use_span only: '' None
+with use_adapters + use_span: trace_1 span_1
+```
+
+## Collect and replay spans with `DictAdapter`
+
+[`use_adapters`](./reference.mdx#use_adapters) routes pushes inside a block to its adapter list instead of registered adapters. Collect deep copies in [`DictAdapter`](./reference.mdx#dictadapter) and replay `finished_spans` in end order, children before parent, with [`push_all`](./reference.mdx#push_all):
+
+```python
+import anyspan
+
+delivered: list[str] = []
+
+
+class Recorder(anyspan.InlineAdapter):
+    def on_span_end(self, span: anyspan.Span) -> None:
+        delivered.append(span.name)
+
+
+anyspan.register(Recorder())
+
+collector = anyspan.DictAdapter()
+with anyspan.use_adapters([collector]), anyspan.span("workflow"):
+    with anyspan.span("step") as sp:
+        sp.set_attrs(attempt=1)
+
+print("during override:", delivered)
+records = [s.model_dump(mode="json") for s in collector.finished_spans]
+anyspan.push_all(records)  # preserves order so ConsoleAdapter prints full trees
+print("collected:", [s.name for s in collector.finished_spans])
+print("delivered:", delivered)
+```
+
+```text
+during override: []
+collected: ['step', 'workflow']
+delivered: ['step', 'workflow']
+```
+
+Start and end each span under the same active adapters, or an adapter misses the end. See [`examples/09_temporal_workflow.py`](https://github.com/vercel/vercel-py/blob/main/src/anyspan/examples/09_temporal_workflow.py).
+
+## Make workflow spans deterministic
+
+Inject deterministic clocks and IDs with `use_time` and `use_random` (`with` or `def`/`async def` decorators), and mark replays with `replay=True`:
+
+{/* doc:exact-ids */}
+```python
+import random
+
+import anyspan
+
+
+def run_step(replay: bool) -> None:
+    ticks = iter([1_000, 2_000, 3_000])
+    with (
+        anyspan.use_adapters([anyspan.DictAdapter()]),
+        anyspan.use_time(lambda: next(ticks)),
+        anyspan.use_random(random.Random(7)),
+    ):
+        # replay=True exports as ai.replay in OpenTelemetry and prefixes ConsoleAdapter
+        with anyspan.span("step", replay=replay) as sp:
+            mid = anyspan.now_ns()
+    print(sp.trace_id, sp.id, sp.started_at, mid, sp.ended_at, sp.replay)
+
+
+run_step(replay=False)
+run_step(replay=True)
+```
+
+```text
+trace_f2a752e6b438 span_6513269e0d37 1000 2000 3000 False
+trace_f2a752e6b438 span_6513269e0d37 1000 2000 3000 True
+```

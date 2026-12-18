@@ -1,0 +1,362 @@
+---
+title: "API reference"
+description: "Public symbols, signatures, error messages, and adapters for anyspan."
+---
+
+## Support
+
+- Python 3.11+, deps `pydantic>=2.7.0,<3` and `typing-extensions>=4.6.1,<5`.
+- Extra `otel`: `opentelemetry-sdk>=1.45.0`, `opentelemetry-exporter-otlp-proto-http>=1.45.0`.
+- Public: `anyspan`, `anyspan.otel`, `anyspan.utils.console`. Internal: `data`, `ids`, `errors`, `utils.viewer`.
+
+## Spans
+
+### `span`
+
+{/* doc:signature */}
+```python
+def span(
+    name_or_data: str | SpanData,
+    /,
+    *,
+    parent: Span | None = None,
+    replay: bool = False,
+    set_as_current: bool = True,
+) -> Scope[Span[Any]]: ...
+```
+
+Opens a span as a `with` block or a `def`/`async def` decorator and sets it as the current span unless `set_as_current=False`. It stamps the start and pushes on entry, then stamps the end and any raised error and pushes on exit. A string gives `CustomSpanData`, and a `SpanData` model sets `name` from its `kind`. Decorating a generator function raises `TypeError`. Current spans close innermost-first in their opening task and thread. See [Wrap a stream](./spans.mdx#wrap-a-stream).
+
+### `create_span`
+
+{/* doc:signature */}
+```python
+def create_span(
+    name_or_data: str | SpanData,
+    /,
+    *,
+    parent: Span | None = None,
+    replay: bool = False,
+    set_as_current: bool = True,
+) -> Span[Any]: ...
+```
+
+Mints a `Span` with IDs, a parent, and copied `trace_attrs`, with no timestamps and without reporting anything until you call `push()`. When recording is off, the span has an empty `id`. See [Control the lifecycle manually](./spans.mdx#control-the-lifecycle-manually).
+
+### `current_span`
+
+{/* doc:signature */}
+```python
+def current_span() -> Span | None: ...
+```
+
+Returns the current `Span` in this task or thread, or `None`.
+
+### `use_span`
+
+{/* doc:signature */}
+```python
+def use_span(span_: Span | None) -> Scope[None]: ...
+```
+
+Makes `span_` the current span in this context without stamping timestamps, pushing, or enabling recording. Pass `None` for a no-op.
+
+### `Span`
+
+{/* doc:signature */}
+```python
+class Span(pydantic.BaseModel, Generic[DataT_co]):
+    name: str
+    data: DataT_co
+    id: str
+    trace_id: str
+    parent_id: str | None = None
+    started_at: int | None = None  # ns since epoch
+    ended_at: int | None = None
+    error: SpanError | None = None
+    replay: bool = False
+    set_as_current: bool = True
+    events: list[SpanEvent] = ...
+    trace_attrs: dict[str, Any] = ...
+
+    def push(self) -> None: ...
+    def set_attrs(self, attrs: Mapping[str, Any] | None = None, /, **kwargs: Any) -> None: ...
+    def add_event(self, name: str, attrs: Mapping[str, Any] | None = None, /, **kwargs: Any) -> SpanEvent: ...
+    def stamp_start(self) -> Self: ...
+    def stamp_end(self, *, error: SpanError | BaseException | None = None) -> Self: ...
+```
+
+Pydantic model of a span. `stamp_start` sets `started_at` from `now_ns()` and returns `self`. `stamp_end` sets `ended_at` and optional `error` and returns `self`. `push` delivers the live span to the active adapters. All three do nothing on a no-op span with an empty `id`. `set_attrs` updates attributes on `CustomSpanData` only, and `add_event` appends a timestamped `SpanEvent`. Restore a dumped span with `Span.model_validate` or `Span[MyData].model_validate`.
+
+## Adapters
+
+### `register`
+
+{/* doc:signature */}
+```python
+def register(adapter: AdapterProtocol | AdapterCallable) -> None: ...
+```
+
+Registers an adapter globally and enables recording; each push calls it in the pushing thread. Registering the same object twice is a no-op.
+
+### `unregister`
+
+{/* doc:signature */}
+```python
+def unregister(adapter: AdapterProtocol | AdapterCallable) -> None: ...
+```
+
+Removes a previously registered adapter by identity without flushing.
+
+### `is_enabled`
+
+{/* doc:signature */}
+```python
+def is_enabled() -> bool: ...
+```
+
+Returns `True` if at least one adapter is active through `register` or `use_adapters`.
+
+### `flush`
+
+{/* doc:signature */}
+```python
+def flush(timeout: float | None = None) -> bool: ...
+```
+
+Waits for the active adapters that buffer to deliver what they hold. It calls `flush` on each within one shared `timeout` in seconds. It blocks and returns `False` on timeout or error. See [Wait for an adapter with `flush`](./slow-adapters.mdx#wait-for-an-adapter-with-flush).
+
+### `use_adapters`
+
+{/* doc:signature */}
+```python
+def use_adapters(
+    adapters: Iterable[AdapterProtocol | AdapterCallable],
+) -> Scope[None]: ...
+```
+
+Routes span pushes to `adapters` in a `with` block or a decorated `def`/`async def`, replacing registered adapters and any outer `use_adapters`. Pass `[]` to disable recording in that context.
+
+### `DictAdapter`
+
+{/* doc:signature */}
+```python
+class DictAdapter(InlineAdapter):
+    spans: dict[str, Span]
+    @property
+    def finished_spans(self) -> list[Span]: ...
+```
+
+In-memory adapter that stores deep copies of spans it sees. `spans` maps span ID to the latest copy in first-start order. `finished_spans` returns ended spans in end order, so each child comes before its parent.
+
+### `push_all`
+
+{/* doc:signature */}
+```python
+def push_all(spans: Iterable[Span | Mapping[str, Any]]) -> None: ...
+```
+
+Pushes each `Span` or dumped record in order, validating mappings with `Span.model_validate` first. See [Collect and replay spans with `DictAdapter`](./when-spans-record.mdx#collect-and-replay-spans-with-dictadapter).
+
+### `InlineAdapter`
+
+{/* doc:signature */}
+```python
+class InlineAdapter(AdapterProtocol):
+    def on_span_start(self, span: Span, /) -> None: ...
+    def on_span_event(self, span: Span, event: SpanEvent, /) -> None: ...
+    def on_span_end(self, span: Span, /) -> None: ...
+```
+
+Base class for adapters called in the pushing thread, providing no-op callbacks so subclasses override only what they need. See [Choose a layout](./slow-adapters.mdx#choose-a-layout).
+
+### `adapter`
+
+{/* doc:signature */}
+```python
+def adapter(
+    target: type[T] | Callable[[Span], Generator[None, Any, None]],
+) -> type[T] | InlineAdapter: ...  # T: an AdapterCallable class
+```
+
+Builds an `InlineAdapter` from a sync generator function, or mixes the adapter callbacks into a class whose `__call__` is a sync generator method. See [Write a generator adapter](./write-an-adapter.mdx#write-a-generator-adapter).
+
+### `AdapterProtocol`
+
+{/* doc:signature */}
+```python
+class AdapterProtocol(Protocol):
+    def on_span_start(self, span: Span, /) -> None: ...
+    def on_span_event(self, span: Span, event: SpanEvent, /) -> None: ...
+    def on_span_end(self, span: Span, /) -> None: ...
+```
+
+Protocol for the three inline adapter callbacks, which run in the pushing thread before `push` returns. They must not change the span or block. An adapter can also define `flush(timeout=None)`. `on_span_start` runs at the first `started_at`, `on_span_event` runs for each new event, and `on_span_end` runs at the first `ended_at`. A finished span pushed whole, or pushed again, runs all three.
+
+### `AdapterCallable`
+
+{/* doc:signature */}
+```python
+class AdapterCallable(Protocol):
+    def __call__(self, span: Span, /) -> Generator[None, Any, None] | None: ...
+```
+
+Typing protocol for the `__call__` generator method of a class decorated with `@anyspan.adapter`.
+
+## Determinism
+
+### `use_time`
+
+{/* doc:signature */}
+```python
+def use_time(now_ns: Callable[[], int]) -> Scope[None]: ...
+```
+
+Reads span timestamps from `now_ns` in a `with` block or a decorated `def`/`async def`.
+
+### `use_random`
+
+{/* doc:signature */}
+```python
+def use_random(source: random.Random | Callable[[], random.Random]) -> Scope[None]: ...
+```
+
+Draws span and trace IDs from `source` in a `with` block or a decorated `def`/`async def`.
+
+### `now_ns`
+
+{/* doc:signature */}
+```python
+def now_ns() -> int: ...
+```
+
+Returns nanoseconds since epoch from the active `use_time` clock or `time.time_ns()`.
+
+## Data types
+
+### `SpanData`
+
+{/* doc:signature */}
+```python
+class SpanData(Protocol):
+    @property
+    def kind(self) -> str: ...
+```
+
+Protocol for typed Pydantic span data with `kind: Literal["..."] = "..."`.
+
+### `CustomSpanData`
+
+{/* doc:signature */}
+```python
+class CustomSpanData(pydantic.BaseModel):
+    kind: Literal["custom"] = "custom"
+    attrs: dict[str, Any]
+```
+
+Default span data for `span("name")`.
+
+### `register_span_data`
+
+{/* doc:signature */}
+```python
+def register_span_data(*models: type[pydantic.BaseModel]) -> None: ...
+```
+
+Registers span data models by `kind` for bare `Span.model_validate`.
+
+### `SpanEvent`
+
+{/* doc:signature */}
+```python
+class SpanEvent(pydantic.BaseModel):
+    name: str
+    time_ns: int
+    attrs: dict[str, Any]
+```
+
+Timestamped event in `span.events`.
+
+### `SpanError`
+
+{/* doc:signature */}
+```python
+class SpanError(pydantic.BaseModel):
+    type: str
+    message: str
+    @classmethod
+    def from_exception(cls, exc: BaseException) -> SpanError: ...
+```
+
+Serializable error on `span.error`.
+
+### Event constants
+
+{/* doc:signature */}
+```python
+FIRST_TOKEN = "first_token"
+RESPONSE_COMPLETE = "response_complete"
+HOOK_DEFERRED = "hook_deferred"
+HOOK_RESOLVED = "hook_resolved"
+HOOK_CANCELLED = "hook_cancelled"
+```
+
+Shared event names. `ConsoleAdapter` ends printed duration at `RESPONSE_COMPLETE`.
+
+## Shipped adapters
+
+### `ConsoleAdapter`
+
+{/* doc:signature */}
+```python
+class ConsoleAdapter(InlineAdapter):  # anyspan.utils.console
+    def __init__(self, *, out: TextIO | None = None) -> None: ...
+    def label(self, span: Span) -> str: ...
+```
+
+Prints live starts and events to `out`, which defaults to `sys.stdout`, and prints the trace tree when a root span ends. Buffers at most 10,000 ended spans waiting for their tree and drops the oldest on overflow.
+
+### `OtelAdapter`
+
+{/* doc:signature */}
+```python
+class OtelAdapter(InlineAdapter):  # anyspan.otel
+    def __init__(self, *, tracer_provider: TracerProvider | None = None) -> None: ...
+    def span_name(self, span: Span, /) -> str: ...
+    def span_attrs(self, span: Span, /) -> dict[str, Any]: ...
+    def span_kind(self, span: Span, /) -> SpanKind: ...
+    def flush(self, timeout: float | None = None) -> bool: ...
+    def shutdown(self) -> None: ...
+```
+
+Exports to an OpenTelemetry `TracerProvider` and requires `anyspan[otel]`. Without `tracer_provider`, it uses the global provider. See [Export to OpenTelemetry](./opentelemetry.mdx) and [Mix with raw OpenTelemetry spans](./opentelemetry.mdx#mix-with-raw-opentelemetry-spans).
+
+- Derives IDs via SHA-256 by wrapping an SDK `TracerProvider`'s `id_generator`. Non-SDK providers warn once and break cross-process parent links.
+- Sets attributes at span end. For `CustomSpanData`, they are the `set_attrs` values and `trace_attrs`. For typed data, they are `trace_attrs` only. A value that is not a scalar becomes its `repr`.
+- Sets `ai.replay=True` on a replayed span. A failed span gets `error.type` and the `ERROR` status with the description `<type>: <message>`. Events are kept.
+
+## Errors and logs
+
+Invalid calls and bad nesting raise at once:
+
+- `async with anyspan.span(...)`: `TypeError: 'anyspan._scope.Scope' object does not support the asynchronous context manager protocol (missed __aexit__ method) but it supports the context manager protocol. Did you mean to use 'with'?`
+- Decorating a generator function: `TypeError: cannot decorate generator function '<name>'; open the span or context with 'with' inside the generator instead`
+- `register` / `use_adapters` bad callback: `TypeError: <caller> requires plain def callbacks, not async def: <name>; decorate generator classes with @adapter`
+- `unregister` missing: `ValueError: adapter is not registered`
+- `create_span` bad `parent`: `TypeError: anyspan.create_span parent must be an anyspan.Span`
+- `use_span` non-`Span`: `TypeError: anyspan.use_span requires an anyspan.Span`
+- `push_all` bare `SpanRecord`: `TypeError: anyspan.push_all requires local spans or dumped data`
+- `set_attrs` on typed data: `TypeError: set_attrs() only works on user spans; framework spans carry typed data, assign its fields directly`
+- `register_span_data` no `kind`: `KeyError: 'kind'`
+- `register_span_data` non-str `kind`: `TypeError: span data models must have a string kind default`
+- `@adapter` bad function: `TypeError: anyspan.adapter requires a generator function, not an async generator`
+- `@adapter` bad class `__call__`: `TypeError: anyspan.adapter on a class requires __call__ to be a generator method, not an async generator`
+- `@adapter` existing adapter class: `TypeError: <Class> is already an adapter in anyspan`
+- Out-of-order / cross-task close: `RuntimeError: span '<name>' closed out of order: it is not the current span at close, or was closed in a different task than it was opened in. A span that sets itself as current must be closed innermost-first in the opening task; open overlapping spans with set_as_current=False.`
+
+Adapter errors at run time only log:
+
+- Adapter callback raises: `ERROR:anyspan:telemetry adapter <adapter> raised`
+- Adapter `flush` raises, and `flush` returns `False`: `ERROR:anyspan:telemetry adapter <adapter> raised in flush`
+- Generator yields after end: `ERROR:anyspan:telemetry adapter adapter('<name>') raised` with `RuntimeError: adapter generator yielded again after span end`
+- `OtelAdapter` continues a remote trace with a non-SDK provider, logged once: `WARNING:anyspan.otel:otel adapter: continuing a trace from another process needs an SDK tracer provider to control span ids; ids will not line up across processes`

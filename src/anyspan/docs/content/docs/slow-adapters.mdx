@@ -1,0 +1,287 @@
+---
+title: "Send spans to slow backends"
+description: "Pick a delivery layout and copy a thread or event-loop recipe for slow, blocking, or async backends."
+---
+
+Adapters run inline in the pushing thread before `push` returns. Offload slow I/O using the first matching layout below.
+
+## Choose a layout
+
+| Backend | Layout | Source |
+|---|---|---|
+| Memory, file, or console | Inline `InlineAdapter` callback | [`examples/05_class_adapter_jsonl.py`](https://github.com/vercel/vercel-py/blob/main/src/anyspan/examples/05_class_adapter_jsonl.py) |
+| OpenTelemetry or buffering SDK | `OtelAdapter` + `BatchSpanProcessor` | [Export to OpenTelemetry](./opentelemetry.mdx) |
+| Blocking HTTP, database, or file | [`ThreadAdapter`](#send-spans-from-a-background-thread) | [`examples/13_slow_backends.py`](https://github.com/vercel/vercel-py/blob/main/src/anyspan/examples/13_slow_backends.py) |
+| Async client on `asyncio` | [`AsyncAdapter`](#send-spans-from-an-asyncio-task) | [`examples/14_async_adapter.py`](https://github.com/vercel/vercel-py/blob/main/src/anyspan/examples/14_async_adapter.py) |
+
+- Prefer `ThreadAdapter` when a blocking client works, even in async apps. It needs no loop and works in all threads.
+- Keep `OtelAdapter` inline, not on a worker thread, so OpenTelemetry context stays bound in the caller.
+
+## Send spans from a background thread
+
+Queue each finished span as a record for one daemon thread:
+
+```python
+import atexit
+import logging
+import queue
+import threading
+import time
+from collections.abc import Callable
+from typing import Any
+
+import anyspan
+
+logger = logging.getLogger(__name__)
+SendFn = Callable[[dict[str, Any]], object]
+
+
+class ThreadAdapter(anyspan.InlineAdapter):
+    def __init__(self, send: SendFn, limit: int = 10_000) -> None:
+        self._send, self._limit, self.dropped = send, limit, 0
+        self._queue: queue.SimpleQueue[Any] = queue.SimpleQueue()
+        self._thread = threading.Thread(
+            target=self._run, name="anyspan-worker", daemon=True
+        )
+        self._thread.start()
+
+    def on_span_end(self, span: anyspan.Span, /) -> None:
+        if self._queue.qsize() >= self._limit:
+            self.dropped += 1
+            return
+        self._queue.put(span.model_dump(mode="json"))
+
+    def flush(self, timeout: float | None = None) -> bool:
+        t = self._thread
+        if not t.is_alive() or threading.current_thread() is t:
+            return False
+        done = threading.Event()
+        self._queue.put(done)
+        return done.wait(timeout)
+
+    def close(self, timeout: float | None = 5.0) -> bool:
+        t = self._thread
+        if t.is_alive() and threading.current_thread() is not t:
+            self._queue.put(None)
+            t.join(timeout)
+        return not t.is_alive()
+
+    def _run(self) -> None:
+        while (item := self._queue.get()) is not None:
+            if isinstance(item, threading.Event):
+                item.set()
+            else:
+                try:
+                    self._send(item)
+                except Exception:
+                    logger.exception("span export failed")
+
+
+def slow_send(record: dict[str, Any]) -> None:
+    time.sleep(0.05)  # stands in for a blocking HTTP or file write
+    print("sent:", record["name"])
+
+
+adapter = ThreadAdapter(slow_send)
+anyspan.register(adapter)
+atexit.register(adapter.close)
+
+started = time.perf_counter()
+with anyspan.span("request"):
+    pass
+print("span closed after:", round(time.perf_counter() - started, 1), "s")
+
+anyspan.flush(5.0)
+anyspan.unregister(adapter)
+adapter.close(5.0)
+```
+
+```text
+span closed after: 0.0 s
+sent: request
+```
+
+Limits:
+
+- No exit hook without `atexit.register(adapter.close)`. Unregister before `close()`.
+- Finished spans only (`record["events"]`) and no batching.
+- No fork recovery: create in each worker, such as Gunicorn `post_fork`.
+- No caller context variables in `send`. Don't call `OtelAdapter` there.
+
+## Send spans from an asyncio task
+
+Reuse an `asyncio` client such as `httpx.AsyncClient` on the running loop, and open `AsyncAdapter` with `async with` so `aclose()` runs on exit:
+
+```python
+import asyncio
+import logging
+import threading
+from collections.abc import Awaitable, Callable
+from typing import Any, Self
+
+import anyspan
+
+logger = logging.getLogger(__name__)
+SendFn = Callable[[dict[str, Any]], Awaitable[object]]
+
+
+class AsyncAdapter(anyspan.InlineAdapter):
+    def __init__(self, send: SendFn, limit: int = 10_000) -> None:
+        self._send, self._limit, self.dropped = send, limit, 0
+        self._loop = asyncio.get_running_loop()
+        self._thread = threading.current_thread()
+        self._queue: asyncio.Queue[Any] = asyncio.Queue()
+        self._worker = self._loop.create_task(self._run(), name="span-sender")
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        await self.aclose()
+
+    def on_span_end(self, span: anyspan.Span, /) -> None:
+        if not self._worker.done():
+            record = span.model_dump(mode="json")
+            self._loop.call_soon_threadsafe(self._put, record)
+
+    def _put(self, record: dict[str, Any]) -> None:
+        if self._queue.qsize() >= self._limit:
+            self.dropped += 1
+        else:
+            self._queue.put_nowait(record)
+
+    def flush(self, timeout: float | None = None) -> bool:
+        if threading.current_thread() is self._thread:
+            raise RuntimeError("call await asyncio.to_thread(anyspan.flush)")
+        if self._worker.done():
+            return False
+        done = threading.Event()
+        self._loop.call_soon_threadsafe(self._queue.put_nowait, done)
+        return done.wait(timeout)
+
+    async def _run(self) -> None:
+        while (item := await self._queue.get()) is not None:
+            if isinstance(item, threading.Event):
+                item.set()
+            else:
+                try:
+                    await self._send(item)
+                except Exception:
+                    logger.exception("async span export failed")
+
+    async def aclose(self) -> None:
+        self._loop.call_soon_threadsafe(self._queue.put_nowait, None)
+        await self._worker
+
+
+async def slow_send(record: dict[str, Any]) -> None:
+    await asyncio.sleep(0.05)  # stands in for an async HTTP request
+    print("sent:", record["name"])
+
+
+async def main() -> None:
+    async with AsyncAdapter(slow_send) as adapter:
+        anyspan.register(adapter)
+        try:
+            with anyspan.span("request"):
+                await asyncio.sleep(0)
+            print("span closed")
+        finally:
+            anyspan.unregister(adapter)
+    print("backend closed")
+
+
+asyncio.run(main())
+```
+
+```text
+span closed
+sent: request
+backend closed
+```
+
+Calling `anyspan.flush()` on the adapter's event-loop thread logs the `RuntimeError` and returns `False`. Run it in a worker thread instead:
+
+{/* doc:continues */}
+{/* doc:capture-logs */}
+```python
+async def check_flush() -> None:
+    async with AsyncAdapter(slow_send) as adapter:
+        with anyspan.use_adapters([adapter]):
+            print("on loop thread:", anyspan.flush(0.1))
+            print("on worker thread:", await asyncio.to_thread(anyspan.flush, 5.0))
+
+
+asyncio.run(check_flush())
+```
+
+```text
+ERROR:anyspan:telemetry adapter <__main__.AsyncAdapter object at 0x<addr>> raised in flush (RuntimeError: call await asyncio.to_thread(anyspan.flush))
+on loop thread: False
+on worker thread: True
+```
+
+FastAPI lifespan binding to the running loop:
+
+{/* doc:continues */}
+```python
+from contextlib import asynccontextmanager
+
+import httpx
+from fastapi import FastAPI
+
+
+async def lifespan(app: FastAPI):
+    async with httpx.AsyncClient(
+        base_url="https://collector.example.com"
+    ) as client:
+
+        async def send(record):
+            (await client.post("/spans", json=record)).raise_for_status()
+
+        async with AsyncAdapter(send) as adapter:
+            anyspan.register(adapter)
+            try:
+                yield
+            finally:
+                anyspan.unregister(adapter)
+
+
+app = FastAPI(lifespan=asynccontextmanager(lifespan))
+```
+
+Limits:
+
+- `asyncio` only (Trio needs a Trio token and memory channel) and finished spans only.
+- Use `async with AsyncAdapter(...)` or `await adapter.aclose()`, or `asyncio.run` cancels the worker and drops queued spans.
+- Items pending in `call_soon_threadsafe` while the loop blocks don't count against `limit`.
+- `CancelledError` from `send` stops the worker and re-raises in `aclose`.
+- `flush()` raises `RuntimeError` on the loop thread; `anyspan.flush()` logs it and returns `False`. Call `await asyncio.to_thread(anyspan.flush)` instead.
+
+## Wait for an adapter with `flush`
+
+Call `anyspan.flush(timeout)` before serverless exit or test assertions. In async code, run it via `asyncio.to_thread` or `anyio.to_thread.run_sync`:
+
+```python
+import asyncio
+
+import anyspan
+
+
+async def finish_request() -> None:
+    # False on timeout or when an adapter raises
+    delivered = await asyncio.to_thread(anyspan.flush, 5.0)
+    print("delivered:", delivered)
+
+
+asyncio.run(finish_request())
+```
+
+```text
+delivered: True
+```
+
+## Limits
+
+- Open spans hold one counter in anyspan and per-span state in adapters until ended. See [Control the lifecycle manually](./spans.mdx#control-the-lifecycle-manually).
+- Both recipes default to `limit=10_000` and increment `adapter.dropped` on overflow without logging.

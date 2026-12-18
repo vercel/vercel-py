@@ -1,0 +1,160 @@
+---
+title: "Write an adapter"
+description: "Send spans to your backend with a class or generator adapter."
+---
+
+Adapters run inline in the pushing thread through three plain `def` callbacks defined by [`AdapterProtocol`](./reference.mdx#adapterprotocol):
+
+- `on_span_start(span)` runs on the first push after `started_at` is set and receives the live `Span`.
+- `on_span_event(span, event)` runs for each new [`SpanEvent`](./reference.mdx#spanevent) on a push and receives the live `Span` and that event.
+- `on_span_end(span)` runs on the first push after `ended_at` is set and receives the finished `Span`.
+
+## Write a class adapter
+
+Subclass [`InlineAdapter`](./reference.mdx#inlineadapter), or define all three callbacks on any class. Callbacks get the span itself, not a copy. Read it, do not change it, and copy it if you keep it. Callbacks must not block, and several threads can call them at once:
+
+```python
+import json
+
+import anyspan
+
+
+class JsonLinesAdapter(anyspan.InlineAdapter):
+    def __init__(self, path: str) -> None:
+        self.path = path
+
+    def on_span_end(self, span: anyspan.Span) -> None:
+        # Copy or serialize before storing or offloading
+        record = span.model_dump(mode="json")
+        with open(self.path, "a") as file:
+            file.write(json.dumps(record) + "\n")
+
+
+adapter = JsonLinesAdapter("spans.jsonl")
+anyspan.register(adapter)
+anyspan.register(adapter)  # same instance twice is a no-op
+with anyspan.span("invoice") as span:
+    span.set_attrs(invoice_id="inv_123")
+anyspan.unregister(adapter)
+
+with open("spans.jsonl") as file:
+    print(json.loads(file.readline())["data"])
+```
+
+```text
+{'kind': 'custom', 'attrs': {'invoice_id': 'inv_123'}}
+```
+
+`register` raises `TypeError` for missing or `async def` callbacks. Deduplicate by `span.id` if finished spans are pushed twice, and offload slow I/O per [Send spans to slow backends](./slow-adapters.mdx) and [`AdapterProtocol`](./reference.mdx#adapterprotocol).
+
+## Write a generator adapter
+
+A generator adapter runs one sync generator per span instead of three callbacks, so local variables and `with` blocks stay alive from start to end. Pick [`@anyspan.adapter`](./reference.mdx#adapter) over a class adapter when wrapping a vendor SDK `with` block or keeping per-span state without a map of open spans:
+
+```python
+import anyspan
+
+
+@anyspan.adapter
+def printer(span: anyspan.Span):
+    if span.name.startswith("internal"):
+        return  # returning before first yield skips the span
+    print("start:", span.name)
+    while (event := (yield)) is not None:  # a bare yield ends at the first event
+        print("event:", event.name, event.attrs)
+    print("end:", span.name, "error:", span.error)
+
+
+@anyspan.adapter
+class VendorBridge:
+    def __init__(self, api_key: str) -> None:
+        self.api_key = api_key
+
+    def __call__(self, span: anyspan.Span):
+        while (yield) is not None:
+            pass
+        print("vendor:", span.name)
+
+
+anyspan.register(printer)
+anyspan.register(VendorBridge(api_key="your_api_key_here"))
+with anyspan.span("internal cache"):
+    pass
+try:
+    with anyspan.span("charge") as span:
+        span.add_event("card_checked", ok=True)
+        span.push()
+        raise ValueError("card declined")
+except ValueError:
+    pass
+```
+
+```text
+vendor: internal cache
+start: charge
+event: card_checked {'ok': True}
+end: charge error: type='ValueError' message='card declined'
+vendor: charge
+```
+
+See [`examples/04_braintrust_adapter.py`](https://github.com/vercel/vercel-py/blob/main/src/anyspan/examples/04_braintrust_adapter.py) for wrapping a vendor SDK.
+
+## Adapter failures stay isolated
+
+Exceptions in callbacks log to logger `anyspan` while remaining adapters still run:
+
+{/* doc:capture-logs */}
+```python
+import anyspan
+
+
+class BrokenAdapter(anyspan.InlineAdapter):
+    def on_span_end(self, span: anyspan.Span) -> None:
+        raise RuntimeError("collector unavailable")
+
+
+class GoodAdapter(anyspan.InlineAdapter):
+    def on_span_end(self, span: anyspan.Span) -> None:
+        print("good adapter got:", span.name)
+
+
+anyspan.register(BrokenAdapter())
+anyspan.register(GoodAdapter())
+with anyspan.span("checkout"):
+    pass
+```
+
+```text
+ERROR:anyspan:telemetry adapter <__main__.BrokenAdapter object at 0x<addr>> raised (RuntimeError: collector unavailable)
+good adapter got: checkout
+```
+
+## Customize `ConsoleAdapter`
+
+Override `label` to format span names, pass `out=` for the stream, and emit `RESPONSE_COMPLETE` to measure response latency:
+
+```python
+import anyspan
+from anyspan.utils.console import ConsoleAdapter
+
+
+class PrefixedConsole(ConsoleAdapter):
+    def label(self, span: anyspan.Span) -> str:
+        return f"[app] {super().label(span)}"
+
+
+anyspan.register(PrefixedConsole())
+with anyspan.span("chat") as sp:
+    sp.set_attrs(region="eu")
+    sp.add_event(anyspan.FIRST_TOKEN)
+    sp.push()
+    sp.add_event(anyspan.RESPONSE_COMPLETE)
+```
+
+```text
+▸ [app] chat
+·   first_token +0ms
+·   response_complete +0ms
+trace <trace_id>
+[app] chat (region='eu')  0.00s
+```

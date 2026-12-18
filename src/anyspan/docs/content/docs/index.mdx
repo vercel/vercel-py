@@ -1,0 +1,91 @@
+---
+title: anyspan
+description: Spans and telemetry adapters for async and blocking Python
+---
+
+Synchronous span tracing for blocking and async Python 3.11+. Spans are Pydantic models, and anyspan starts no thread or task.
+
+## Install
+
+```sh
+pip install anyspan
+pip install "anyspan[otel]"  # OpenTelemetry extra
+```
+
+## Record your first spans
+
+Register `ConsoleAdapter` and open nested spans with `with anyspan.span`:
+
+```python
+import anyspan
+from anyspan.utils.console import ConsoleAdapter
+
+
+def search(query: str) -> list[str]:
+    with anyspan.span("search") as span:
+        span.set_attrs(query=query)
+        results = ["Paris", "Lyon"]
+        span.add_event("results_ready", count=len(results))
+        return results
+
+
+anyspan.register(ConsoleAdapter())
+with anyspan.span("answer"):
+    search("cities in France")
+```
+
+```text
+▸ answer
+▸   search
+·     results_ready +0ms (count=2)
+trace <trace_id>
+answer  0.00s
+└─ search (query='cities in France')  0.00s
+```
+
+## Use the same API in async code
+
+Use the same `with` block inside `async def` across tasks:
+
+```python
+import asyncio
+
+import anyspan
+from anyspan.utils.console import ConsoleAdapter
+
+
+async def fetch(city: str) -> None:
+    with anyspan.span("fetch") as span:
+        span.set_attrs(city=city)
+        await asyncio.sleep(0)
+
+
+async def main() -> None:
+    anyspan.register(ConsoleAdapter())
+    with anyspan.span("weather"):
+        await asyncio.gather(fetch("Paris"), fetch("Lyon"))
+
+
+asyncio.run(main())
+```
+
+```text
+▸ weather
+▸   fetch
+▸   fetch
+trace <trace_id>
+weather  0.00s
+├─ fetch (city='Paris')  0.00s
+└─ fetch (city='Lyon')  0.00s
+```
+
+## Next steps
+
+- [Open and structure spans](./spans.mdx)
+- [Write an adapter](./write-an-adapter.mdx)
+- [Export to OpenTelemetry](./opentelemetry.mdx)
+- [Send spans to slow backends](./slow-adapters.mdx)
+- [Control recording, active adapters, and workflows](./when-spans-record.mdx)
+- [API reference](./reference.mdx)
+- [Migrate from 0.0.4](./migrate.mdx)
+- [Examples](https://github.com/vercel/vercel-py/blob/main/src/anyspan/examples/README.md)

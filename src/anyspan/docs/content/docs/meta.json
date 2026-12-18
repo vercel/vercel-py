@@ -1,0 +1,13 @@
+{
+  "title": "anyspan",
+  "pages": [
+    "index",
+    "spans",
+    "write-an-adapter",
+    "opentelemetry",
+    "slow-adapters",
+    "when-spans-record",
+    "reference",
+    "migrate"
+  ]
+}

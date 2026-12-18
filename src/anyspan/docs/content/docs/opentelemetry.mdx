@@ -1,0 +1,138 @@
+---
+title: "Export to OpenTelemetry"
+description: "Export spans over OTLP, nest with raw OpenTelemetry spans, and filter exported attributes."
+---
+
+Register `anyspan.otel.OtelAdapter` with an OpenTelemetry (OTel) `TracerProvider` to export spans.
+
+## Install the otel extra
+
+Without this extra, `import anyspan.otel` raises `ImportError`:
+
+```sh
+pip install "anyspan[otel]"
+```
+
+## Export spans over OTLP
+
+Send spans over the OpenTelemetry Protocol (OTLP) with `BatchSpanProcessor`, which exports off your thread. `OTLPSpanExporter()` sends to `http://localhost:4318/v1/traces` or to `OTEL_EXPORTER_OTLP_ENDPOINT`:
+
+{/* doc:mock-otlp */}
+```python
+import anyspan
+from anyspan import otel
+from opentelemetry.exporter.otlp.proto.http.trace_exporter import (
+    OTLPSpanExporter,
+)
+from opentelemetry.sdk.resources import Resource
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import BatchSpanProcessor
+
+provider = TracerProvider(
+    resource=Resource.create({"service.name": "checkout"})
+)
+provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter()))
+# Omit tracer_provider to use opentelemetry.trace's global provider
+adapter = otel.OtelAdapter(tracer_provider=provider)
+anyspan.register(adapter)
+try:
+    with anyspan.span("checkout") as span:
+        span.set_attrs(order_id="order_42")
+        with anyspan.span("charge") as charge:
+            charge.add_event("card_checked")
+finally:
+    anyspan.unregister(adapter)
+    adapter.shutdown()  # blocks, so use asyncio.to_thread in async code
+```
+
+Call `adapter.flush(timeout)` (or `anyspan.flush(timeout)`) to export without stopping the provider. See [`OtelAdapter`](./reference.mdx#oteladapter) for ID derivation and attribute mapping.
+
+## Mix with raw OpenTelemetry spans
+
+`OtelAdapter` binds the current OTel span (`opentelemetry.trace.get_current_span()`) so raw OTel spans nest both ways:
+
+```python
+import anyspan
+from anyspan import otel
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
+    InMemorySpanExporter,
+)
+
+exporter = InMemorySpanExporter()
+provider = TracerProvider()
+provider.add_span_processor(SimpleSpanProcessor(exporter))
+tracer = provider.get_tracer("app")
+
+anyspan.register(otel.OtelAdapter(tracer_provider=provider))
+with tracer.start_as_current_span("http.get"):
+    with anyspan.span("checkout"):
+        with tracer.start_as_current_span("db.query"):
+            pass
+
+spans = exporter.get_finished_spans()
+by_id = {s.context.span_id: s.name for s in spans}
+trace_ids = {s.context.trace_id for s in spans}
+for s in spans:
+    parent = by_id.get(s.parent.span_id) if s.parent else None
+    print(f"{s.name}  parent={parent}")
+print("one trace:", len(trace_ids) == 1)
+```
+
+```text
+db.query  parent=checkout
+checkout  parent=http.get
+http.get  parent=None
+one trace: True
+```
+
+A span opened inside a raw OpenTelemetry span and continued in another process with `use_span` or `parent=` lands in another OpenTelemetry trace. The other process derives the trace ID from `span.trace_id`, not from the raw span. To keep one trace, send the OpenTelemetry context with `opentelemetry.propagate.inject`, attach `propagate.extract(carrier)` in the other process, and open the span there without `use_span` or `parent=`.
+
+## Filter attributes before export
+
+`OtelAdapter` doesn't read `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT`. Override `span_attrs`, `span_name`, or `span_kind` to filter or rename exported data:
+
+```python
+from typing import Any
+
+import anyspan
+from anyspan import otel
+from opentelemetry import trace
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
+    InMemorySpanExporter,
+)
+
+
+class FilteredOtel(otel.OtelAdapter):
+    def span_name(self, span: anyspan.Span, /) -> str:
+        return f"app.{span.name}"
+
+    def span_attrs(self, span: anyspan.Span, /) -> dict[str, Any]:
+        attrs = super().span_attrs(span)
+        attrs.pop("email", None)
+        return attrs
+
+    def span_kind(self, span: anyspan.Span, /) -> trace.SpanKind:
+        return trace.SpanKind.SERVER
+
+
+exporter = InMemorySpanExporter()
+provider = TracerProvider()
+provider.add_span_processor(SimpleSpanProcessor(exporter))
+
+anyspan.register(FilteredOtel(tracer_provider=provider))
+with anyspan.span("signup") as span:
+    span.set_attrs(email="ada@example.com", plan="pro")
+
+exported = exporter.get_finished_spans()[-1]
+print(exported.name, exported.kind.name, dict(exported.attributes))
+```
+
+```text
+app.signup SERVER {'plan': 'pro'}
+```
+
+`span_attrs` doesn't filter event attributes or error messages. Keep secrets out of spans.
