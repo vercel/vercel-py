@@ -19,11 +19,14 @@ dependencies = [
     "httpx2>=2",
     "vercel-headers>=0.6.0",
     "vercel-internal-telemetry>=0.6.0",
+    # Already installed, as a dependency of vercel-internal-telemetry.
+    "vercel-oidc>=0.13.0",
 ]
 
 [tool.uv.sources]
 vercel-headers = { workspace = true }
 vercel-internal-telemetry = { workspace = true }
+vercel-oidc = { workspace = true }
 
 [tool.hatch.version]
 path = "vercel/cache/version.py"
