@@ -2615,6 +2615,7 @@ dependencies = [
     { name = "httpx2" },
     { name = "vercel-headers" },
     { name = "vercel-internal-telemetry" },
+    { name = "vercel-oidc" },
 ]
 
 [package.metadata]
@@ -2622,6 +2623,7 @@ requires-dist = [
     { name = "httpx2", specifier = ">=2" },
     { name = "vercel-headers", editable = "src/vercel-headers" },
     { name = "vercel-internal-telemetry", editable = "src/vercel-internal-telemetry" },
+    { name = "vercel-oidc", editable = "src/vercel-oidc" },
 ]
 
 [[package]]
