@@ -1,11 +1,12 @@
 """Shared staging and validation for Drive filesystem batches."""
 
+import base64
 import json
 from collections.abc import Callable, Mapping, Sequence
 from enum import Enum, auto
 from typing import Any, Protocol
 
-from vercel.drives._internal.filesystem import DriveFsFlushResult, _path, _wire_op
+from vercel.drives._internal.filesystem import DriveFsFlushResult, _compact, _mkdir_op, _mode
 from vercel.drives._internal.scope import RemotePath
 
 _MAX_OPS = 50
@@ -76,10 +77,9 @@ class BatchCore:
             raise RuntimeError("filesystem batch staging is only allowed inside its context")
 
     def _stage(self, op: Mapping[str, Any]) -> None:
-        self._ensure_active()
         if len(self._ops) >= _MAX_OPS:
             raise ValueError("batch cannot contain more than 50 operations")
-        size = _json_size(_wire_op(op)) + (1 if self._ops else 0)
+        size = _json_size(op) + (1 if self._ops else 0)
         if self._body_size + size > _MAX_BODY_BYTES:
             raise ValueError("batch JSON body cannot exceed 16 MiB")
         self._ops.append(op)
@@ -94,7 +94,12 @@ class BatchCore:
         if len(data) > _MAX_WRITE_BYTES:
             raise ValueError("batch write cannot exceed 3.5 MiB")
         self._stage(
-            {"op": "write", "path": _path(self._resolve_path(path)), "data": data, "mode": mode}
+            _compact(
+                op="write",
+                path=self._resolve_path(path),
+                content=base64.b64encode(data).decode("ascii"),
+                mode=_mode(mode),
+            )
         )
 
     def write_text(
@@ -115,23 +120,14 @@ class BatchCore:
     def mkdir(self, path: RemotePath, *, recursive: bool = True, mode: int | None = None) -> None:
         """Stage a directory creation."""
         self._ensure_active()
-        if not isinstance(recursive, bool):
-            raise TypeError("recursive must be a bool")
-        self._stage(
-            {
-                "op": "mkdir",
-                "path": _path(self._resolve_path(path)),
-                "recursive": recursive,
-                "mode": mode,
-            }
-        )
+        self._stage(_mkdir_op(self._resolve_path(path), recursive, mode))
 
     def remove(self, path: RemotePath, *, recursive: bool = False) -> None:
         """Stage a file or directory removal."""
         self._ensure_active()
         if not isinstance(recursive, bool):
             raise TypeError("recursive must be a bool")
-        self._stage({"op": "rm", "path": _path(self._resolve_path(path)), "recursive": recursive})
+        self._stage({"op": "rm", "path": self._resolve_path(path), "recursive": recursive})
 
     def rename(self, source: RemotePath, destination: RemotePath) -> None:
         """Stage a rename."""
@@ -139,8 +135,8 @@ class BatchCore:
         self._stage(
             {
                 "op": "rename",
-                "old_path": _path(self._resolve_path(source)),
-                "new_path": _path(self._resolve_path(destination)),
+                "from": self._resolve_path(source),
+                "to": self._resolve_path(destination),
             }
         )
 

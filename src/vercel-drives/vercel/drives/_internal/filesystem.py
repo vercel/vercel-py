@@ -1,6 +1,5 @@
 """Shared async-shaped implementation of Drive filesystem operations."""
 
-import base64
 import os
 from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -144,48 +143,10 @@ def _compact(**values: Any) -> dict[str, Any]:
     return {key: value for key, value in values.items() if value is not None}
 
 
-def _wire_op(op: Mapping[str, Any]) -> dict[str, Any]:
-    if not isinstance(op, Mapping):
-        raise TypeError("batch operations must be mappings")
-    name = op.get("op")
-    if name in ("write", "write_file", "writeFile"):
-        allowed = {"op", "path", "data", "mode"}
-        data = op.get("data")
-        if isinstance(data, str):
-            data = data.encode("utf-8")
-        elif isinstance(data, (bytearray, memoryview)):
-            data = bytes(data)
-        if not isinstance(data, bytes):
-            raise TypeError("batch write data must be bytes or str")
-        result = _compact(
-            op="write",
-            path=_path(op["path"]),
-            content=base64.b64encode(data).decode("ascii"),
-            mode=_mode(op.get("mode")),
-        )
-    elif name == "mkdir":
-        allowed = {"op", "path", "recursive", "mode"}
-        recursive = op.get("recursive")
-        if recursive is not None and not isinstance(recursive, bool):
-            raise TypeError("recursive must be a bool")
-        result = _compact(
-            op="mkdir", path=_path(op["path"]), parents=recursive, mode=_mode(op.get("mode"))
-        )
-    elif name in ("rm", "remove"):
-        allowed = {"op", "path", "recursive"}
-        recursive = op.get("recursive")
-        if recursive is not None and not isinstance(recursive, bool):
-            raise TypeError("recursive must be a bool")
-        result = _compact(op="rm", path=_path(op["path"]), recursive=recursive)
-    elif name == "rename":
-        allowed = {"op", "old_path", "new_path"}
-        result = {"op": "rename", "from": _path(op["old_path"]), "to": _path(op["new_path"])}
-    else:
-        raise ValueError(f"Unknown batch operation: {name!r}")
-    unknown = set(op) - allowed
-    if unknown:
-        raise ValueError(f"Unexpected batch operation keys: {sorted(unknown)!r}")
-    return result
+def _mkdir_op(path: str, recursive: bool, mode: int | None) -> dict[str, Any]:
+    if not isinstance(recursive, bool):
+        raise TypeError("recursive must be a bool")
+    return _compact(op="mkdir", path=path, parents=recursive, mode=_mode(mode))
 
 
 class _Abortable(Protocol):
@@ -491,16 +452,10 @@ class FilesystemCore:
         succeeded = False
         flushed: DriveFsFlushResult | None = None
         try:
-            if not isinstance(flush, bool):
-                raise TypeError("flush must be a bool")
-            if not 1 <= len(ops) <= 50:
-                raise ValueError("batch must contain between 1 and 50 operations")
             response = await self.api.request(
                 "POST",
                 "batch",
-                json=_compact(
-                    ops=[_wire_op(op) for op in ops], flush=flush, ifRevision=if_revision
-                ),
+                json=_compact(ops=ops, flush=flush, ifRevision=if_revision),
             )
             if flush:
                 flushed = _parse(response, DriveFsFlushResult, self._response_error)
@@ -528,7 +483,7 @@ class FilesystemCore:
     ) -> None:
         target = resolve_path(path, cwd)
         await self._submit_batch(
-            [{"op": "mkdir", "path": target, "recursive": recursive, "mode": mode}],
+            [_mkdir_op(target, recursive, mode)],
             if_revision=if_revision,
         )
 
