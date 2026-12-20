@@ -45,7 +45,7 @@ from vercel.drives._internal.filesystem import (
     DriveFsFlushResult,
     DriveFsStat,
 )
-from vercel.drives._internal.fs_api import (
+from vercel.drives._internal.fs_errors import (
     DriveBadRequestError,
     DriveDirectoryNotEmptyError,
     DriveFileExistsError,

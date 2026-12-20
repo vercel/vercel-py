@@ -18,8 +18,8 @@ from vercel._internal.core.http import (
 from vercel._internal.core.iter_coroutine import iter_coroutine
 from vercel.drives._internal.api_client import DriveApiClient
 from vercel.drives._internal.async_drive_file import AsyncDriveWriter, open_async_file
-from vercel.drives._internal.fs_api import (
-    DriveFilesystemAPI,
+from vercel.drives._internal.fs_api import DriveFilesystemAPI
+from vercel.drives._internal.fs_errors import (
     DriveForbiddenError,
     DriveFsError,
     DriveRateLimitError,

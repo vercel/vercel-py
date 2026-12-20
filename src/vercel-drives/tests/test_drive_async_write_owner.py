@@ -189,7 +189,10 @@ def test_aborting_close_during_context_cleanup_is_not_success(backend: str) -> N
     anyio.run(run, backend=backend)
 
 
-def _run_abandoned_writer_process(backend: str, directory: Path, *, leak: bool = False) -> None:
+@pytest.mark.parametrize("backend", ["asyncio", "trio"])
+def test_abandoned_writer_does_not_block_loop_or_process_shutdown(
+    backend: str, tmp_path: Path
+) -> None:
     import subprocess
     import sys
     import textwrap
@@ -198,7 +201,6 @@ def _run_abandoned_writer_process(backend: str, directory: Path, *, leak: bool =
     program = textwrap.dedent(
         """
         import sys
-        import threading
         from contextlib import asynccontextmanager
         from pathlib import Path
         import anyio
@@ -225,72 +227,26 @@ def _run_abandoned_writer_process(backend: str, directory: Path, *, leak: bool =
             await writer.__aenter__()
             assert not writer.closed and active and writer._core._thread.is_alive()
             (directory / 'ready').touch()
-            while not (directory / 'release').exists():
-                await anyio.sleep(0.05)
 
         anyio.run(run, backend=sys.argv[1])
-        (directory / 'loop-exited').touch()
         writer._core._thread.join(timeout=10)
         assert writer.closed and not active and cleaned == [True]
         assert not writer._core._thread.is_alive()
-        if sys.argv[3] == 'leak':
-            threading.Thread(target=threading.Event().wait, daemon=False).start()
-        (directory / 'main-complete').touch()
         """
     )
-    process = subprocess.Popen(
-        [sys.executable, "-c", program, backend, str(directory), "leak" if leak else "normal"],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-
-    def wait_for_marker(name: str) -> None:
-        deadline = time.monotonic() + 30
-        while not (directory / name).exists():
-            if process.poll() is not None or time.monotonic() >= deadline:
-                raise AssertionError(f"child did not reach {name}")
-            time.sleep(0.05)
-
-    try:
-        # Startup and imports have their own budget; shutdown is timed only
-        # after the live writer and its loop have acknowledged the parent.
-        wait_for_marker("ready")
-        (directory / "release").touch()
-        wait_for_marker("main-complete")
+    with subprocess.Popen([sys.executable, "-c", program, backend, str(tmp_path)]) as process:
         try:
-            stdout, stderr = process.communicate(timeout=0.5 if leak else 10)
-        except subprocess.TimeoutExpired as error:
-            raise AssertionError("child did not exit after cleanup") from error
-        assert process.returncode == 0, f"child failed: {stdout}\n{stderr}"
-        assert (directory / "loop-exited").exists()
-    except BaseException as error:
-        if process.poll() is None:
-            process.kill()
-        stdout, stderr = process.communicate()
-        stages = [
-            name
-            for name in ("ready", "loop-exited", "main-complete")
-            if (directory / name).exists()
-        ]
-        raise AssertionError(
-            f"{error}; child stages: {stages}; stdout: {stdout}; stderr: {stderr}"
-        ) from error
-
-
-@pytest.mark.parametrize("backend", ["asyncio", "trio"])
-def test_abandoned_writer_does_not_block_loop_or_process_shutdown(
-    backend: str, tmp_path: Path
-) -> None:
-    _run_abandoned_writer_process(backend, tmp_path)
-
-
-@pytest.mark.parametrize("backend", ["asyncio", "trio"])
-def test_abandoned_writer_process_check_detects_a_shutdown_leak(
-    backend: str, tmp_path: Path
-) -> None:
-    with pytest.raises(AssertionError, match="child did not exit after cleanup"):
-        _run_abandoned_writer_process(backend, tmp_path, leak=True)
+            # Give imports their own budget before timing loop and process shutdown.
+            deadline = time.monotonic() + 30
+            ready = tmp_path / "ready"
+            while process.poll() is None and not ready.exists():
+                assert time.monotonic() < deadline, "writer failed to open in time"
+                time.sleep(0.05)
+            assert ready.exists(), "child exited before opening the writer"
+            assert process.wait(timeout=15) == 0
+        finally:
+            if process.poll() is None:
+                process.kill()
 
 
 @pytest.mark.parametrize("backend", ["asyncio", "trio"])

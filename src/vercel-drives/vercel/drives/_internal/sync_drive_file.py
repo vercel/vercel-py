@@ -1,9 +1,11 @@
 """Sync Drive file handle wrappers, using the non-suspending sync transport."""
 
 from collections.abc import Callable, Iterable
+from contextlib import AbstractAsyncContextManager
 from types import TracebackType
 from typing import Any, Generic, Self, TypeVar, cast
 
+from vercel._internal.core.http import StreamingRequest
 from vercel._internal.core.iter_coroutine import iter_coroutine
 from vercel.drives._internal.drive_file_handles import (
     ReaderCore,
@@ -14,8 +16,76 @@ from vercel.drives._internal.drive_file_handles import (
 from vercel.drives._internal.fs_api import DriveFilesystemAPI
 
 
+class _SyncWriteOwner(WriterCore):
+    _context: AbstractAsyncContextManager[StreamingRequest] | None = None
+    _request: StreamingRequest | None = None
+
+    async def enter(self) -> None:
+        self._enter()
+        try:
+            self._register()
+            self._context = await self._api.open_write_stream(params=self._params)
+            self._request = await self._context.__aenter__()
+        except BaseException:
+            self._context = None
+            self.closed = True
+            self._unregister()
+            raise
+
+    async def write(self, data: bytes | str) -> int:
+        self._check()
+        try:
+            assert self._request is not None
+            return await self._write(self._request, data)
+        except BaseException:
+            try:
+                await self.abort()
+            except BaseException:
+                pass
+            raise
+
+    async def flush(self) -> None:
+        self._check()
+
+    async def close(self) -> None:
+        if self.closed:
+            return
+        self._check()
+        try:
+            assert self._request is not None
+            await self._finish(self._request)
+        except BaseException:
+            try:
+                await self.abort()
+            except BaseException:
+                pass
+            raise
+        else:
+            self.closed = True
+            await self._release(abort=False)
+
+    async def _release(self, *, abort: bool) -> None:
+        try:
+            if abort and self._request is not None:
+                await self._request.abort()
+        finally:
+            try:
+                if self._context is not None:
+                    await self._context.__aexit__(None, None, None)
+            finally:
+                self._context = None
+                self._request = None
+                self._unregister()
+
+    async def abort(self) -> None:
+        if self.closed:
+            return
+        self.closed = True
+        await self._release(abort=True)
+
+
 class _SyncDriveFile:
-    _core: ReaderCore | WriterCore
+    _core: ReaderCore | _SyncWriteOwner
 
     @property
     def name(self) -> str:
@@ -50,7 +120,7 @@ class _SyncDriveFile:
     ) -> None:
         if exc_type is not None:
             try:
-                if isinstance(self._core, WriterCore):
+                if isinstance(self._core, _SyncWriteOwner):
                     iter_coroutine(self._core.abort())
                 else:
                     iter_coroutine(self._core.close())
@@ -92,9 +162,9 @@ class SyncDriveReader(_SyncDriveFile, Generic[_Data]):
 
 
 class SyncDriveWriter(_SyncDriveFile, Generic[_Data]):
-    _core: WriterCore
+    _core: _SyncWriteOwner
 
-    def __init__(self, core: WriterCore) -> None:
+    def __init__(self, core: _SyncWriteOwner) -> None:
         self._core = core
 
     def write(self, data: _Data) -> int:
@@ -133,7 +203,7 @@ def open_sync_file(
     if mode.startswith("r"):
         return SyncDriveReader(ReaderCore(api, path, mode, encoding, errors, newline, ref))
     return SyncDriveWriter(
-        WriterCore(
+        _SyncWriteOwner(
             api,
             path,
             mode,
@@ -146,6 +216,5 @@ def open_sync_file(
             on_write_attempt,
             on_open,
             on_close,
-            async_runtime=False,
         )
     )

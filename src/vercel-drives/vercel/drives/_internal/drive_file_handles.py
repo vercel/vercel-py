@@ -8,15 +8,16 @@ request cannot establish whether a remote mutation happened.
 import codecs
 import io
 import os
+from abc import ABC, abstractmethod
 from collections.abc import Callable
-from contextlib import AbstractAsyncContextManager
 from typing import Any
 
 import anyio
 
 from vercel._internal.core.http import StreamingRequest, StreamingResponse
 from vercel.drives._internal.filesystem import _ChangeResponse, _mode, _parse, _path
-from vercel.drives._internal.fs_api import DriveFilesystemAPI, drive_fs_error
+from vercel.drives._internal.fs_api import DriveFilesystemAPI
+from vercel.drives._internal.fs_errors import drive_fs_error
 
 MAX_FILE_SIZE = 3_670_016  # 3.5 MiB
 CHUNK_SIZE = 64 * 1024
@@ -202,7 +203,7 @@ class ReaderCore(HandleCore):
                 self._response_stream = None
 
 
-class WriterCore(HandleCore):
+class WriterCore(HandleCore, ABC):
     """A registered in-flight write. ``abort`` is async-shaped for both runtimes."""
 
     def __init__(
@@ -219,8 +220,6 @@ class WriterCore(HandleCore):
         on_write_attempt: Callable[[], None],
         on_open: WriterCallback | None,
         on_close: WriterCallback | None,
-        *,
-        async_runtime: bool,
     ) -> None:
         super().__init__(path, mode)
         self._api = api
@@ -232,37 +231,16 @@ class WriterCore(HandleCore):
         self._on_open = on_open
         self._on_close = on_close
         self._registered = False
-        self._context: AbstractAsyncContextManager[StreamingRequest] | None = None
-        self._request: StreamingRequest | None = None
-        self._async_runtime = async_runtime
-        self._cleanup_scope: anyio.CancelScope | None = None
         self._encoder: Any = None
         self._newline = os.linesep if newline is None else newline
         if mode == "w":
             self._encoder = codecs.getincrementalencoder(encoding)(errors)
 
-    async def enter(self) -> None:
-        self._enter()
-        try:
-            if self._on_open is not None:
-                self._registered = True
-                self._on_open(self)
-            self._on_write_attempt()
-            self._context = await self._api.open_write_stream(params=self._params)
-            if self._async_runtime:
-                # The transport's task group must exit before this enclosing
-                # scope. Enable its shield only for abort/cleanup.
-                self._cleanup_scope = anyio.CancelScope()
-                self._cleanup_scope.__enter__()
-            self._request = await self._context.__aenter__()
-        except BaseException:
-            self._context = None
-            if self._cleanup_scope is not None:
-                self._cleanup_scope.__exit__(None, None, None)
-                self._cleanup_scope = None
-            self.closed = True
-            self._unregister()
-            raise
+    def _register(self) -> None:
+        if self._on_open is not None:
+            self._registered = True
+            self._on_open(self)
+        self._on_write_attempt()
 
     def _unregister(self) -> None:
         if self._registered:
@@ -280,102 +258,44 @@ class WriterCore(HandleCore):
         finally:
             await response.aclose()
 
-    async def _send(self, data: bytes) -> None:
-        total = self._written + len(data)
+    async def _send(self, request: StreamingRequest, view: memoryview) -> None:
+        total = self._written + view.nbytes
         if total > MAX_FILE_SIZE or (self._size is not None and total > self._size):
             raise ValueError("file exceeds maximum or declared size")
-        assert self._request is not None
-        for offset in range(0, len(data), CHUNK_SIZE):
+        if not view.c_contiguous:
+            view = memoryview(bytes(view))
+        view = view.cast("B")
+        for offset in range(0, len(view), CHUNK_SIZE):
             try:
-                await self._request.write(data[offset : offset + CHUNK_SIZE])
+                await request.write(bytes(view[offset : offset + CHUNK_SIZE]))
             except (anyio.BrokenResourceError, anyio.ClosedResourceError):
-                # finish exposes a buffered non-success response if the server
-                # rejected the body before consuming it.
-                response = await self._request.finish()
-                await self._response(response, confirm_write=False)
+                # An early rejection may have a buffered error response.
+                await self._response(await request.finish(), confirm_write=False)
                 raise
         self._written = total
 
-    async def write(self, data: bytes | str) -> int:
-        self._check()
-        try:
-            if self.mode == "wb":
-                if not isinstance(data, (bytes, bytearray, memoryview)):
-                    raise TypeError("a bytes-like object is required")
-                count = memoryview(data).nbytes
-                if self._written + count > MAX_FILE_SIZE or (
-                    self._size is not None and self._written + count > self._size
-                ):
-                    raise ValueError("file exceeds maximum or declared size")
-                view = memoryview(data)
-                if not view.contiguous:
-                    view = memoryview(bytes(view))
-                view = view.cast("B")
-                for offset in range(0, count, CHUNK_SIZE):
-                    await self._send(bytes(view[offset : offset + CHUNK_SIZE]))
-                return count
-            if not isinstance(data, str):
-                raise TypeError("write() argument must be str")
-            for offset in range(0, len(data), CHUNK_SIZE // 4):
-                text = data[offset : offset + CHUNK_SIZE // 4]
-                if self._newline not in ("", "\n"):
-                    text = text.replace("\n", self._newline)
-                await self._send(self._encoder.encode(text))
-            return len(data)
-        except BaseException:
-            try:
-                await self.abort()
-            except BaseException:
-                pass
-            raise
+    async def _write(self, request: StreamingRequest, data: object) -> int:
+        if self.mode == "wb":
+            if not isinstance(data, (bytes, bytearray, memoryview)):
+                raise TypeError("a bytes-like object is required")
+            view = memoryview(data)
+            await self._send(request, view)
+            return view.nbytes
+        if not isinstance(data, str):
+            raise TypeError("write() argument must be str")
+        for offset in range(0, len(data), CHUNK_SIZE // 4):
+            text = data[offset : offset + CHUNK_SIZE // 4]
+            if self._newline not in ("", "\n"):
+                text = text.replace("\n", self._newline)
+            await self._send(request, memoryview(self._encoder.encode(text)))
+        return len(data)
 
-    async def flush(self) -> None:
-        self._check()
+    async def _finish(self, request: StreamingRequest) -> None:
+        if self._encoder is not None:
+            await self._send(request, memoryview(self._encoder.encode("", final=True)))
+        if self._size is not None and self._written != self._size:
+            raise ValueError("file is shorter than declared size")
+        await self._response(await request.finish())
 
-    async def close(self) -> None:
-        if self.closed:
-            return
-        self._check()
-        try:
-            if self._encoder is not None:
-                await self._send(self._encoder.encode("", final=True))
-            if self._size is not None and self._written != self._size:
-                raise ValueError("file is shorter than declared size")
-            assert self._request is not None
-            await self._response(await self._request.finish())
-        except BaseException:
-            try:
-                await self.abort()
-            except BaseException:
-                pass
-            raise
-        else:
-            self.closed = True
-            await self._release(abort=False)
-
-    async def _release(self, *, abort: bool) -> None:
-        scope = self._cleanup_scope
-        if scope is not None:
-            scope.shield = True
-        try:
-            if abort and self._request is not None:
-                await self._request.abort()
-        finally:
-            try:
-                if self._context is not None:
-                    await self._context.__aexit__(None, None, None)
-            finally:
-                self._context = None
-                self._request = None
-                try:
-                    if scope is not None:
-                        scope.__exit__(None, None, None)
-                finally:
-                    self._cleanup_scope = None
-                    self._unregister()
-
-    async def abort(self) -> None:
-        if self.closed:
-            return
-        self.closed = True
-        await self._release(abort=True)
+    @abstractmethod
+    async def abort(self) -> None: ...

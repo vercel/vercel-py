@@ -12,8 +12,8 @@ from vercel._internal.core.byte_stream import AsyncByteStreamRuntime, SyncByteSt
 from vercel._internal.core.http import AsyncTransport, BaseTransport, SyncTransport
 from vercel._internal.core.iter_coroutine import iter_coroutine
 from vercel.drives._internal.api_client import DriveApiClient
-from vercel.drives._internal.fs_api import (
-    DriveFilesystemAPI,
+from vercel.drives._internal.fs_api import DriveFilesystemAPI
+from vercel.drives._internal.fs_errors import (
     DriveFsError,
     DriveRevisionConflictError,
 )

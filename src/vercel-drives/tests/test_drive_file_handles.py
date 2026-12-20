@@ -12,7 +12,8 @@ from vercel.drives._internal.async_drive_file import (
     open_async_file,
 )
 from vercel.drives._internal.drive_file_handles import CHUNK_SIZE, MAX_FILE_SIZE, WriterCore
-from vercel.drives._internal.fs_api import DriveFilesystemAPI, DriveFsError
+from vercel.drives._internal.fs_api import DriveFilesystemAPI
+from vercel.drives._internal.fs_errors import DriveFsError
 from vercel.drives._internal.options import DriveCredentials
 from vercel.drives._internal.sync_drive_file import SyncDriveReader, SyncDriveWriter, open_sync_file
 

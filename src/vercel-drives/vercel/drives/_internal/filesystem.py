@@ -12,8 +12,8 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from vercel._internal.core.byte_stream import ReadableByteStream
 from vercel._internal.core.http import StreamingResponse
 from vercel.drives._internal.errors import DriveResponseError
-from vercel.drives._internal.fs_api import (
-    DriveFilesystemAPI,
+from vercel.drives._internal.fs_api import DriveFilesystemAPI
+from vercel.drives._internal.fs_errors import (
     DriveFsError,
     DriveRevisionConflictError,
 )

@@ -1,26 +1,18 @@
 """Independent, loop-affine ownership of one async streaming write."""
 
-import codecs
 import contextvars
-import os
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, cast
 
 import anyio
 from anyio.lowlevel import EventLoopToken
 
-from vercel._internal.core.http import StreamingRequest, StreamingResponse
 from vercel.drives._internal.drive_file_handles import (
-    CHUNK_SIZE,
-    MAX_FILE_SIZE,
-    HandleCore,
     WriterCallback,
     WriterCore,
 )
-from vercel.drives._internal.filesystem import _ChangeResponse, _mode, _parse
-from vercel.drives._internal.fs_api import DriveFilesystemAPI, drive_fs_error
+from vercel.drives._internal.fs_api import DriveFilesystemAPI
 
 _CLEANUP_TIMEOUT = 15
 
@@ -34,7 +26,7 @@ class _Command:
     error: BaseException | None = None
 
 
-class AsyncWriteOwner(HandleCore):
+class AsyncWriteOwner(WriterCore):
     """Run the request scope in one independent task on the caller's loop.
 
     A short-lived bridge thread schedules that task using the loop token; it
@@ -57,18 +49,20 @@ class AsyncWriteOwner(HandleCore):
         on_open: WriterCallback | None,
         on_close: WriterCallback | None,
     ) -> None:
-        super().__init__(path, mode)
-        self._api = api
-        self._params = {"path": path, "mode": _mode(permissions), "ifRevision": if_revision}
-        self._size = size
-        self._written = 0
-        self.succeeded: bool = False
-        self._encoder: Any = codecs.getincrementalencoder(encoding)(errors) if mode == "w" else None
-        self._newline = os.linesep if newline is None else newline
-        self._on_write_attempt = on_write_attempt
-        self._on_open = on_open
-        self._on_close = on_close
-        self._registered = False
+        super().__init__(
+            api,
+            path,
+            mode,
+            encoding,
+            errors,
+            newline,
+            size,
+            permissions,
+            if_revision,
+            on_write_attempt,
+            on_open,
+            on_close,
+        )
         self._ready = anyio.Event()
         self._done = anyio.Event()
         self._send_commands, self._receive_commands = anyio.create_memory_object_stream[_Command](0)
@@ -86,10 +80,7 @@ class AsyncWriteOwner(HandleCore):
         self._enter()
         context = contextvars.copy_context()
         try:
-            if self._on_open is not None:
-                self._registered = True
-                self._on_open(cast(WriterCore, self))
-            self._on_write_attempt()
+            self._register()
             token = anyio.lowlevel.current_token()
             self._token = token
             self._thread = threading.Thread(
@@ -143,12 +134,6 @@ class AsyncWriteOwner(HandleCore):
             if current.native_token is not self._token.native_token:
                 raise RuntimeError("Drive writer must be used on its original event loop")
 
-    def _unregister(self) -> None:
-        if self._registered:
-            self._registered = False
-            if self._on_close is not None:
-                self._on_close(cast(WriterCore, self))
-
     async def _run(self) -> None:
         current: _Command | None = None
         try:
@@ -200,60 +185,6 @@ class AsyncWriteOwner(HandleCore):
                 current.done.set()
             self._ready.set()
             self._done.set()
-
-    async def _response(self, response: StreamingResponse, *, confirm_write: bool = True) -> None:
-        try:
-            if not response.response.is_success:
-                raise drive_fs_error(response.response)
-            _parse(response.response, _ChangeResponse, self._api._client.response_error)
-            if confirm_write:
-                self.succeeded = True
-        finally:
-            await response.aclose()
-
-    async def _send(self, request: StreamingRequest, data: bytes) -> None:
-        total = self._written + len(data)
-        if total > MAX_FILE_SIZE or (self._size is not None and total > self._size):
-            raise ValueError("file exceeds maximum or declared size")
-        for offset in range(0, len(data), CHUNK_SIZE):
-            try:
-                await request.write(data[offset : offset + CHUNK_SIZE])
-            except (anyio.BrokenResourceError, anyio.ClosedResourceError):
-                await self._response(await request.finish(), confirm_write=False)
-                raise
-        self._written = total
-
-    async def _write(self, request: StreamingRequest, data: object) -> int:
-        if self.mode == "wb":
-            if not isinstance(data, (bytes, bytearray, memoryview)):
-                raise TypeError("a bytes-like object is required")
-            view = memoryview(data)
-            count = view.nbytes
-            if self._written + count > MAX_FILE_SIZE or (
-                self._size is not None and self._written + count > self._size
-            ):
-                raise ValueError("file exceeds maximum or declared size")
-            if not view.contiguous:
-                view = memoryview(bytes(view))
-            view = view.cast("B")
-            for offset in range(0, count, CHUNK_SIZE):
-                await self._send(request, bytes(view[offset : offset + CHUNK_SIZE]))
-            return count
-        if not isinstance(data, str):
-            raise TypeError("write() argument must be str")
-        for offset in range(0, len(data), CHUNK_SIZE // 4):
-            text = data[offset : offset + CHUNK_SIZE // 4]
-            if self._newline not in ("", "\n"):
-                text = text.replace("\n", self._newline)
-            await self._send(request, self._encoder.encode(text))
-        return len(data)
-
-    async def _finish(self, request: StreamingRequest) -> None:
-        if self._encoder is not None:
-            await self._send(request, self._encoder.encode("", final=True))
-        if self._size is not None and self._written != self._size:
-            raise ValueError("file is shorter than declared size")
-        await self._response(await request.finish())
 
     async def _join(self) -> None:
         with anyio.fail_after(_CLEANUP_TIMEOUT):
