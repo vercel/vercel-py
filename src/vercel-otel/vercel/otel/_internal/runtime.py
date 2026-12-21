@@ -10,10 +10,25 @@ from __future__ import annotations
 import functools
 from collections.abc import Callable, Mapping
 from importlib import import_module
-from typing import Any, TypeAlias, cast
+from typing import Any, Protocol, TypeAlias, cast
 
 _ReportSpans: TypeAlias = Callable[[Mapping[str, Any]], None]
-_GetRootSpanContext: TypeAlias = Callable[[], "tuple[str, str] | None"]
+
+
+class RootSpanContext(Protocol):
+    """``vercel_runtime.telemetry.RootSpanContext``: the platform's root span.
+
+    A frozen dataclass in the runtime. Described here by its fields, so this
+    package does not import the runtime.
+    """
+
+    @property
+    def trace_id(self) -> str: ...
+    @property
+    def span_id(self) -> str: ...
+
+
+_GetRootSpanContext: TypeAlias = Callable[[], object]
 
 
 @functools.cache
@@ -48,12 +63,17 @@ def report_spans(payload: Mapping[str, Any]) -> None:
         return
 
 
-def get_root_span_context() -> tuple[str, str] | None:
-    """Return the platform's root ``(trace_id, span_id)`` for the request."""
+def get_root_span_context() -> RootSpanContext | None:
+    """Return the platform's root span for the current request, if any."""
     telemetry = _telemetry()
     if telemetry is None:
         return None
     try:
-        return telemetry[1]()
+        root = telemetry[1]()
     except Exception:
         return None
+    if not isinstance(getattr(root, "trace_id", None), str) or not isinstance(
+        getattr(root, "span_id", None), str
+    ):
+        return None
+    return cast("RootSpanContext", root)

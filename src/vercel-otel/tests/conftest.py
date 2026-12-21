@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import sys
 from collections.abc import Generator, Mapping
 from types import ModuleType
@@ -17,17 +18,25 @@ TRACE_ID = "0af7651916cd43dd8448eb211c80319c"
 SPAN_ID = "b7ad6b7169203331"
 
 
+@dataclasses.dataclass(frozen=True, slots=True)
+class RootSpanContext:
+    """Mirrors ``vercel_runtime.telemetry.RootSpanContext``."""
+
+    trace_id: str
+    span_id: str
+
+
 class FakeTelemetry:
     """Stands in for ``vercel_runtime.telemetry`` inside a Vercel Function."""
 
     def __init__(self) -> None:
         self.payloads: list[Mapping[str, Any]] = []
-        self.root: tuple[str, str] | None = (TRACE_ID, SPAN_ID)
+        self.root: object = RootSpanContext(TRACE_ID, SPAN_ID)
 
     def report_spans(self, payload: Mapping[str, Any]) -> None:
         self.payloads.append(payload)
 
-    def get_root_span_context(self) -> tuple[str, str] | None:
+    def get_root_span_context(self) -> object:
         return self.root
 
     def spans(self) -> list[dict[str, Any]]:

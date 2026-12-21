@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
-from conftest import SPAN_ID, TRACE_ID, FakeTelemetry, install_runtime
+from conftest import SPAN_ID, TRACE_ID, FakeTelemetry, RootSpanContext, install_runtime
 from opentelemetry import propagate, trace
 from opentelemetry.propagators import composite
 from opentelemetry.sdk import resources, trace as sdk_trace
@@ -161,9 +161,19 @@ class TestPropagator:
         assert span_context.is_remote
         assert span_context.trace_flags.sampled
 
-    @pytest.mark.parametrize("root", [None, ("0" * 32, SPAN_ID), ("not-hex", SPAN_ID)])
+    @pytest.mark.parametrize(
+        "root",
+        [
+            None,
+            RootSpanContext("0" * 32, SPAN_ID),
+            RootSpanContext("not-hex", SPAN_ID),
+            # A tuple, as from runtime builds before `RootSpanContext`.
+            (TRACE_ID, SPAN_ID),
+            SimpleNamespace(trace_id=1, span_id=SPAN_ID),
+        ],
+    )
     def test_without_valid_root_context_is_unchanged(
-        self, telemetry: FakeTelemetry, root: tuple[str, str] | None
+        self, telemetry: FakeTelemetry, root: object
     ) -> None:
         telemetry.root = root
         context = tracecontext.TraceContextTextMapPropagator().extract(

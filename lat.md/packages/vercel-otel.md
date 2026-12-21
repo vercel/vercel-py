@@ -8,7 +8,7 @@ Lives in [[src/vercel-otel]] and is exposed as [[src/vercel-otel/vercel/otel/__i
 
 The Vercel Python runtime knows nothing about OpenTelemetry; this package owns the SDK side, as `@vercel/otel` does for Node.js.
 
-The runtime (`vercel_runtime.telemetry`, in vercel/vercel-internal) exposes two primitives: `report_spans()` sends an OTLP/JSON payload as an `otel-spans` IPC message tagged with the current request, and `get_root_span_context()` returns the platform's root span IDs for the request. [[src/vercel-otel/vercel/otel/_internal/runtime.py#_telemetry]] imports them lazily and caches the result. When the module or either function is missing, outside a Function or on an older runtime, every helper does nothing.
+The runtime (`vercel_runtime.telemetry`, in vercel/vercel-internal) exposes two primitives: `report_spans()` sends an OTLP/JSON payload as an `otel-spans` IPC message tagged with the current request, and `get_root_span_context()` returns the platform's root span IDs for the request as a frozen `RootSpanContext` dataclass. This package reads its `trace_id` and `span_id` by name through [[src/vercel-otel/vercel/otel/_internal/runtime.py#RootSpanContext]] rather than importing the runtime, and treats any other shape as no root. [[src/vercel-otel/vercel/otel/_internal/runtime.py#_telemetry]] imports them lazily and caches the result. When the module or either function is missing, outside a Function or on an older runtime, every helper does nothing.
 
 ## Spans and parenting
 

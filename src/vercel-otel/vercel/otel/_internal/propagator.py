@@ -28,11 +28,10 @@ class VercelRuntimePropagator(textmap.TextMapPropagator):
         root = runtime.get_root_span_context()
         if root is None:
             return context
-        trace_id, span_id = root
         try:
             span_context = trace.SpanContext(
-                trace_id=int(trace_id, 16),
-                span_id=int(span_id, 16),
+                trace_id=int(root.trace_id, 16),
+                span_id=int(root.span_id, 16),
                 is_remote=True,
                 trace_flags=trace.TraceFlags(trace.TraceFlags.SAMPLED),
             )
