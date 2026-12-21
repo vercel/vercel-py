@@ -14,13 +14,11 @@ Call `register_otel()` once, at import time, before creating the app:
 ```python
 from fastapi import FastAPI
 from opentelemetry import trace
-from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 from vercel.otel import register_otel
 
 register_otel("my-app")
 
 app = FastAPI()
-FastAPIInstrumentor.instrument_app(app)
 tracer = trace.get_tracer(__name__)
 
 
@@ -33,9 +31,17 @@ def index():
 `register_otel()` creates a `TracerProvider` that sends finished spans to the
 Vercel Functions runtime, makes it the global tracer provider, and adds a
 propagator that parents incoming requests to the request's span in Vercel
-tracing. An instrumented HTTP server span (such as the FastAPI, Starlette,
-ASGI, Django, or Flask instrumentations) extracts that parent from the
-request. Spans you start without a server span or another parent are parented
+tracing.
+
+FastAPI 0.142.0 and later trace each request natively once `register_otel()`
+has set the global tracer provider: the request's server span, and spans for
+dependencies, the endpoint, and serialization, nest under the request's span.
+Other frameworks, and older FastAPI, need their OpenTelemetry instrumentation
+for a server span, such as `opentelemetry-instrumentation-starlette`,
+`-django`, `-flask`, or `-fastapi`; it extracts the parent from the request the
+same way.
+
+Spans you start without a server span or another parent are parented
 to the request's span too, so a handler with only manual spans still shows up
 in the request's trace. To start a separate trace instead, pass an empty
 context: `tracer.start_as_current_span("job", context=Context())`, with
