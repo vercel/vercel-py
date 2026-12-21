@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import dataclasses
+import inspect
 import sys
-from collections.abc import Generator, Mapping
+from collections.abc import Awaitable, Generator, Mapping
 from types import ModuleType
 from typing import Any
 
@@ -12,6 +13,7 @@ import pytest
 from opentelemetry import propagate, trace
 from opentelemetry.util._once import Once
 
+from vercel.cache.context import set_context
 from vercel.otel._internal import register, runtime
 
 TRACE_ID = "0af7651916cd43dd8448eb211c80319c"
@@ -75,9 +77,22 @@ def reset_otel_globals(monkeypatch: pytest.MonkeyPatch) -> Generator[None]:
     monkeypatch.setattr(trace, "_TRACER_PROVIDER", None)
     monkeypatch.setattr(trace, "_TRACER_PROVIDER_SET_ONCE", Once())
     monkeypatch.setattr(register, "_registered", None)
+    monkeypatch.setattr(register, "_flushing", [])
     for name in ("OTEL_SERVICE_NAME", "OTEL_RESOURCE_ATTRIBUTES", "OTEL_PROPAGATORS"):
         monkeypatch.delenv(name, raising=False)
     runtime._telemetry.cache_clear()
     yield
     propagate.set_global_textmap(textmap)
     runtime._telemetry.cache_clear()
+
+
+@pytest.fixture
+def wait_until() -> Generator[list[Awaitable[object]]]:
+    """Stand in for the runtime's `wait_until` inside a Function."""
+    registered: list[Awaitable[object]] = []
+    set_context(wait_until=registered.append)
+    yield registered
+    set_context(wait_until=None)
+    for awaitable in registered:
+        if inspect.iscoroutine(awaitable):
+            awaitable.close()

@@ -13,6 +13,7 @@ from opentelemetry.sdk import resources, trace as sdk_trace
 from opentelemetry.sdk.trace import sampling
 from opentelemetry.util import types
 
+from .flush import FlushOnRootSpanEnd
 from .processor import VercelSpanProcessor
 from .propagator import VercelRuntimePropagator
 
@@ -33,6 +34,8 @@ _ProviderT = TypeVar("_ProviderT", bound=SpanProcessorTarget)
 
 _lock = threading.Lock()
 _registered: SpanProcessorTarget | None = None
+# Providers that already have a `FlushOnRootSpanEnd`.
+_flushing: list[SpanProcessorTarget] = []
 
 
 class _VercelCompositePropagator(composite.CompositePropagator):
@@ -162,6 +165,12 @@ def register_otel(
 
     Outside a Vercel Function, spans are not sent to Vercel, but other span
     processors still receive them.
+
+    With other span processors (``span_processors``, or the processors of a
+    passed ``tracer_provider``), the provider is flushed with
+    ``vercel.functions.wait_until`` when each request's root span ends, so
+    spans that those processors buffer are exported before the invocation
+    ends.
     """
     global _registered  # noqa: PLW0603
     if tracer_provider is not None and (
@@ -201,5 +210,14 @@ def register_otel(
 
         for processor in span_processors:
             _add_span_processor(provider, processor)
+        # Only other processors can buffer spans: `VercelSpanProcessor`
+        # sends each span as it ends.
+        if (tracer_provider is not None or span_processors) and not any(
+            p is provider for p in _flushing
+        ):
+            force_flush = getattr(provider, "force_flush", None)
+            if callable(force_flush):
+                _add_span_processor(provider, FlushOnRootSpanEnd(force_flush))
+                _flushing.append(provider)
         _install_propagator(propagators)
     return provider

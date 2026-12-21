@@ -2,7 +2,7 @@
 
 OpenTelemetry setup for Vercel Functions, the Python counterpart of `@vercel/otel`: application spans appear in Vercel tracing under the request's span.
 
-Lives in [[src/vercel-otel]] and is exposed as [[src/vercel-otel/vercel/otel/__init__.py|vercel.otel]]. It depends on `opentelemetry-api` and `opentelemetry-sdk`, and is listed in [[scripts/bundle_release.py#UNBUNDLED_PACKAGES]] because the tracer provider and propagator it configures are OpenTelemetry globals shared with application code, which a vendored copy would not see.
+Lives in [[src/vercel-otel]] and is exposed as [[src/vercel-otel/vercel/otel/__init__.py|vercel.otel]]. It depends on `opentelemetry-api`, `opentelemetry-sdk`, and [[vercel-context]] (for `wait_until`), and is listed in [[scripts/bundle_release.py#UNBUNDLED_PACKAGES]] because the tracer provider and propagator it configures are OpenTelemetry globals shared with application code, which a vendored copy would not see.
 
 ## Runtime split
 
@@ -23,6 +23,12 @@ Finished spans go to the runtime one at a time, and incoming requests are parent
 `register_otel()` is the one call an application makes, at import time, to wire the processor, resource, and propagator into OpenTelemetry's globals.
 
 [[src/vercel-otel/vercel/otel/_internal/register.py#register_otel]] creates a `TracerProvider` with the Vercel processor and makes it global, or adds the processor to a provider the application passes in. Resource attributes match `@vercel/otel`, with `service.name` from `OTEL_SERVICE_NAME`, the argument, then `"app"`, and `OTEL_RESOURCE_ATTRIBUTES` merged last ([[src/vercel-otel/vercel/otel/_internal/register.py#_resource]]). The global propagator becomes the given propagators, or the current global one (which honors `OTEL_PROPAGATORS`), followed by the Vercel propagator last so the platform root wins over a client `traceparent`. Repeated calls reuse the first provider and never stack a second Vercel processor or propagator.
+
+### Flushing other processors
+
+Processors other than the Vercel one may buffer spans, so their exports are kept inside the invocation, as `@vercel/otel` does.
+
+When `register_otel()` gets extra span processors or a provider of its own, it adds [[src/vercel-otel/vercel/otel/_internal/flush.py#FlushOnRootSpanEnd]] once per provider. When a local root span ends (no parent, or a remote one such as the platform root), it registers `vercel.functions.wait_until` work that runs the provider's `force_flush` in a worker thread. The runtime drains that work before it ends the request, so a `BatchSpanProcessor` exports before the Function can be frozen. Without other processors nothing is added: the Vercel processor sends each span as it ends and has nothing to flush.
 
 ### Other libraries' providers
 

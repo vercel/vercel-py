@@ -2821,14 +2821,18 @@ provides-extras = ["verify"]
 name = "vercel-otel"
 source = { editable = "src/vercel-otel" }
 dependencies = [
+    { name = "anyio" },
     { name = "opentelemetry-api" },
     { name = "opentelemetry-sdk" },
+    { name = "vercel-context" },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "anyio", specifier = ">=4.11.0,<5" },
     { name = "opentelemetry-api", specifier = ">=1.27.0,<2" },
     { name = "opentelemetry-sdk", specifier = ">=1.27.0,<2" },
+    { name = "vercel-context", editable = "src/vercel-context" },
 ]
 
 [[package]]

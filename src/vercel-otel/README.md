@@ -46,6 +46,12 @@ from opentelemetry.sdk.trace.export import BatchSpanProcessor
 register_otel("my-app", span_processors=[BatchSpanProcessor(OTLPSpanExporter())])
 ```
 
+When there are other span processors, `register_otel()` flushes them with
+`vercel.functions.wait_until` as each request's root span ends, so spans a
+`BatchSpanProcessor` is still holding are exported before the invocation ends,
+as with `@vercel/otel`. Spans sent to Vercel do not wait for this: they are sent
+as each span ends.
+
 If you already create your own `TracerProvider`, pass it instead:
 `register_otel(tracer_provider=provider)`. The Vercel span processor is added
 to it, and its own processors and exporters are kept.

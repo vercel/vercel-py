@@ -1,21 +1,24 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Awaitable
 from types import SimpleNamespace
 from typing import Any, cast
 
+import anyio
 import pytest
 from conftest import SPAN_ID, TRACE_ID, FakeTelemetry, RootSpanContext, install_runtime
 from opentelemetry import propagate, trace
 from opentelemetry.propagators import composite
 from opentelemetry.sdk import resources, trace as sdk_trace
 from opentelemetry.sdk.trace import sampling
-from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export import BatchSpanProcessor, SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace.propagation import tracecontext
 
 from vercel.otel import VercelRuntimePropagator, VercelSpanProcessor, register_otel
 from vercel.otel._internal import encoding
+from vercel.otel._internal.flush import FlushOnRootSpanEnd
 
 CLIENT_TRACEPARENT = "00-11111111111111111111111111111111-2222222222222222-01"
 
@@ -355,3 +358,74 @@ class TestOtherLibraryProviders:
         assert [span.name for span in exporter.get_finished_spans()] == ["work"]
         assert [span["name"] for span in telemetry.spans()] == ["work"]
         assert isinstance(_global_propagators()[-1], VercelRuntimePropagator)
+
+
+def _batch(exporter: InMemorySpanExporter) -> BatchSpanProcessor:
+    return BatchSpanProcessor(exporter, schedule_delay_millis=60_000)
+
+
+async def _drain(awaitables: list[Awaitable[object]]) -> None:
+    for awaitable in awaitables:
+        await awaitable
+
+
+class TestFlushOnRootSpanEnd:
+    def test_flushes_other_processors_when_the_root_span_ends(
+        self, telemetry: FakeTelemetry, wait_until: list[Awaitable[object]]
+    ) -> None:
+        exporter = InMemorySpanExporter()
+        register_otel(span_processors=[_batch(exporter)])
+
+        context = propagate.extract({})  # parented to the platform root
+        tracer = trace.get_tracer("t")
+        with tracer.start_as_current_span("GET /", context=context):
+            with tracer.start_as_current_span("work"):
+                pass
+            assert wait_until == []  # not for child spans
+
+        assert len(wait_until) == 1
+        assert exporter.get_finished_spans() == ()
+        anyio.run(_drain, wait_until)
+        assert [span.name for span in exporter.get_finished_spans()] == ["work", "GET /"]
+        # Vercel already had them, without waiting for the flush.
+        assert len(telemetry.payloads) == 2
+
+    def test_flushes_a_passed_providers_processors(
+        self, telemetry: FakeTelemetry, wait_until: list[Awaitable[object]]
+    ) -> None:
+        del telemetry
+        exporter = InMemorySpanExporter()
+        provider = _PhoenixLikeProvider(exporter)
+        provider.add_span_processor(_batch(exporter), replace_default_processor=False)
+        register_otel(tracer_provider=provider)
+        register_otel(tracer_provider=provider)
+
+        with provider.get_tracer("t").start_as_current_span("root"):
+            pass
+
+        assert len(wait_until) == 1  # one flush processor, even when passed twice
+
+    def test_not_added_without_other_processors(
+        self, telemetry: FakeTelemetry, wait_until: list[Awaitable[object]]
+    ) -> None:
+        del telemetry
+        register_otel()
+        with trace.get_tracer("t").start_as_current_span("root"):
+            pass
+        assert wait_until == []
+
+    def test_noop_outside_a_function(self, telemetry: FakeTelemetry) -> None:
+        del telemetry
+        exporter = InMemorySpanExporter()
+        register_otel(span_processors=[_batch(exporter)])
+        with trace.get_tracer("t").start_as_current_span("root"):
+            pass
+
+    def test_flush_errors_do_not_propagate(self, wait_until: list[Awaitable[object]]) -> None:
+        def force_flush() -> bool:
+            raise RuntimeError("exporter broken")
+
+        provider = _provider(FlushOnRootSpanEnd(force_flush))
+        with provider.get_tracer("t").start_as_current_span("root"):
+            pass
+        anyio.run(_drain, wait_until)
