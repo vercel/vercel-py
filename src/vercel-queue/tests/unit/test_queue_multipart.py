@@ -163,6 +163,13 @@ async def test_handles_boundary_spanning_chunks() -> None:
 async def test_rejects_malformed_and_incomplete_streams() -> None:
     with pytest.raises(ProtocolError, match="invalid multipart stream"):
         await collect(
+            "--boundary\r\nBad Header: value\r\n\r\nBody\r\n--boundary--",
+            "multipart/mixed; boundary=boundary",
+        )
+
+    # Parsers with preamble support detect a missing opening boundary only at EOF.
+    with pytest.raises(ProtocolError):
+        await collect(
             "Content-Type: text/plain\r\n\r\nNo boundary here",
             "multipart/mixed; boundary=boundary",
         )
