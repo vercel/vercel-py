@@ -16,7 +16,9 @@ Finished spans go to the runtime one at a time, and incoming requests are parent
 
 [[src/vercel-otel/vercel/otel/_internal/processor.py#VercelSpanProcessor]] encodes each sampled span in `on_end` and reports it synchronously, so the runtime attributes it to the request whose context it ends in; a batching processor would export from its own thread and lose that context. [[src/vercel-otel/vercel/otel/_internal/encoding.py#encode_spans]] writes OTLP/JSON by hand, with hex IDs and numeric enums, because the runtime's deserializer rejects the protobuf `MessageToDict` form.
 
-[[src/vercel-otel/vercel/otel/_internal/propagator.py#VercelRuntimePropagator]] extracts the root span as a sampled remote parent and injects nothing. Like `@vercel/otel`, spans join the request's trace only through that extraction, which HTTP server instrumentations perform; the root span is not made current for spans started without an instrumented server span.
+[[src/vercel-otel/vercel/otel/_internal/propagator.py#VercelRuntimePropagator]] extracts the root span as a sampled remote parent and injects nothing. HTTP server instrumentations parent their server span through that extraction, as with `@vercel/otel`.
+
+Unlike `@vercel/otel`, spans also join the request's trace without a server span. The provider `register_otel()` creates is a [[src/vercel-otel/vercel/otel/_internal/tracer.py#VercelTracerProvider]], whose tracers give a span with no explicit context and no current span the platform's root span as its parent ([[src/vercel-otel/vercel/otel/_internal/tracer.py#_with_root]]). `start_as_current_span` looks the root up when it is entered, so it also works as a decorator applied at import. An explicit context is used as given, and a provider passed to `register_otel()` is left alone, because that application keeps its own trace context, as in vercel/vercel-internal#3957.
 
 ## Registration
 

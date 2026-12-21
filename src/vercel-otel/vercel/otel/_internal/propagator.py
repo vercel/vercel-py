@@ -6,6 +6,25 @@ from opentelemetry.propagators import textmap
 from . import runtime
 
 
+def root_span() -> trace.NonRecordingSpan | None:
+    """Return the platform's root span for the current request, if any."""
+    root = runtime.get_root_span_context()
+    if root is None:
+        return None
+    try:
+        span_context = trace.SpanContext(
+            trace_id=int(root.trace_id, 16),
+            span_id=int(root.span_id, 16),
+            is_remote=True,
+            trace_flags=trace.TraceFlags(trace.TraceFlags.SAMPLED),
+        )
+    except ValueError:
+        return None
+    if not span_context.is_valid:
+        return None
+    return trace.NonRecordingSpan(span_context)
+
+
 class VercelRuntimePropagator(textmap.TextMapPropagator):
     """Extract the platform's root span for the request as the remote parent.
 
@@ -25,21 +44,10 @@ class VercelRuntimePropagator(textmap.TextMapPropagator):
     ) -> otel_context.Context:
         if context is None:
             context = otel_context.get_current()
-        root = runtime.get_root_span_context()
+        root = root_span()
         if root is None:
             return context
-        try:
-            span_context = trace.SpanContext(
-                trace_id=int(root.trace_id, 16),
-                span_id=int(root.span_id, 16),
-                is_remote=True,
-                trace_flags=trace.TraceFlags(trace.TraceFlags.SAMPLED),
-            )
-        except ValueError:
-            return context
-        if not span_context.is_valid:
-            return context
-        return trace.set_span_in_context(trace.NonRecordingSpan(span_context), context)
+        return trace.set_span_in_context(root, context)
 
     def inject(
         self,

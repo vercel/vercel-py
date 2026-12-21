@@ -33,9 +33,13 @@ def index():
 `register_otel()` creates a `TracerProvider` that sends finished spans to the
 Vercel Functions runtime, makes it the global tracer provider, and adds a
 propagator that parents incoming requests to the request's span in Vercel
-tracing. As with `@vercel/otel`, spans join that trace through an
-instrumented HTTP server span (such as the FastAPI, Starlette, ASGI, Django, or
-Flask instrumentations), which extracts its parent from the request.
+tracing. An instrumented HTTP server span (such as the FastAPI, Starlette,
+ASGI, Django, or Flask instrumentations) extracts that parent from the
+request. Spans you start without a server span or another parent are parented
+to the request's span too, so a handler with only manual spans still shows up
+in the request's trace. To start a separate trace instead, pass an empty
+context: `tracer.start_as_current_span("job", context=Context())`, with
+`Context` from `opentelemetry.context`.
 
 To send spans to another backend as well, pass more span processors:
 

@@ -9,6 +9,7 @@ import anyio
 import pytest
 from conftest import SPAN_ID, TRACE_ID, FakeTelemetry, RootSpanContext, install_runtime
 from opentelemetry import propagate, trace
+from opentelemetry.context import Context
 from opentelemetry.propagators import composite
 from opentelemetry.sdk import resources, trace as sdk_trace
 from opentelemetry.sdk.trace import sampling
@@ -449,3 +450,71 @@ def test_flush_reaches_processors_after_vercels() -> None:
     assert FlushOnRootSpanEnd(lambda: True).force_flush() is True
     assert provider.force_flush() is True
     assert later.flushed
+
+
+class TestSpansWithoutServerSpan:
+    def test_manual_spans_join_the_platform_trace(self, telemetry: FakeTelemetry) -> None:
+        register_otel()
+        tracer = trace.get_tracer("t")
+        with tracer.start_as_current_span("outer"):
+            with tracer.start_as_current_span("inner"):
+                pass
+
+        inner, outer = telemetry.spans()
+        assert outer["traceId"] == TRACE_ID
+        assert outer["parentSpanId"] == SPAN_ID
+        assert inner["traceId"] == TRACE_ID
+        assert inner["parentSpanId"] == outer["spanId"]
+
+    def test_start_span(self, telemetry: FakeTelemetry) -> None:
+        register_otel()
+        trace.get_tracer("t").start_span("work").end()
+        [span] = telemetry.spans()
+        assert span["parentSpanId"] == SPAN_ID
+
+    def test_decorators_look_up_the_root_on_each_call(self, telemetry: FakeTelemetry) -> None:
+        tracer = trace.get_tracer("t")  # before register_otel(), as at import
+        telemetry.root = None  # import time: no request
+
+        @tracer.start_as_current_span("sync")
+        def sync_work() -> None:
+            pass
+
+        @tracer.start_as_current_span("async")
+        async def async_work() -> None:
+            pass
+
+        register_otel()
+        telemetry.root = RootSpanContext(TRACE_ID, SPAN_ID)
+        sync_work()
+        anyio.run(async_work)
+
+        assert [(s["name"], s["parentSpanId"]) for s in telemetry.spans()] == [
+            ("sync", SPAN_ID),
+            ("async", SPAN_ID),
+        ]
+
+    def test_explicit_context_is_used_as_given(self, telemetry: FakeTelemetry) -> None:
+        register_otel()
+        with trace.get_tracer("t").start_as_current_span("new-trace", context=Context()):
+            pass
+        [span] = telemetry.spans()
+        assert span["traceId"] != TRACE_ID
+        assert "parentSpanId" not in span
+
+    def test_outside_a_request_spans_start_a_trace(self, telemetry: FakeTelemetry) -> None:
+        telemetry.root = None
+        register_otel()
+        with trace.get_tracer("t").start_as_current_span("work"):
+            pass
+        [span] = telemetry.spans()
+        assert "parentSpanId" not in span
+
+    def test_not_for_a_passed_provider(self, telemetry: FakeTelemetry) -> None:
+        provider = _provider()
+        register_otel(tracer_provider=provider)
+        with provider.get_tracer("t").start_as_current_span("work"):
+            pass
+        [span] = telemetry.spans()
+        assert span["traceId"] != TRACE_ID
+        assert "parentSpanId" not in span

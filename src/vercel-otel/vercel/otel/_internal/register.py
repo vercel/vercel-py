@@ -16,6 +16,7 @@ from opentelemetry.util import types
 from .flush import FlushOnRootSpanEnd
 from .processor import VercelSpanProcessor
 from .propagator import VercelRuntimePropagator
+from .tracer import VercelTracerProvider
 
 _logger = logging.getLogger("vercel.otel")
 
@@ -139,6 +140,13 @@ def register_otel(
     installs a global propagator that parents incoming requests to the
     request's span in Vercel tracing (see `VercelRuntimePropagator`).
 
+    Spans started during a request with no parent (no explicit context and
+    no current span) are parented to the request's span in Vercel tracing
+    too, so they join its trace without an instrumented server span. This
+    applies to the tracer provider this creates, not to a passed
+    ``tracer_provider``: an application that brings its own provider keeps
+    its own trace context.
+
     When another library sets up OpenTelemetry (such as Phoenix's
     ``register()`` or ``logfire.configure()``), call this after it and pass
     its tracer provider as ``tracer_provider``.
@@ -186,7 +194,7 @@ def register_otel(
             _logger.warning("register_otel() was already called; reusing its tracer provider")
             provider = _registered
         elif tracer_provider is None:
-            sdk_provider = sdk_trace.TracerProvider(
+            sdk_provider = VercelTracerProvider(
                 resource=_resource(service_name, attributes), sampler=sampler
             )
             sdk_provider.add_span_processor(VercelSpanProcessor())
