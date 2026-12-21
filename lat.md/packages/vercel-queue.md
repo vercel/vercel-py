@@ -31,9 +31,9 @@ Configuration resolves from arguments first, then the environment:
 
 `@subscribe` declares handlers in a process-wide registry, which both push delivery and the Vercel build read.
 
-[[src/vercel-queue/vercel/queue/_internal/subscribers.py#subscribe]] records a [[src/vercel-queue/vercel/queue/_internal/subscribers.py#Subscription]] for a topic and consumer group, along with delivery tuning: `retry_after`, `initial_delay`, `max_concurrency`, and `max_attempts`. Topic patterns ending in `*` match prefixes, and a bare `*` is a catch-all. Overlapping registrations raise `DuplicateSubscriptionError`. Handlers are held by weak reference, so registering does not keep a function alive.
+[[src/vercel-queue/vercel/queue/_internal/subscribers.py#subscribe]] records a [[src/vercel-queue/vercel/queue/_internal/subscribers.py#Subscription]] for a topic and consumer group, along with `explicit_consumer_group` and delivery tuning: `retry_after`, `initial_delay`, `max_concurrency`, and `max_attempts`. Topic patterns ending in `*` match prefixes, and a bare `*` is a catch-all. Overlapping registrations raise `DuplicateSubscriptionError`. Handlers are held by weak reference, so registering does not keep a function alive.
 
-A project declares a subscriber entrypoint under `[[tool.vercel.subscribers]]` in `pyproject.toml`. At build time, Vercel imports that module, reads its registered subscriptions, and compiles them into a queue-triggered Function, so no `vercel.json` trigger configuration is needed. The framework integrations register their own queues in this same registry.
+A project declares a subscriber entrypoint under `[[tool.vercel.subscribers]]` in `pyproject.toml` or as a `queue/v1` service in `vercel.json`. At build time, Vercel imports that module, reads its registered subscriptions, and compiles them into a queue-triggered Function. The framework integrations register their own queues in this same registry.
 
 ## Payload transports
 
@@ -54,7 +54,7 @@ Topic names must match `[A-Za-z0-9_-]+`. [[src/vercel-queue/vercel/queue/_intern
 
 On Vercel, the queue service calls the subscriber Function, and the SDK owns the delivery lifecycle around the user's handlers.
 
-[[src/vercel-queue/vercel/queue/_internal/api_async.py#accept_and_handle]] parses the callback ([[src/vercel-queue/vercel/queue/_internal/push.py#parse_push_delivery]]), starts lease renewal, and dispatches every subscription matching the topic. When they all return, it acknowledges the message. If no subscription matches, it raises `UnhandledMessageError`.
+[[src/vercel-queue/vercel/queue/_internal/api_async.py#accept_and_handle]] parses the callback ([[src/vercel-queue/vercel/queue/_internal/push.py#parse_push_delivery]]), starts lease renewal, and dispatches every subscription matching the topic. When they all return, it acknowledges the message. If no subscription matches, it raises `UnhandledMessageError`. Passing `match_consumer_group=False` dispatches by topic alone for `vercel.json` subscribers whose consumer group comes from deployment configuration, preserving the literal delivery consumer group while rejecting ambiguous multi-handler matches (`DuplicateSubscriptionError`) or mismatched explicit `consumer_group` settings (`SubscriptionError`).
 
 Handlers steer the outcome with [[src/vercel-queue/vercel/queue/_internal/types.py#QueueDirective]] exceptions:
 
@@ -74,13 +74,13 @@ Acknowledgement stops renewal without waiting and cancels any in-flight extensio
 
 Off Vercel, or for self-hosted workers, consumers poll the service instead of being invoked.
 
-[[src/vercel-queue/vercel/queue/_internal/api_async.py#poll]] makes one request for up to `limit` messages and yields deliveries; it never blocks waiting for new messages. Each [[src/vercel-queue/vercel/queue/_internal/client.py#Delivery]] is a context manager: entering starts lease renewal, a clean exit acknowledges, and an exception leaves the message unacknowledged for redelivery. [[src/vercel-queue/vercel/queue/_internal/api_async.py#poll_and_handle]] runs a loop that dispatches to a subscriber. The sync variant runs on a thread ([[src/vercel-queue/vercel/queue/_internal/polling.py#start_sync_polling_thread]]). Wildcard subscriptions cannot be polled without explicit concrete topics.
+[[src/vercel-queue/vercel/queue/_internal/api_async.py#poll]] makes one request for up to `limit` messages and yields deliveries; it never blocks waiting for new messages. Each [[src/vercel-queue/vercel/queue/_internal/client.py#Delivery]] is a context manager: entering starts lease renewal, a clean exit acknowledges, and an exception leaves the message unacknowledged for redelivery. [[src/vercel-queue/vercel/queue/_internal/api_async.py#poll_and_handle]] runs a loop that dispatches to a subscriber and accepts an optional `consumer_group` override for polling a subscriber under a different group. The sync variant runs on a thread ([[src/vercel-queue/vercel/queue/_internal/polling.py#start_sync_polling_thread]]). Wildcard subscriptions cannot be polled without explicit concrete topics.
 
 ## Local emulation
 
 An in-process emulation of the queue service exercises the same client, push, lease, and acknowledgement paths without a deployment.
 
-[[src/vercel-queue/vercel/queue/_internal/embedded.py#embedded_queue_service]] runs [[src/vercel-queue/vercel/queue/_internal/embedded.py#EmbeddedQueueServer]] with a dispatcher that invokes subscribers through `accept_and_handle`, using synthetic push headers. Failures retry through lease expiry or visibility changes, just as they do in production. [[vercel-workflow]]'s local world is built on it.
+[[src/vercel-queue/vercel/queue/_internal/embedded.py#embedded_queue_service]] runs [[src/vercel-queue/vercel/queue/_internal/embedded.py#EmbeddedQueueServer]] with a dispatcher that invokes subscribers through `accept_and_handle`, using synthetic push headers. Passing `consumer_group` registers subscriptions under that literal validated VQS consumer group and dispatches callbacks with `match_consumer_group=False`. Failures retry through lease expiry or visibility changes, just as they do in production. [[vercel-workflow]]'s local world is built on it.
 
 Like the service, [[src/vercel-queue/vercel/queue/_internal/embedded.py#EmbeddedQueueServer#put]] deduplicates by idempotency key alone within a topic and deployment, whatever the payload, for as long as the original message lives. A duplicate is never delivered, and receiving it by ID redirects to the original.
 

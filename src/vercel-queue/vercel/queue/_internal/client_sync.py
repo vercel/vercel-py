@@ -142,6 +142,7 @@ class QueueClient(BaseQueueClient):
         headers: RawHeaders,
         *,
         lease_duration: Duration | None = None,
+        match_consumer_group: bool = True,
     ) -> None: ...
 
     @overload
@@ -151,6 +152,7 @@ class QueueClient(BaseQueueClient):
         headers: None = None,
         *,
         lease_duration: Duration | None = None,
+        match_consumer_group: bool = True,
     ) -> None: ...
 
     def accept_and_handle(
@@ -159,12 +161,14 @@ class QueueClient(BaseQueueClient):
         headers: RawHeaders | None = None,
         *,
         lease_duration: Duration | None = None,
+        match_consumer_group: bool = True,
     ) -> None:
         """Accept a push callback and dispatch matching subscribers."""
         self._accept_and_handle(
             raw_body,
             headers,
             lease_duration=lease_duration,
+            match_consumer_group=match_consumer_group,
         )
 
     def _accept_and_handle(
@@ -174,12 +178,16 @@ class QueueClient(BaseQueueClient):
         *,
         transport: Transport[T] | None = None,
         lease_duration: Duration | None = None,
+        match_consumer_group: bool = True,
     ) -> None:
         raw_body, headers = accept_input_sync(raw_body, headers)
         processing_lease_duration = processing_lease_seconds(lease_duration)
         if transport is None:
             metadata = parse_push_delivery_metadata(headers)
-            transport = infer_subscriber_transport(metadata)
+            transport = infer_subscriber_transport(
+                metadata,
+                match_consumer_group=match_consumer_group,
+            )
         # Delivery headers carry the auth context for follow-up queue calls,
         # including lease renewals running outside this call stack.
         with HeadersContext(headers).use():
@@ -199,7 +207,7 @@ class QueueClient(BaseQueueClient):
                 lease_duration=processing_lease_duration,
             )
             with lifecycle:
-                call_subscribers_sync(message)
+                call_subscribers_sync(message, match_consumer_group=match_consumer_group)
 
     @overload
     def poll(
@@ -278,6 +286,7 @@ class QueueClient(BaseQueueClient):
         subscriber: QueueSubscriber[..., Any],
         *,
         topics: StrContainer | None = None,
+        consumer_group: str | SanitizedName | None = None,
         interval: Duration = 1.0,
         limit: int | None = None,
         lease_duration: Duration | None = None,
@@ -289,6 +298,7 @@ class QueueClient(BaseQueueClient):
                 poll=self.poll,
                 subscriber=subscriber,
                 topics=topics,
+                consumer_group=consumer_group,
                 interval=interval,
                 limit=limit,
                 lease_duration=lease_duration,

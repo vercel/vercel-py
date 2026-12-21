@@ -48,6 +48,7 @@ def accept_and_handle(
     headers: RawHeaders,
     *,
     lease_duration: Duration | None = None,
+    match_consumer_group: bool = True,
 ) -> None: ...
 
 
@@ -57,6 +58,7 @@ def accept_and_handle(
     headers: None = None,
     *,
     lease_duration: Duration | None = None,
+    match_consumer_group: bool = True,
 ) -> None: ...
 
 
@@ -65,6 +67,7 @@ def accept_and_handle(
     headers: RawHeaders | None = None,
     *,
     lease_duration: Duration | None = None,
+    match_consumer_group: bool = True,
 ) -> None:
     """Accept a push callback and dispatch sync subscribers."""
     client = QueueClient()
@@ -72,6 +75,7 @@ def accept_and_handle(
         raw_body,
         headers,
         lease_duration=lease_duration,
+        match_consumer_group=match_consumer_group,
     )
 
 

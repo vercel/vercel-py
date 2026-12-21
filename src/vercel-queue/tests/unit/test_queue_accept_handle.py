@@ -19,6 +19,7 @@ from vercel.headers import get_headers, set_headers
 from vercel.queue import (
     ALL_DEPLOYMENTS,
     ByteBufferTransport,
+    DuplicateSubscriptionError,
     Handoff,
     LeaseRenewal,
     Message,
@@ -26,6 +27,8 @@ from vercel.queue import (
     QueueClient,
     RawJsonTransport,
     RetryAfter,
+    SanitizedName,
+    SubscriptionError,
     TextBufferTransport,
     TextStreamTransport,
     Topic,
@@ -38,9 +41,13 @@ from vercel.queue._internal import embedded as queue_embedded, lease as queue_le
 from vercel.queue._internal.client import _AsyncMessageLifecycle
 from vercel.queue._internal.client_sync import _MessageLifecycle
 from vercel.queue._internal.constants import (
+    CLOUD_EVENT_HEADER_TYPE,
+    CLOUD_EVENT_HEADER_VQS_CONSUMER_GROUP,
     CLOUD_EVENT_HEADER_VQS_CREATED_AT,
     CLOUD_EVENT_HEADER_VQS_MESSAGE_ID,
     CLOUD_EVENT_HEADER_VQS_RECEIPT_HANDLE,
+    CLOUD_EVENT_HEADER_VQS_TOPIC,
+    CLOUD_EVENT_TYPE_V2BETA,
     CONTENT_TYPE_OCTET_STREAM,
     HEADER_CONTENT_TYPE,
 )
@@ -1794,3 +1801,242 @@ def test_accept_and_handle_no_matching_subscriber_raises_clearly(
         )
 
     assert not eqs.state.by_id[delivery.message_id].acknowledged
+
+
+@pytest.mark.anyio
+async def test_async_accept_and_handle_topic_only_inline_preserves_literal_consumer_group(
+    eqs: EmbeddedQueueDevServer,
+    isolated_subscriptions: None,
+) -> None:
+    seen: list[tuple[dict[str, bool], str]] = []
+    delivery = await async_delivery(
+        eqs,
+        {"ok": True},
+        topic="orders",
+        consumer_group="order_sync",
+    )
+
+    @subscribe(topic="orders")
+    async def handle(message: Message[dict[str, bool]]) -> None:
+        seen.append((message.payload, str(message.metadata.consumer_group)))
+
+    assert isinstance(delivery.client, QueueClient)
+    await delivery.client.accept_and_handle(
+        delivery.body,
+        delivery.headers,
+        match_consumer_group=False,
+    )
+
+    assert seen == [({"ok": True}, "order_sync")]
+    assert eqs.state.by_id[delivery.message_id].acknowledged_for("order_sync")
+
+
+def test_sync_accept_and_handle_topic_only_inline_preserves_literal_consumer_group(
+    eqs: EmbeddedQueueDevServer,
+    isolated_subscriptions: None,
+) -> None:
+    seen: list[tuple[dict[str, bool], str]] = []
+    delivery = sync_delivery(
+        eqs,
+        {"ok": True},
+        topic="orders",
+        consumer_group="order_sync",
+    )
+
+    @subscribe(topic="orders")
+    def handle(message: Message[dict[str, bool]]) -> None:
+        seen.append((message.payload, str(message.metadata.consumer_group)))
+
+    assert isinstance(delivery.client, SyncQueueClient)
+    delivery.client.accept_and_handle(
+        delivery.body,
+        delivery.headers,
+        match_consumer_group=False,
+    )
+
+    assert seen == [({"ok": True}, "order_sync")]
+    assert eqs.state.by_id[delivery.message_id].acknowledged_for("order_sync")
+
+
+@pytest.mark.anyio
+async def test_async_accept_and_handle_topic_only_header_only_fetches_and_acknowledges(
+    eqs: EmbeddedQueueDevServer,
+    isolated_subscriptions: None,
+) -> None:
+    client = eqs.get_async_client(base_url=eqs.base_url, token="token", deployment=ALL_DEPLOYMENTS)
+    message_id = await client.send("orders", {"ok": True})
+    assert message_id is not None
+    seen: list[tuple[dict[str, bool], str]] = []
+
+    @subscribe(topic="orders")
+    async def handle(message: Message[dict[str, bool]]) -> None:
+        seen.append((message.payload, str(message.metadata.consumer_group)))
+
+    headers = {
+        CLOUD_EVENT_HEADER_TYPE: CLOUD_EVENT_TYPE_V2BETA,
+        CLOUD_EVENT_HEADER_VQS_TOPIC: "orders",
+        CLOUD_EVENT_HEADER_VQS_CONSUMER_GROUP: "order_sync",
+        CLOUD_EVENT_HEADER_VQS_MESSAGE_ID: message_id,
+    }
+    await client.accept_and_handle(b"", headers, match_consumer_group=False)
+
+    assert seen == [({"ok": True}, "order_sync")]
+    assert eqs.state.by_id[message_id].acknowledged_for("order_sync")
+    assert any(
+        req.method == "POST"
+        and req.path == f"/api/v3/topic/orders/consumer/order_sync/id/{message_id}"
+        for req in eqs.state.requests
+    )
+
+
+def test_sync_accept_and_handle_topic_only_header_only_fetches_and_acknowledges(
+    eqs: EmbeddedQueueDevServer,
+    isolated_subscriptions: None,
+) -> None:
+    client = eqs.get_sync_client(token="token", deployment=ALL_DEPLOYMENTS)
+    message_id = client.send("orders", {"ok": True})
+    assert message_id is not None
+    seen: list[tuple[dict[str, bool], str]] = []
+
+    @subscribe(topic="orders")
+    def handle(message: Message[dict[str, bool]]) -> None:
+        seen.append((message.payload, str(message.metadata.consumer_group)))
+
+    headers = {
+        CLOUD_EVENT_HEADER_TYPE: CLOUD_EVENT_TYPE_V2BETA,
+        CLOUD_EVENT_HEADER_VQS_TOPIC: "orders",
+        CLOUD_EVENT_HEADER_VQS_CONSUMER_GROUP: "order_sync",
+        CLOUD_EVENT_HEADER_VQS_MESSAGE_ID: message_id,
+    }
+    client.accept_and_handle(b"", headers, match_consumer_group=False)
+
+    assert seen == [({"ok": True}, "order_sync")]
+    assert eqs.state.by_id[message_id].acknowledged_for("order_sync")
+    assert any(
+        req.method == "POST"
+        and req.path == f"/api/v3/topic/orders/consumer/order_sync/id/{message_id}"
+        for req in eqs.state.requests
+    )
+
+
+def test_accept_and_handle_topic_only_unmatched_raises_unhandled_message_error(
+    eqs: EmbeddedQueueDevServer,
+    isolated_subscriptions: None,
+) -> None:
+    delivery = sync_delivery(
+        eqs,
+        {"ok": True},
+        topic="orders",
+        consumer_group="order_sync",
+    )
+
+    @subscribe(topic="emails")
+    def handle(payload: object) -> None:
+        del payload
+
+    assert isinstance(delivery.client, SyncQueueClient)
+    with pytest.raises(
+        UnhandledMessageError,
+        match="No queue subscribers found for topic 'orders' and consumer group 'order_sync'",
+    ):
+        delivery.client.accept_and_handle(
+            delivery.body,
+            delivery.headers,
+            match_consumer_group=False,
+        )
+
+    assert not eqs.state.by_id[delivery.message_id].acknowledged
+
+
+def test_accept_and_handle_topic_only_multiple_matches_raises_duplicate_subscription_error(
+    eqs: EmbeddedQueueDevServer,
+    isolated_subscriptions: None,
+) -> None:
+    delivery = sync_delivery(
+        eqs,
+        {"ok": True},
+        topic="orders",
+        consumer_group="order_sync",
+    )
+
+    @subscribe(topic="orders")
+    def handle_exact(payload: object) -> None:
+        del payload
+
+    @subscribe(topic="orders*")
+    def handle_prefix(payload: object) -> None:
+        del payload
+
+    assert isinstance(delivery.client, SyncQueueClient)
+    with pytest.raises(
+        DuplicateSubscriptionError,
+        match=r"multiple queue subscribers match topic 'orders': .*handle_exact.*handle_prefix",
+    ):
+        delivery.client.accept_and_handle(
+            delivery.body,
+            delivery.headers,
+            match_consumer_group=False,
+        )
+
+    assert not eqs.state.by_id[delivery.message_id].acknowledged
+
+
+def test_accept_and_handle_topic_only_explicit_consumer_group_mismatch_raises_subscription_error(
+    eqs: EmbeddedQueueDevServer,
+    isolated_subscriptions: None,
+) -> None:
+    delivery = sync_delivery(
+        eqs,
+        {"ok": True},
+        topic="orders",
+        consumer_group="order_sync",
+    )
+
+    @subscribe(topic="orders", consumer_group="billing")
+    def handle(payload: object) -> None:
+        del payload
+
+    assert isinstance(delivery.client, SyncQueueClient)
+    with pytest.raises(
+        SubscriptionError,
+        match=(
+            r"queue subscriber for topic 'orders' explicitly configured "
+            r"consumer_group 'billing', which does not match delivery "
+            r"consumer group 'order_sync'; remove consumer_group from "
+            r"@subscribe for vercel\.json subscribers"
+        ),
+    ):
+        delivery.client.accept_and_handle(
+            delivery.body,
+            delivery.headers,
+            match_consumer_group=False,
+        )
+
+    assert not eqs.state.by_id[delivery.message_id].acknowledged
+
+
+def test_accept_and_handle_topic_only_explicit_consumer_group_matching_succeeds(
+    eqs: EmbeddedQueueDevServer,
+    isolated_subscriptions: None,
+) -> None:
+    seen: list[str] = []
+    delivery = sync_delivery(
+        eqs,
+        {"ok": True},
+        topic="orders",
+        consumer_group="order_sync",
+    )
+
+    @subscribe(topic="orders", consumer_group=SanitizedName("order_sync"))
+    def handle(message: Message[dict[str, bool]]) -> None:
+        seen.append(str(message.metadata.consumer_group))
+
+    assert isinstance(delivery.client, SyncQueueClient)
+    delivery.client.accept_and_handle(
+        delivery.body,
+        delivery.headers,
+        match_consumer_group=False,
+    )
+
+    assert seen == ["order_sync"]
+    assert eqs.state.by_id[delivery.message_id].acknowledged_for("order_sync")

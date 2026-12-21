@@ -738,6 +738,7 @@ class QueueClient(BaseQueueClient):
         headers: RawHeaders,
         *,
         lease_duration: Duration | None = None,
+        match_consumer_group: bool = True,
     ) -> None: ...
 
     @overload
@@ -747,6 +748,7 @@ class QueueClient(BaseQueueClient):
         headers: None = None,
         *,
         lease_duration: Duration | None = None,
+        match_consumer_group: bool = True,
     ) -> None: ...
 
     async def accept_and_handle(
@@ -755,6 +757,7 @@ class QueueClient(BaseQueueClient):
         headers: RawHeaders | None = None,
         *,
         lease_duration: Duration | None = None,
+        match_consumer_group: bool = True,
     ) -> None:
         """Accept a push callback and dispatch matching subscribers.
 
@@ -762,6 +765,10 @@ class QueueClient(BaseQueueClient):
             raw_body: Callback body bytes, byte iterable, or response object.
             headers: Callback request headers, unless ``raw_body`` is a response.
             lease_duration: Processing timeout used while handlers run.
+            match_consumer_group: Whether to match subscriptions by delivery
+                consumer group as well as topic. Set to ``False`` for
+                topic-only dispatch where the deployment owns the consumer
+                group.
 
         Raises:
             UnhandledMessageError: If no subscription matches the topic.
@@ -772,6 +779,7 @@ class QueueClient(BaseQueueClient):
             raw_body,
             headers,
             lease_duration=lease_duration,
+            match_consumer_group=match_consumer_group,
         )
 
     async def _accept_and_handle(
@@ -781,12 +789,16 @@ class QueueClient(BaseQueueClient):
         *,
         transport: Transport[T] | None = None,
         lease_duration: Duration | None = None,
+        match_consumer_group: bool = True,
     ) -> None:
         raw_body, headers = accept_input(raw_body, headers)
         processing_lease_duration = processing_lease_seconds(lease_duration)
         if transport is None:
             metadata = parse_push_delivery_metadata(headers)
-            transport = infer_subscriber_transport(metadata)
+            transport = infer_subscriber_transport(
+                metadata,
+                match_consumer_group=match_consumer_group,
+            )
         # Delivery headers carry the auth context for follow-up queue calls,
         # including lease renewals running outside this call stack.
         with HeadersContext(headers).use():
@@ -802,7 +814,7 @@ class QueueClient(BaseQueueClient):
                 lease_duration=processing_lease_duration,
             )
             async with lifecycle:
-                await call_subscribers(message)
+                await call_subscribers(message, match_consumer_group=match_consumer_group)
 
     @overload
     def poll(
@@ -896,6 +908,7 @@ class QueueClient(BaseQueueClient):
         subscriber: QueueSubscriber[..., Any],
         *,
         topics: StrContainer | None = None,
+        consumer_group: str | SanitizedName | None = None,
         interval: Duration = 1.0,
         limit: int | None = None,
         lease_duration: Duration | None = None,
@@ -906,6 +919,8 @@ class QueueClient(BaseQueueClient):
             subscriber: Callback previously registered with ``@subscribe``.
             topics: Concrete topic names to poll. Required for wildcard or prefix
                 subscription patterns; exact subscriptions infer their topic.
+            consumer_group: Optional consumer group override. When omitted, uses
+                the subscription's configured or derived consumer group.
             interval: Idle backoff when all configured topics are empty.
             limit: Per-request maximum from 1 through 10. ``None`` drains until
                 empty before idling.
@@ -916,6 +931,7 @@ class QueueClient(BaseQueueClient):
             poll=self.poll,
             subscriber=subscriber,
             topics=topics,
+            consumer_group=consumer_group,
             interval=interval,
             limit=limit,
             lease_duration=lease_duration,

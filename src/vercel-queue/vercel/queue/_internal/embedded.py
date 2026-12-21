@@ -69,7 +69,7 @@ from .constants import (
 )
 from .http import BaseQueueRuntime
 from .log import debug_log
-from .names import validate_name, validate_topic_name
+from .names import SanitizedName, validate_name, validate_topic_name
 from .subscribers import register_embedded_dispatcher, unregister_embedded_dispatcher
 from .types import Duration
 
@@ -101,6 +101,8 @@ class EmbeddedQueuePushClient(Protocol):
         self,
         raw_body: bytes,
         headers: Mapping[str, str],
+        *,
+        match_consumer_group: bool = True,
     ) -> None: ...
 
 
@@ -1161,9 +1163,16 @@ class EmbeddedQueueDispatcher:
         self,
         server: EmbeddedQueueServer,
         client_factory: Callable[[], EmbeddedQueuePushClient],
+        *,
+        consumer_group: str | SanitizedName | None = None,
     ) -> None:
         self._server = server
         self._client_factory = client_factory
+        self._consumer_group: SanitizedName | None = (
+            None
+            if consumer_group is None
+            else SanitizedName(validate_name(consumer_group, field="consumer_group"))
+        )
         self._registrations: list[_DispatcherRegistration] = []
         self._inflight: set[tuple[tuple[str, SubscriptionMatchKind, str], str]] = set()
         self._inflight_counts: dict[tuple[str, SubscriptionMatchKind, str], int] = {}
@@ -1185,6 +1194,9 @@ class EmbeddedQueueDispatcher:
         max_concurrency: int | None,
         max_attempts: int | None,
     ) -> None:
+        resolved_consumer_group = (
+            str(self._consumer_group) if self._consumer_group is not None else consumer_group
+        )
         if topic == "*":
             topic_pattern = topic
             match_kind: SubscriptionMatchKind = "wildcard"
@@ -1194,14 +1206,14 @@ class EmbeddedQueueDispatcher:
         else:
             topic_pattern = topic
             match_kind = "exact"
-        registration_key = (topic_pattern, match_kind, consumer_group)
+        registration_key = (topic_pattern, match_kind, resolved_consumer_group)
         if any(registration.key() == registration_key for registration in self._registrations):
             return
         self._registrations.append(
             _DispatcherRegistration(
                 topic_pattern=topic_pattern,
                 match_kind=match_kind,
-                consumer_group=consumer_group,
+                consumer_group=resolved_consumer_group,
                 retry_after_seconds=retry_after_seconds,
                 initial_delay_seconds=initial_delay_seconds,
                 max_concurrency=max_concurrency,
@@ -1221,7 +1233,7 @@ class EmbeddedQueueDispatcher:
             "embedded.subscription_registered",
             topic_pattern=topic_pattern,
             match_kind=match_kind,
-            consumer_group=consumer_group,
+            consumer_group=resolved_consumer_group,
             retry_after_seconds=retry_after_seconds,
             initial_delay_seconds=initial_delay_seconds,
             max_concurrency=max_concurrency,
@@ -1421,7 +1433,14 @@ class EmbeddedQueueDispatcher:
     ) -> None:
         try:
             client = self._client_factory()
-            await client.accept_and_handle(delivery.body, delivery.headers)
+            if self._consumer_group is None:
+                await client.accept_and_handle(delivery.body, delivery.headers)
+            else:
+                await client.accept_and_handle(
+                    delivery.body,
+                    delivery.headers,
+                    match_consumer_group=False,
+                )
             debug_log(
                 "embedded.delivery_success",
                 message_id=delivery.headers[CLOUD_EVENT_HEADER_VQS_MESSAGE_ID],
@@ -1601,6 +1620,7 @@ async def embedded_queue_service(
     base_url: str = "http://vqs.test",
     deployment: DeploymentOption = ALL_DEPLOYMENTS,
     manual_clock: bool = False,
+    consumer_group: str | SanitizedName | None = None,
 ) -> AsyncIterator[EmbeddedQueueService]:
     app = create_embedded_queue_app(manual_clock=manual_clock)
     server = app.server
@@ -1609,7 +1629,11 @@ async def embedded_queue_service(
     def client_factory() -> QueueClient:
         return service.get_async_client()
 
-    dispatcher = EmbeddedQueueDispatcher(server, client_factory)
+    dispatcher = EmbeddedQueueDispatcher(
+        server,
+        client_factory,
+        consumer_group=consumer_group,
+    )
     service = EmbeddedQueueService(
         server=server,
         dispatcher=dispatcher,
