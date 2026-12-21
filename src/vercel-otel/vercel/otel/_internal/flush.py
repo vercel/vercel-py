@@ -36,6 +36,10 @@ class FlushOnRootSpanEnd(sdk_trace.SpanProcessor):
         except Exception:
             _logger.debug("could not schedule a span flush", exc_info=True)
 
+    def force_flush(self, timeout_millis: int = 30_000) -> bool:
+        # See `VercelSpanProcessor.force_flush`.
+        return True
+
     async def _flush(self) -> None:
         try:
             await anyio.to_thread.run_sync(self._force_flush)

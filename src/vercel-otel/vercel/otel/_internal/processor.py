@@ -30,3 +30,9 @@ class VercelSpanProcessor(sdk_trace.SpanProcessor):
             _logger.debug("could not encode span %r", span.name, exc_info=True)
             return
         runtime.report_spans(payload)
+
+    def force_flush(self, timeout_millis: int = 30_000) -> bool:
+        # Nothing is buffered. Return True explicitly: before SDK 1.42, the
+        # base class returns None, and the provider stops flushing at the
+        # first processor that does not return True.
+        return True

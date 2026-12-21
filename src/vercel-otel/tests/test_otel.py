@@ -429,3 +429,23 @@ class TestFlushOnRootSpanEnd:
         with provider.get_tracer("t").start_as_current_span("root"):
             pass
         anyio.run(_drain, wait_until)
+
+
+class _RecordsFlush(sdk_trace.SpanProcessor):
+    def __init__(self) -> None:
+        self.flushed = False
+
+    def force_flush(self, timeout_millis: int = 30_000) -> bool:
+        self.flushed = True
+        return True
+
+
+def test_flush_reaches_processors_after_vercels() -> None:
+    # Before SDK 1.42, the base `force_flush` returns None, and the provider
+    # stops at the first processor that does not return True.
+    later = _RecordsFlush()
+    provider = _provider(VercelSpanProcessor(), FlushOnRootSpanEnd(lambda: True), later)
+    assert VercelSpanProcessor().force_flush() is True
+    assert FlushOnRootSpanEnd(lambda: True).force_flush() is True
+    assert provider.force_flush() is True
+    assert later.flushed
