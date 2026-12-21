@@ -245,13 +245,16 @@ class FilesystemCore:
         succeeded: bool,
         flushed: DriveFsFlushResult | None = None,
         dirty_before: int | None = None,
+        flush_outcome_unknown: bool = False,
     ) -> None:
-        """Record confirmed changes and only flush coverage that is certain."""
+        """Record confirmed changes and avoid automatic retries of failed flushes."""
         self._inflight -= 1
         if flushed is not None:
             self.last_flush = flushed
             if dirty_before is not None:
                 self._flush_requested_through = max(self._flush_requested_through, dirty_before)
+        elif flush_outcome_unknown and dirty_before is not None:
+            self._flush_requested_through = max(self._flush_requested_through, dirty_before)
         elif succeeded:
             self._generation += 1
 
@@ -451,6 +454,7 @@ class FilesystemCore:
         dirty_before = self._generation if flush else None
         succeeded = False
         flushed: DriveFsFlushResult | None = None
+        flush_outcome_unknown = False
         try:
             response = await self.api.request(
                 "POST",
@@ -469,8 +473,16 @@ class FilesystemCore:
             if flush and succeeded and error.revision_present:
                 flushed = DriveFsFlushResult(revision=error.revision)
             raise
+        except BaseException:
+            flush_outcome_unknown = flush
+            raise
         finally:
-            self._completed(succeeded=succeeded, flushed=flushed, dirty_before=dirty_before)
+            self._completed(
+                succeeded=succeeded,
+                flushed=flushed,
+                dirty_before=dirty_before,
+                flush_outcome_unknown=flush_outcome_unknown,
+            )
 
     async def mkdir(
         self,
@@ -520,6 +532,7 @@ class FilesystemCore:
         dirty_before = self._generation
         flushed: DriveFsFlushResult | None = None
         partially_applied = False
+        flush_outcome_unknown = False
         try:
             response = await self.api.import_archive(
                 stream, params=_compact(path=target, ifRevision=if_revision)
@@ -529,11 +542,15 @@ class FilesystemCore:
         except DriveFsError as error:
             partially_applied = _partially_applied(error, error.entries_applied)
             raise
+        except BaseException:
+            flush_outcome_unknown = True
+            raise
         finally:
             self._completed(
                 succeeded=flushed is not None or partially_applied,
                 flushed=flushed,
                 dirty_before=dirty_before,
+                flush_outcome_unknown=flush_outcome_unknown,
             )
 
     def file_path(
@@ -556,12 +573,13 @@ class FilesystemCore:
         self,
         path: RemotePath,
         *,
+        cwd: RemotePath | None = None,
         ref: str | None = None,
         start: int | None = None,
         end: int | None = None,
     ) -> "StreamCore":
         self._check_open()
-        params = _compact(path=resolve_path(path), ref=ref)
+        params = _compact(path=resolve_path(path, cwd), ref=ref)
         range_header = _range(start, end)
         headers = {} if range_header is None else {"range": range_header}
         return StreamCore(lambda: self.api.open_response("read", params=params, headers=headers))

@@ -137,6 +137,8 @@ _Data = TypeVar("_Data", bytes, str)
 
 
 class SyncDriveReader(_SyncDriveFile, Generic[_Data]):
+    """A sequential Drive file handle for reading. Not thread-safe."""
+
     _core: ReaderCore
 
     def __init__(self, core: ReaderCore) -> None:
@@ -162,6 +164,8 @@ class SyncDriveReader(_SyncDriveFile, Generic[_Data]):
 
 
 class SyncDriveWriter(_SyncDriveFile, Generic[_Data]):
+    """A sequential Drive file handle for writing. Not thread-safe."""
+
     _core: _SyncWriteOwner
 
     def __init__(self, core: _SyncWriteOwner) -> None:

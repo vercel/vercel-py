@@ -123,7 +123,7 @@ async def test_streaming_read_export_import(api: DriveApi) -> None:
     )
     async with api.session():
         fs = (await api.call("get_drive", name_or_id="cache")).fs()
-        stream = fs.open_read("/a", start=2, end=5)
+        stream = fs.open_read("a", cwd="/dir", start=2, end=5)
         assert read.call_count == 0
         if api.sync:
             with stream as f:
@@ -147,6 +147,10 @@ async def test_streaming_read_export_import(api: DriveApi) -> None:
             result = await fs.import_archive(Reader(), path="/dst")
         assert stream.closed and archive.stream.closed
     assert read.calls.last.request.headers["range"] == "bytes=2-5"
+    assert dict(read.calls.last.request.url.params) == {
+        **SCOPE,
+        "path": "/dir/a",
+    }
     assert archive.snapshot_id == "snap1" and result.revision == "rev"
     assert dict(export.calls.last.request.url.params) == {
         **SCOPE,

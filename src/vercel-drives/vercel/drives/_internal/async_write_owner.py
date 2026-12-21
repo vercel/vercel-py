@@ -29,9 +29,10 @@ class _Command:
 class AsyncWriteOwner(WriterCore):
     """Run the request scope in one independent task on the caller's loop.
 
-    A short-lived bridge thread schedules that task using the loop token; it
-    never runs the HTTP client itself. Commands and acknowledgements stay on
-    the original loop and the zero-buffer command channel applies backpressure.
+    A bridge thread schedules that task using the loop token and stays alive
+    until the write's request scope finishes; it never runs the HTTP client
+    itself. Commands and acknowledgements stay on the original loop and the
+    zero-buffer command channel applies backpressure.
     """
 
     def __init__(

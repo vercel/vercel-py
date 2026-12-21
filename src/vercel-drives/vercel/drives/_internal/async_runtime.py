@@ -48,7 +48,10 @@ class Drive(DriveHandleBase):
     __slots__ = ()
 
     def fs(self) -> DriveFilesystem:
-        """Filesystem operations for this Drive."""
+        """Return a new filesystem handle for this Drive.
+
+        The handle is not thread-safe; create one handle per thread.
+        """
         return DriveFilesystem(self._service.filesystem(self.name, project_id=self.project_id))
 
     async def fork(self, *, name: str) -> "Drive":

@@ -66,9 +66,7 @@ async def main() -> None:
                         try:
                             result = await fs.read_text("result.json")
                             break
-                        except drives.DriveFsError as error:
-                            if error.code != "ENOENT":
-                                raise
+                        except drives.DriveFileNotFoundError:
                             await asyncio.sleep(2)
             assert result == EXPECTED
             print(f"Order summary: {result.strip()}")

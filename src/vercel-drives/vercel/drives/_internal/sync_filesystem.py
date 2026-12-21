@@ -19,7 +19,10 @@ from vercel.drives._internal.sync_drive_file import SyncDriveReader, SyncDriveWr
 
 
 class SyncDriveReadStream:
-    """A lazy, sequential byte stream. Use as a context manager."""
+    """A lazy, sequential byte stream. Use as a context manager.
+
+    Not thread-safe; use a separate handle per thread.
+    """
 
     def __init__(self, core: StreamCore) -> None:
         self._core = core
@@ -61,7 +64,11 @@ class SyncDriveReadStream:
 
 
 class SyncDriveFilesystem:
-    """Scope exit requests a flush for confirmed writes, even on ordinary exceptions."""
+    """Scope exit requests a flush for confirmed writes, even on ordinary exceptions.
+
+    A handle is not thread-safe. Create one handle per thread with ``drive.fs()``
+    rather than sharing a handle across threads.
+    """
 
     def __init__(self, core: FilesystemCore) -> None:
         self._core = core
@@ -309,11 +316,21 @@ class SyncDriveFilesystem:
         self,
         path: RemotePath,
         *,
+        cwd: RemotePath | None = None,
         ref: str | None = None,
         start: int | None = None,
         end: int | None = None,
     ) -> SyncDriveReadStream:
-        return SyncDriveReadStream(self._core.open_read(path, ref=ref, start=start, end=end))
+        """Return a lazy byte stream over part or all of a file.
+
+        ``path`` is resolved relative to ``cwd`` when given. ``start`` and
+        ``end`` are non-negative byte offsets and ``end`` is inclusive, matching
+        HTTP Range and the TypeScript SDK. Omit either bound to read from the
+        start or through the end of the file. Use ``ref`` to read a snapshot.
+        """
+        return SyncDriveReadStream(
+            self._core.open_read(path, cwd=cwd, ref=ref, start=start, end=end)
+        )
 
     def export(
         self, *, path: RemotePath = "/", since: str | None = None

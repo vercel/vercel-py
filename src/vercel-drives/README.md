@@ -50,20 +50,58 @@ Use `drive.fs()` to work with files directly. Paths are relative to the Drive
 root unless you specify `cwd`.
 
 ```python
-from vercel import drives
+import asyncio
+from datetime import date
+
+from vercel import drives, sandbox
 
 
-async def publish_report(drive: drives.Drive) -> None:
-    async with drive.fs() as fs:
-        await fs.mkdir("reports")
-        await fs.write_text("reports/today.txt", "Ready for review\n")
+async def main() -> None:
+    drive, _ = await drives.get_or_create_drive(name="reports")
+    report_dir = f"reports/{date.today().isoformat()}"
+
+    # A manual handle doesn't reserve the writer or flush on scope exit.
+    fs = drive.fs()
+    await fs.mkdir(report_dir)
+    async with fs.open(f"{report_dir}/report.txt", "w") as report:
+        await report.write("Daily report\n")
+
+    # Closing the file finishes the upload. This separate flush is Drive-wide:
+    # it can include other clients' writes, and the service may already have flushed.
+    checkpoint = await fs.flush()
+    if checkpoint.revision is None:
+        raise RuntimeError("No revision available to guard the batch")
+
+    # Stage locally (no await). If the block raises, nothing here is submitted.
+    # On clean exit the server requires the same revision and no pending writes.
+    async with fs.batch(
+        cwd=report_dir, if_revision=checkpoint.revision, flush=True
+    ) as batch:
+        batch.write_text("manifest.txt", "report.txt\nstatus.txt\n")
+        batch.write_text("status.txt", "ready\n")
+
+    # flush=True requested a flush after both operations; no extra fs.flush()
+    # is needed. Once submitted, a batch can partially apply if an operation fails.
+
+    async with sandbox.create_sandbox(
+        region=drive.region, mounts={"/data": drive}
+    ) as box:
+        print(await box.fs.read_text(f"/data/{report_dir}/report.txt"))
+
+
+asyncio.run(main())
 ```
 
-Direct writes are submitted immediately. On exit, the context requests a Drive-wide
-flush for confirmed changes, even if the block raises an ordinary exception.
-This is not a transaction: a batch can partially succeed, and skipping a flush
-does not undo writes. Reads can lag even after a flush. Use a snapshot `ref`
-for a stable view.
+Direct writes are submitted immediately. On exit, a filesystem context requests
+a Drive-wide flush for confirmed changes, even if the block raises an ordinary
+exception. This is not a transaction: a batch can partially succeed, and
+skipping a flush does not undo writes. Reads can lag even after a flush. Use a
+snapshot `ref` for a stable view.
+
+Filesystem failures raise `DriveFsError` subclasses such as
+`DriveFileNotFoundError`; unknown codes retain `DriveFsError`. Filesystem, file,
+and stream handles are not thread-safe; create one handle per thread with
+`drive.fs()`.
 
 ## Fork a Drive
 

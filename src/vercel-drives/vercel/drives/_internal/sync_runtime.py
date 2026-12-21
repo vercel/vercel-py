@@ -53,7 +53,10 @@ class SyncDrive(DriveHandleBase):
     __slots__ = ()
 
     def fs(self) -> SyncDriveFilesystem:
-        """Filesystem operations for this Drive."""
+        """Return a new filesystem handle for this Drive.
+
+        The handle is not thread-safe; create one handle per thread.
+        """
         return SyncDriveFilesystem(self._service.filesystem(self.name, project_id=self.project_id))
 
     def fork(self, *, name: str) -> "SyncDrive":

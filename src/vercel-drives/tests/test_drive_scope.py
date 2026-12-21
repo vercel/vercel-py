@@ -15,6 +15,7 @@ from vercel.drives import (
     DriveCredentials,
     DriveCredentialsError,
     DriveFsError,
+    DriveResponseError,
     DriveRevisionConflictError,
 )
 
@@ -338,6 +339,38 @@ async def test_caught_unknown_write_outcome_is_not_treated_as_confirmed(api: Dri
                 await api.call(fs.write_bytes, path="/a", data=b"maybe landed")
         assert fs.last_flush is None
     assert write.call_count == 1 and flush.call_count == 0
+
+
+@pytest.mark.parametrize("operation", ["batch", "import"])
+@pytest.mark.parametrize("failure", ["lost", "malformed"])
+@respx.mock
+async def test_unknown_flushing_response_does_not_flush_again(
+    api: DriveApi, operation: str, failure: str
+) -> None:
+    respx.get(f"{DRIVES_URL}/cache").mock(return_value=httpx.Response(200, json=drive_json()))
+    endpoint = "batch" if operation == "batch" else "import"
+    route = respx.post(f"{FS_URL}/{endpoint}")
+    expected_error: type[Exception]
+    if failure == "lost":
+        route.mock(side_effect=httpx.ReadError("connection lost"))
+        expected_error = httpx.ReadError
+    else:
+        route.mock(return_value=httpx.Response(200, content=b"not-json"))
+        expected_error = DriveResponseError
+    flush = respx.post(f"{FS_URL}/flush").mock(
+        return_value=httpx.Response(200, json={"revision": "unexpected"})
+    )
+    async with api.session():
+        fs = (await api.call("get_drive", name_or_id="cache")).fs()
+        async with managed(api, fs):
+            with pytest.raises(expected_error):
+                if operation == "batch":
+                    async with batch_scope(api, fs, flush=True) as batch:
+                        batch.mkdir("data")
+                else:
+                    await api.call(fs.import_archive, content=b"tar")
+        assert fs.last_flush is None
+    assert route.call_count == 1 and flush.call_count == 0
 
 
 @respx.mock
