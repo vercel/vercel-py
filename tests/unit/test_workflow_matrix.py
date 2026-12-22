@@ -6,8 +6,6 @@ from pathlib import Path
 import pytest
 import yaml
 
-from scripts import run_test_matrix
-
 ROOT = Path(__file__).parents[2]
 TOX = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["tox"]
 VERSIONS = [f"{env[2]}.{env[3:]}" for env in TOX["env_list"]]
@@ -42,26 +40,11 @@ def test_compatibility_cells_run_once_and_only_one_job_runs_live() -> None:
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
     jobs = workflow["jobs"]["test"]["strategy"]["matrix"]["include"]
     cells = Counter(
-        (job["runner"], version, bound)
+        (job["runner"], version, job["bound"])
         for job in jobs
-        for version, bound in run_test_matrix.CELLS
-        if job["bound"] in ("both", bound)
+        for version in job["versions"].split()
     )
-    runners = ["ubuntu-latest", "windows-latest", "macos-latest"]
-    assert cells == Counter(product(runners, VERSIONS, ["lowest", "latest"]))
-    assert sum(bool(job.get("live")) for job in jobs) == 1
-
-
-def test_failure_skips_remaining_cells(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
-    monkeypatch.setenv("TEST_MATRIX_WORKERS", "1")
-
-    def fail(bash, python, bound, result, **kwargs):
-        result.write_text("Failed: root\n")
-        return 1
-
-    monkeypatch.setattr(run_test_matrix, "run_cell", fail)
-    assert run_test_matrix.main("bash") == 1
-    results = tmp_path / "test-matrix"
-    for version, bound in run_test_matrix.CELLS[1:]:
-        assert (results / version / bound).read_text().strip() == "Skipped"
+    expected = Counter(product(["ubuntu-latest"], VERSIONS, ["lowest", "latest"]))
+    expected.update((os, "3.14", "locked") for os in ("windows-latest", "macos-latest"))
+    assert cells == expected
+    assert [job["runner"] for job in jobs if job.get("live")] == ["ubuntu-latest"]

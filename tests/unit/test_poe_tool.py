@@ -25,7 +25,6 @@ def _command(
 ) -> list[str]:
     monkeypatch.delenv("POE_EXTRA_ARGS", raising=False)
     monkeypatch.delenv("WORKSPACE_POE_TEST_RUNNER", raising=False)
-    monkeypatch.delenv("WORKSPACE_POE_GGT_PARALLEL", raising=False)
     monkeypatch.delenv("WORKSPACE_POE_SCOPE_ARGS", raising=False)
     monkeypatch.setattr(
         poe_tool.shutil,

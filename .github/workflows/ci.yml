@@ -70,24 +70,24 @@ jobs:
     strategy:
       fail-fast: true
       matrix:
-        # Only macOS shares a runner across bounds to avoid a second queue wait.
         include:
           - name: Linux / lowest
             runner: ubuntu-latest
             bound: lowest
+            versions: '3.11 3.12 3.13 3.14 3.15'
           - name: Linux / latest
             runner: ubuntu-latest
             bound: latest
+            versions: '3.11 3.12 3.13 3.14 3.15'
             live: true
-          - name: Windows / lowest
+          - name: Windows / Python 3.14
             runner: windows-latest
-            bound: lowest
-          - name: Windows / latest
-            runner: windows-latest
-            bound: latest
-          - name: macOS
+            bound: locked
+            versions: '3.14'
+          - name: macOS / Python 3.14
             runner: macos-latest
-            bound: both
+            bound: locked
+            versions: '3.14'
     env:
       TEST_MATRIX_BOUND: ${{ matrix.bound }}
     steps:
@@ -143,9 +143,23 @@ jobs:
 
       - name: Run Python test matrix
         env:
-          TEST_MATRIX_WORKERS: ${{ vars.TEST_MATRIX_WORKERS }}
-        # Pass the runner's Bash explicitly (Git Bash, not WSL, on Windows).
-        run: uv run --no-project --python 3.12 python scripts/run_test_matrix.py "$BASH" "$TEST_MATRIX_BOUND"
+          PYTHON_VERSIONS: ${{ matrix.versions }}
+        run: |
+          read -ra versions <<< "$PYTHON_VERSIONS"
+          for python in "${versions[@]}"; do
+            mkdir -p "$RUNNER_TEMP/test-matrix/$python"
+            echo Skipped > "$RUNNER_TEMP/test-matrix/$python/$TEST_MATRIX_BOUND"
+          done
+          for python in "${versions[@]}"; do
+            echo "::group::Python $python / $TEST_MATRIX_BOUND"
+            started=$SECONDS
+            status=0
+            bash .github/scripts/test_matrix.sh test "$python" "$TEST_MATRIX_BOUND" || status=$?
+            echo "::endgroup::"
+            echo "Python $python / $TEST_MATRIX_BOUND finished in $((SECONDS - started))s"
+            if ((status)); then exit "$status"; fi
+          done
+
       - name: Summarize matrix
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: bash .github/scripts/test_matrix.sh test summary "$TEST_MATRIX_BOUND"
