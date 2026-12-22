@@ -1,6 +1,6 @@
 import json
 import os
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Literal, cast, overload
 
 from .cache_build import AsyncBuildCache, BuildCache, RuntimeCacheError
@@ -8,6 +8,7 @@ from .cache_in_memory import AsyncInMemoryCache, InMemoryCache
 from .context import get_context
 from .types import AsyncCache, Cache
 from .utils import create_key_transformer
+from .workload_identity import WorkloadAuth, accepts_workload_token, has_workload_token
 
 _in_memory_cache_instance: InMemoryCache | None = None
 _async_in_memory_cache_instance: AsyncInMemoryCache | None = None
@@ -16,6 +17,10 @@ _async_build_cache_instance: AsyncBuildCache | None = None
 _cached_cache_instance: Cache | None = None
 _cached_async_cache_instance: AsyncCache | None = None
 _warned_cache_unavailable = False
+_warned_insecure_endpoint = False
+# Authenticates the Runtime Cache clients as the workload, where the environment
+# configures no request headers. It keeps no state, so every client shares it.
+_workload_auth = WorkloadAuth()
 
 
 class RuntimeCache(Cache):
@@ -127,7 +132,7 @@ def _get_cache_implementation(
     strict: bool = False,
 ) -> Cache | AsyncCache:
     global _in_memory_cache_instance, _async_in_memory_cache_instance
-    global _build_cache_instance, _async_build_cache_instance, _warned_cache_unavailable
+    global _warned_cache_unavailable, _warned_insecure_endpoint
 
     # Prepare a single shared InMemoryCache backing store and an async wrapper over it
     if _in_memory_cache_instance is None:
@@ -153,6 +158,27 @@ def _get_cache_implementation(
         )
 
     if not endpoint or not headers:
+        # Configured headers say how requests are authenticated, even when they
+        # hold no credential. Without them, the clients authenticate as the
+        # workload, which takes a Vercel OIDC token.
+        if endpoint and has_workload_token():
+            if accepts_workload_token(endpoint):
+                return _runtime_cache_client(
+                    endpoint, {}, auth=_workload_auth, sync=sync, strict=strict
+                )
+            # The token would travel unencrypted, so this endpoint gets none
+            # and Runtime Cache counts as unavailable.
+            if strict:
+                raise RuntimeCacheError(
+                    "Runtime Cache unavailable: RUNTIME_CACHE_ENDPOINT must be an https URL "
+                    "to authenticate with the Vercel OIDC token of the workload"
+                )
+            if not _warned_insecure_endpoint:
+                print(
+                    "RUNTIME_CACHE_ENDPOINT is not an https URL, so the Vercel OIDC token "
+                    "of the workload is not sent to it."
+                )
+                _warned_insecure_endpoint = True
         cached = _cached_cache_instance if sync else _cached_async_cache_instance
         if cached is not None:
             return cached
@@ -178,25 +204,41 @@ def _get_cache_implementation(
             ) from e
         return _in_memory_cache_instance if sync else _async_in_memory_cache_instance  # type: ignore[return-value]
 
+    return _runtime_cache_client(endpoint, parsed_headers, sync=sync, strict=strict)
+
+
+def _runtime_cache_client(
+    endpoint: str,
+    headers: Mapping[str, str],
+    *,
+    auth: WorkloadAuth | None = None,
+    sync: bool,
+    strict: bool,
+) -> Cache | AsyncCache:
+    """Return the client for the endpoint that the environment configures."""
+    global _build_cache_instance, _async_build_cache_instance
+
     if sync:
         if _build_cache_instance is None:
             _build_cache_instance = BuildCache(
                 endpoint=endpoint,
-                headers=parsed_headers,
+                headers=headers,
                 on_error=lambda e: print(e),
+                auth=auth,
             )
         if not strict:
             remember_cache(_build_cache_instance, sync=True)
             return _build_cache_instance
-        cache = BuildCache(endpoint=endpoint, headers=parsed_headers, strict=True)
+        cache = BuildCache(endpoint=endpoint, headers=headers, strict=True, auth=auth)
         remember_cache(cache, sync=True)
         return cache
     else:
         if _async_build_cache_instance is None:
             _async_build_cache_instance = AsyncBuildCache(
                 endpoint=endpoint,
-                headers=parsed_headers,
+                headers=headers,
                 on_error=lambda e: print(e),
+                auth=auth,
             )
         remember_cache(_async_build_cache_instance, sync=False)
         return _async_build_cache_instance

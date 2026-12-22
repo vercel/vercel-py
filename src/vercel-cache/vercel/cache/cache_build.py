@@ -31,12 +31,14 @@ class BuildCache(Cache):
         headers: Mapping[str, str],
         on_error: Callable[[Exception], None] | None = None,
         strict: bool = False,
+        auth: httpx.Auth | None = None,
     ) -> None:
         self._endpoint = endpoint.rstrip("/") + "/"
         self._headers = dict(headers)
         self._on_error = on_error
         self._strict = strict
-        self._client = httpx.Client(timeout=httpx.Timeout(30.0))
+        # `auth` authenticates every request, where `headers` hold no credential.
+        self._client = httpx.Client(timeout=httpx.Timeout(30.0), auth=auth)
 
     def get(self, key: str):
         try:
@@ -163,16 +165,22 @@ class AsyncBuildCache(AsyncCache):
         endpoint: str,
         headers: Mapping[str, str],
         on_error: Callable[[Exception], None] | None = None,
+        auth: httpx.Auth | None = None,
     ) -> None:
         self._endpoint = endpoint.rstrip("/") + "/"
         self._headers = dict(headers)
         self._on_error = on_error
+        # `auth` authenticates every request, where `headers` hold no credential.
+        self._auth = auth
+
+    def _client(self) -> httpx.AsyncClient:
+        return httpx.AsyncClient(
+            timeout=httpx.Timeout(DEFAULT_TIMEOUT), limits=ASYNC_CLIENT_LIMITS, auth=self._auth
+        )
 
     async def get(self, key: str):
         try:
-            async with httpx.AsyncClient(
-                timeout=httpx.Timeout(DEFAULT_TIMEOUT), limits=ASYNC_CLIENT_LIMITS
-            ) as client:
+            async with self._client() as client:
                 r = await client.get(self._endpoint + key, headers=self._headers)
                 if r.status_code == 404:
                     await r.aclose()
@@ -223,9 +231,7 @@ class AsyncBuildCache(AsyncCache):
             if options and (name := options.get("name")):
                 optional_headers[HEADERS_VERCEL_CACHE_ITEM_NAME] = name
 
-            async with httpx.AsyncClient(
-                timeout=httpx.Timeout(DEFAULT_TIMEOUT), limits=ASYNC_CLIENT_LIMITS
-            ) as client:
+            async with self._client() as client:
                 r = await client.post(
                     self._endpoint + key,
                     headers={**self._headers, **optional_headers},
@@ -247,9 +253,7 @@ class AsyncBuildCache(AsyncCache):
 
     async def delete(self, key: str) -> None:
         try:
-            async with httpx.AsyncClient(
-                timeout=httpx.Timeout(DEFAULT_TIMEOUT), limits=ASYNC_CLIENT_LIMITS
-            ) as client:
+            async with self._client() as client:
                 r = await client.delete(self._endpoint + key, headers=self._headers)
                 if r.status_code != 200:
                     await r.aclose()
@@ -262,9 +266,7 @@ class AsyncBuildCache(AsyncCache):
     async def expire_tag(self, tag: str | Sequence[str]) -> None:
         try:
             tags = ",".join(tag) if isinstance(tag, (list, tuple, set)) else tag
-            async with httpx.AsyncClient(
-                timeout=httpx.Timeout(DEFAULT_TIMEOUT), limits=ASYNC_CLIENT_LIMITS
-            ) as client:
+            async with self._client() as client:
                 r = await client.post(
                     f"{self._endpoint}revalidate",
                     params={"tags": tags},
@@ -282,9 +284,7 @@ class AsyncBuildCache(AsyncCache):
 
     async def contains(self, key: str) -> bool:
         try:
-            async with httpx.AsyncClient(
-                timeout=httpx.Timeout(DEFAULT_TIMEOUT), limits=ASYNC_CLIENT_LIMITS
-            ) as client:
+            async with self._client() as client:
                 r = await client.get(self._endpoint + key, headers=self._headers)
                 if r.status_code == 404:
                     await r.aclose()
