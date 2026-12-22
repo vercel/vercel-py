@@ -93,7 +93,6 @@ def test_real_socket_direct_writer_rejection(
                 assert isinstance(writer, SyncDriveWriter)
                 with pytest.raises((DriveFsError, httpx.TransportError)) as caught:
                     with writer:
-                        assert sent.wait(10)
                         for _ in range(32):
                             writer.write(b"x" * 65536)
                     completed = True
@@ -108,7 +107,6 @@ def test_real_socket_direct_writer_rejection(
                 with pytest.raises((DriveFsError, httpx.TransportError)) as caught:
                     with anyio.fail_after(30):
                         async with async_writer:
-                            assert await anyio.to_thread.run_sync(sent.wait, 10)
                             for _ in range(32):
                                 await async_writer.write(b"x" * 65536)
                         completed = True

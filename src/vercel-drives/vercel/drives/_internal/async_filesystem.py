@@ -12,6 +12,7 @@ from vercel.drives._internal.async_drive_file import (
     AsyncDriveWriter,
     open_async_file,
 )
+from vercel.drives._internal.byte_stream import AsyncSource, async_chunks
 from vercel.drives._internal.filesystem import (
     DriveFsCapabilities,
     DriveFsExport,
@@ -148,6 +149,20 @@ class DriveFilesystem:
         if_revision: str | None = None,
     ) -> None:
         await self._core.write_bytes(path, data, cwd=cwd, mode=mode, if_revision=if_revision)
+
+    async def write_byte_stream(
+        self,
+        path: RemotePath,
+        source: AsyncSource,
+        *,
+        cwd: RemotePath | None = None,
+        mode: int | None = None,
+        if_revision: str | None = None,
+    ) -> None:
+        """Upload a caller-owned byte reader or async iterable with backpressure."""
+        await self._core.write_byte_stream(
+            path, async_chunks(source), cwd=cwd, mode=mode, if_revision=if_revision
+        )
 
     async def write_text(
         self,
@@ -296,7 +311,7 @@ class DriveFilesystem:
         ref: str | None = None,
         if_revision: str | None = None,
     ) -> AsyncDriveReader[Any] | AsyncDriveWriter[Any]:
-        """Open a sequential Drive file; writes stream to the direct write API."""
+        """Open a sequential file; writes stage locally until successful close."""
         return open_async_file(
             self._core.api,
             self._core.file_path(path, mode, cwd=cwd, ref=ref, if_revision=if_revision),
@@ -313,7 +328,7 @@ class DriveFilesystem:
             on_close=self._core.writer_closed,
         )
 
-    def open_read(
+    def read_byte_stream(
         self,
         path: RemotePath,
         *,
@@ -329,7 +344,9 @@ class DriveFilesystem:
         HTTP Range and the TypeScript SDK. Omit either bound to read from the
         start or through the end of the file. Use ``ref`` to read a snapshot.
         """
-        return DriveReadStream(self._core.open_read(path, cwd=cwd, ref=ref, start=start, end=end))
+        return DriveReadStream(
+            self._core.read_byte_stream(path, cwd=cwd, ref=ref, start=start, end=end)
+        )
 
     async def export(
         self, *, path: RemotePath = "/", since: str | None = None

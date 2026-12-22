@@ -5,6 +5,7 @@ from typing import Any, Literal, Self, overload
 
 from vercel._internal.core.byte_stream import SyncByteSource, SyncByteStreamRuntime
 from vercel._internal.core.iter_coroutine import iter_coroutine
+from vercel.drives._internal.byte_stream import SyncSource, sync_chunks
 from vercel.drives._internal.filesystem import (
     DriveFsCapabilities,
     DriveFsExport,
@@ -142,6 +143,22 @@ class SyncDriveFilesystem:
     ) -> None:
         iter_coroutine(
             self._core.write_bytes(path, data, cwd=cwd, mode=mode, if_revision=if_revision)
+        )
+
+    def write_byte_stream(
+        self,
+        path: RemotePath,
+        source: SyncSource,
+        *,
+        cwd: RemotePath | None = None,
+        mode: int | None = None,
+        if_revision: str | None = None,
+    ) -> None:
+        """Upload a caller-owned byte reader or iterable with backpressure."""
+        iter_coroutine(
+            self._core.write_byte_stream(
+                path, sync_chunks(source), cwd=cwd, mode=mode, if_revision=if_revision
+            )
         )
 
     def write_text(
@@ -295,7 +312,7 @@ class SyncDriveFilesystem:
         ref: str | None = None,
         if_revision: str | None = None,
     ) -> SyncDriveReader[Any] | SyncDriveWriter[Any]:
-        """Open a sequential Drive file; writes stream to the direct write API."""
+        """Open a sequential file; writes stage locally until successful close."""
         return open_sync_file(
             self._core.api,
             self._core.file_path(path, mode, cwd=cwd, ref=ref, if_revision=if_revision),
@@ -312,7 +329,7 @@ class SyncDriveFilesystem:
             on_close=self._core.writer_closed,
         )
 
-    def open_read(
+    def read_byte_stream(
         self,
         path: RemotePath,
         *,
@@ -329,7 +346,7 @@ class SyncDriveFilesystem:
         start or through the end of the file. Use ``ref`` to read a snapshot.
         """
         return SyncDriveReadStream(
-            self._core.open_read(path, cwd=cwd, ref=ref, start=start, end=end)
+            self._core.read_byte_stream(path, cwd=cwd, ref=ref, start=start, end=end)
         )
 
     def export(

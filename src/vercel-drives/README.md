@@ -92,11 +92,40 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-Direct writes are submitted immediately. On exit, a filesystem context requests
-a Drive-wide flush for confirmed changes, even if the block raises an ordinary
-exception. This is not a transaction: a batch can partially succeed, and
-skipping a flush does not undo writes. Reads can lag even after a flush. Use a
-snapshot `ref` for a stable view.
+`write_bytes` accepts bytes-like data. To upload incrementally, pass a byte
+reader or iterable to `write_byte_stream`. The async API accepts an async reader
+or async iterable; the sync API accepts a blocking reader or iterable. Readers
+are consumed with bounded `read(size)` calls, and the caller owns the source:
+
+```python
+import anyio
+
+# fs is an async Drive filesystem handle.
+async with await anyio.open_file("local.bin", "rb") as source:
+    await fs.write_byte_stream("remote.bin", source, mode=0o600)
+
+# The end offset is inclusive; ref optionally selects a snapshot.
+async with fs.read_byte_stream("remote.bin", start=0, end=1023, ref="snapshot") as source:
+    first_kib = await source.read()
+```
+
+The synchronous equivalent uses `with open("local.bin", "rb") as source:` and
+`fs.write_byte_stream("remote.bin", source)`, with `with fs.read_byte_stream(...)`
+for reads. Streams are lazy and should be closed using their context managers.
+Uploads are pulled as the transport consumes them; an error or cancellation may
+leave the remote result unknown. Server-side file size limits still apply.
+
+Writable `fs.open(..., "w" or "wb")` handles stage data in a temporary file and
+upload only on successful close; `flush()` flushes local staging, not the Drive.
+An exception in the file's context or `abort()` discards the staged data. The
+optional binary `size` is an exact byte count. A successful file close finishes
+the upload, but does not flush the Drive.
+
+Other direct writes are submitted immediately. On exit, a filesystem context
+requests a Drive-wide flush for confirmed changes, even if the block raises an
+ordinary exception. This is not a transaction: a batch can partially succeed,
+and skipping a flush does not undo writes. Reads can lag even after a flush. Use
+a snapshot `ref` for a stable view.
 
 Filesystem failures raise `DriveFsError` subclasses such as
 `DriveFileNotFoundError`; unknown codes retain `DriveFsError`. Filesystem, file,

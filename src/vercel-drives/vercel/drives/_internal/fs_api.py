@@ -5,7 +5,6 @@ A returned streaming response belongs to the caller, who must consume or close i
 """
 
 from collections.abc import Awaitable, Callable, Mapping
-from contextlib import AbstractAsyncContextManager
 from typing import Any, TypeVar, cast
 
 import anyio
@@ -16,9 +15,9 @@ from vercel._internal.core.byte_stream import ReadableByteStream
 from vercel._internal.core.http import (
     BytesBody,
     JSONBody,
+    RawBody,
     ReadResponsePolicy,
     RequestBody,
-    StreamingRequest,
     StreamingResponse,
 )
 from vercel._internal.core.url import format_url_path
@@ -185,21 +184,25 @@ class DriveFilesystemAPI:
 
         return await self._retry(send) if operation == "read" else await send()
 
-    async def open_write_stream(
-        self, *, params: Mapping[str, Any] | None = None
-    ) -> AbstractAsyncContextManager[StreamingRequest]:
-        """Prepare a direct, unretried streaming write. Caller owns its scope."""
+    async def write_byte_stream(
+        self, content: object, *, params: Mapping[str, Any] | None = None
+    ) -> Response:
+        """Send a pull-based body once, leaving its source with the caller."""
         self._ensure_open()
         credentials = await self._resolve_credentials()
-        return self._client._transport.request_stream(
+        response = await self._client._transport.send(
             "POST",
             self._url("write"),
             token=credentials.token,
             params=self._query(credentials, params),
+            body=RawBody(content),
             headers={"user-agent": _user_agent(), "content-type": "application/octet-stream"},
             timeout=self._client._request_timeout,
             read_response=ReadResponsePolicy.ALWAYS,
         )
+        if not response.is_success:
+            raise drive_fs_error(response)
+        return response
 
     async def import_archive(
         self,

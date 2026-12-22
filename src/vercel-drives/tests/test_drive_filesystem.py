@@ -123,7 +123,8 @@ async def test_streaming_read_export_import(api: DriveApi) -> None:
     )
     async with api.session():
         fs = (await api.call("get_drive", name_or_id="cache")).fs()
-        stream = fs.open_read("a", cwd="/dir", start=2, end=5)
+        stream = fs.read_byte_stream("a", cwd="/dir", ref="snapshot", start=2, end=5)
+        assert not hasattr(fs, "open_read")
         assert read.call_count == 0
         if api.sync:
             with stream as f:
@@ -150,6 +151,7 @@ async def test_streaming_read_export_import(api: DriveApi) -> None:
     assert dict(read.calls.last.request.url.params) == {
         **SCOPE,
         "path": "/dir/a",
+        "ref": "snapshot",
     }
     assert archive.snapshot_id == "snap1" and result.revision == "rev"
     assert dict(export.calls.last.request.url.params) == {
@@ -160,6 +162,109 @@ async def test_streaming_read_export_import(api: DriveApi) -> None:
     }
     assert imported.calls.last.request.content == b"new tar"
     assert imported.calls.last.request.headers["content-type"] == "application/x-tar"
+
+
+@respx.mock
+async def test_write_byte_stream_reader_and_iterable(api: DriveApi) -> None:
+    respx.get(f"{DRIVES_URL}/cache").respond(200, json=drive_json())
+    write = respx.post(f"{FS_URL}/write").respond(200, json={})
+
+    class SyncReader(io.BytesIO):
+        def __iter__(self):  # type: ignore[no-untyped-def]
+            pytest.fail("readers must not be iterated by line")
+
+        def read(self, size: int | None = -1) -> bytes:
+            assert size is not None and size > 0
+            return super().read(size)
+
+    class AsyncReader:
+        def __init__(self) -> None:
+            self.source = SyncReader(b"reader-data")
+
+        async def read(self, size: int = -1) -> bytes:
+            return self.source.read(size)
+
+        def __aiter__(self):  # type: ignore[no-untyped-def]
+            pytest.fail("readers must not be iterated by line")
+
+    async def chunks():  # type: ignore[no-untyped-def]
+        for chunk in (b"first", b"", b"second"):
+            yield chunk
+
+    async with api.session():
+        fs = (await api.call("get_drive", name_or_id="cache")).fs()
+        source = SyncReader(b"reader-data") if api.sync else AsyncReader()
+        assert (
+            await api.call(
+                fs.write_byte_stream,
+                path="file",
+                source=source,
+                cwd="/dir",
+                mode=0o640,
+                if_revision="rev",
+            )
+            is None
+        )
+        if isinstance(source, SyncReader):
+            assert not source.closed
+        else:
+            assert not source.source.closed
+        assert (
+            await api.call(
+                fs.write_byte_stream,
+                path="other",
+                source=iter([b"first", b"", b"second"]) if api.sync else chunks(),
+            )
+            is None
+        )
+    assert write.calls[0].request.content == b"reader-data"
+    assert write.calls[1].request.content == b"firstsecond"
+    assert dict(write.calls[0].request.url.params) == {
+        **SCOPE,
+        "path": "/dir/file",
+        "mode": "640",
+        "ifRevision": "rev",
+    }
+    assert all(
+        call.request.headers["content-type"] == "application/octet-stream" for call in write.calls
+    )
+
+
+@respx.mock
+async def test_writable_file_stages_until_close_and_aborts_on_error(api: DriveApi) -> None:
+    respx.get(f"{DRIVES_URL}/cache").respond(200, json=drive_json())
+    write = respx.post(f"{FS_URL}/write").respond(200, json={})
+    credential_calls: list[bool] = []
+
+    def credentials():  # type: ignore[no-untyped-def]
+        from vercel.drives import DriveCredentials
+
+        credential_calls.append(True)
+        return DriveCredentials("token", "team_123", "prj_123")
+
+    async with api.session(options=api.options(credentials_factory=credentials)):
+        fs = (await api.call("get_drive", name_or_id="cache")).fs()
+        before = len(credential_calls)
+        async with AsyncExitStack() as stack:
+            writer = fs.open("file", "wb", permissions=0o600, if_revision="rev")
+            if api.sync:
+                stack.enter_context(writer)
+            else:
+                await stack.enter_async_context(writer)
+            await api.call(writer.write, data=b"staged")
+            await api.call(writer.flush)
+            assert not write.called and len(credential_calls) == before
+        assert write.call_count == 1 and write.calls[0].request.content == b"staged"
+        with pytest.raises(RuntimeError, match="body"):
+            async with AsyncExitStack() as stack:
+                writer = fs.open("aborted", "w")
+                if api.sync:
+                    stack.enter_context(writer)
+                else:
+                    await stack.enter_async_context(writer)
+                await api.call(writer.write, data="not sent")
+                raise RuntimeError("body")
+        assert writer.closed and write.call_count == 1
 
 
 @respx.mock
@@ -211,7 +316,7 @@ async def test_invalid_inputs_and_repeated_cursor(api: DriveApi) -> None:
             await api.call(fs.write_bytes, path="/a", data=b"abc", mode=0o1000)
 
         with pytest.raises(ValueError, match="end"):
-            fs.open_read("/a", start=4, end=2)
+            fs.read_byte_stream("/a", start=4, end=2)
         with pytest.raises(DriveResponseError, match="cursor"):
             await api.call(fs.listdir)
     assert not write.called

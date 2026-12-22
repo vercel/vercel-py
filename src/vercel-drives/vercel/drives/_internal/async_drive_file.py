@@ -1,22 +1,62 @@
 """Async Drive file handle wrappers."""
 
 from collections.abc import Callable, Iterable
+from contextlib import AbstractAsyncContextManager
 from types import TracebackType
 from typing import Any, Generic, Self, TypeVar, cast
 
 import anyio
 
-from vercel.drives._internal.async_write_owner import AsyncWriteOwner
+from vercel._internal.core.byte_stream import AsyncByteStreamRuntime, StagingByteFile
+from vercel.drives._internal.byte_stream import async_chunks
 from vercel.drives._internal.drive_file_handles import (
     ReaderCore,
     WriterCallback,
+    WriterCore,
     validate_options,
 )
 from vercel.drives._internal.fs_api import DriveFilesystemAPI
 
 
+async def _cleanup(context: AbstractAsyncContextManager[StagingByteFile]) -> None:
+    with anyio.CancelScope(shield=True):
+        await context.__aexit__(None, None, None)
+
+
+class _AsyncWriterCore(WriterCore):
+    _close_scope: anyio.CancelScope | None = None
+    _close_done: anyio.Event | None = None
+
+    async def close(self) -> None:
+        if self.closed:
+            return
+        if self._close_scope is not None:
+            raise anyio.BusyResourceError("closing")
+        scope = anyio.CancelScope()
+        done = anyio.Event()
+        self._close_scope, self._close_done = scope, done
+        try:
+            with scope:
+                await super().close()
+            if scope.cancel_called:
+                raise anyio.BrokenResourceError
+        finally:
+            self._close_scope = None
+            self._close_done = None
+            done.set()
+
+    async def abort(self) -> None:
+        if self._close_scope is None:
+            await super().abort()
+        else:
+            self._close_scope.cancel()
+            assert self._close_done is not None
+            with anyio.CancelScope(shield=True):
+                await self._close_done.wait()
+
+
 class _AsyncDriveFile:
-    _core: ReaderCore | AsyncWriteOwner
+    _core: ReaderCore | WriterCore
 
     @property
     def name(self) -> str:
@@ -51,7 +91,7 @@ class _AsyncDriveFile:
     ) -> None:
         if exc_type is not None:
             try:
-                if isinstance(self._core, AsyncWriteOwner):
+                if isinstance(self._core, WriterCore):
                     await self._core.abort()
                 else:
                     with anyio.CancelScope(shield=True):
@@ -121,9 +161,9 @@ class AsyncDriveReader(_AsyncDriveFile, Generic[_Data]):
 class AsyncDriveWriter(_AsyncDriveFile, Generic[_Data]):
     """A sequential Drive file handle for writing. Not thread-safe."""
 
-    _core: AsyncWriteOwner
+    _core: WriterCore
 
-    def __init__(self, core: AsyncWriteOwner) -> None:
+    def __init__(self, core: WriterCore) -> None:
         self._core = core
         self._guard = anyio.ResourceGuard("writing to")
 
@@ -165,7 +205,7 @@ def open_async_file(
     if mode.startswith("r"):
         return AsyncDriveReader(ReaderCore(api, path, mode, encoding, errors, newline, ref))
     return AsyncDriveWriter(
-        AsyncWriteOwner(
+        _AsyncWriterCore(
             api,
             path,
             mode,
@@ -178,5 +218,8 @@ def open_async_file(
             on_write_attempt,
             on_open,
             on_close,
+            AsyncByteStreamRuntime(),
+            async_chunks,
+            _cleanup,
         )
     )

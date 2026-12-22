@@ -280,7 +280,7 @@ async def test_two_open_writers_can_close_out_of_order(api: DriveApi) -> None:
 
 
 @respx.mock
-async def test_open_read_uses_snapshot_ref(api: DriveApi) -> None:
+async def test_open_file_uses_snapshot_ref(api: DriveApi) -> None:
     respx.get(f"{DRIVES_URL}/cache").mock(return_value=httpx.Response(200, json=drive_json()))
     read = respx.get(f"{FS_URL}/read").mock(return_value=httpx.Response(200, content=b"abc"))
     async with api.session():

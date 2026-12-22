@@ -373,6 +373,21 @@ class FilesystemCore:
             )
             _parse(response, _ChangeResponse, self._response_error)
 
+    async def write_byte_stream(
+        self,
+        path: RemotePath,
+        content: object,
+        *,
+        cwd: RemotePath | None = None,
+        mode: int | None = None,
+        if_revision: str | None = None,
+    ) -> None:
+        target = resolve_path(path, cwd)
+        params = _compact(path=target, mode=_mode(mode), ifRevision=if_revision)
+        with self._change():
+            response = await self.api.write_byte_stream(content, params=params)
+            _parse(response, _ChangeResponse, self._response_error)
+
     async def write_text(
         self,
         path: RemotePath,
@@ -569,7 +584,7 @@ class FilesystemCore:
             raise ValueError("ref is only supported for reads")
         return resolve_path(path, cwd)
 
-    def open_read(
+    def read_byte_stream(
         self,
         path: RemotePath,
         *,

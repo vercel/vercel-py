@@ -11,11 +11,14 @@ from vercel.drives._internal.async_drive_file import (
     AsyncDriveWriter,
     open_async_file,
 )
-from vercel.drives._internal.drive_file_handles import CHUNK_SIZE, MAX_FILE_SIZE, WriterCore
+from vercel.drives._internal.byte_stream import CHUNK_SIZE
+from vercel.drives._internal.drive_file_handles import WriterCore
 from vercel.drives._internal.fs_api import DriveFilesystemAPI
 from vercel.drives._internal.fs_errors import DriveFsError
 from vercel.drives._internal.options import DriveCredentials
 from vercel.drives._internal.sync_drive_file import SyncDriveReader, SyncDriveWriter, open_sync_file
+
+PREVIOUS_LIMIT = 3_670_016
 
 
 class SyncServer(httpx.BaseTransport):
@@ -191,11 +194,11 @@ def test_sync_read_overflow_and_body_exception() -> None:
         assert f.readinto(buf) == 3 and buf == b"caf"
         assert f.readline() == b"\xc3\xa9\r\n"
         assert list(f) == [b"second\rthird\n"]
-    writer = open_sync_file(fs, "/test", "wb")
+    writer = open_sync_file(fs, "/test", "wb", size=2)
     assert isinstance(writer, SyncDriveWriter)
     with pytest.raises(ValueError, match="size"):
         with writer as f:
-            f.write(b"x" * (MAX_FILE_SIZE + 1))
+            f.write(b"xxx")
     assert writer.closed and not server.finished
     server2 = SyncServer()
     client2 = httpx.Client(transport=server2)
@@ -260,20 +263,21 @@ def test_async_cancel_and_external_abort(backend: str) -> None:
     anyio.run(run, backend=backend)
 
 
-def test_sync_maximum_and_size_are_exact() -> None:
+def test_sync_size_above_previous_limit_is_accepted() -> None:
     server = SyncServer()
     client = httpx.Client(transport=server)
-    handle = open_sync_file(api(SyncTransport(client)), "/test", "wb", size=MAX_FILE_SIZE)
+    handle = open_sync_file(api(SyncTransport(client)), "/test", "wb", size=PREVIOUS_LIMIT + 1)
     assert isinstance(handle, SyncDriveWriter)
     with handle as f:
-        for _ in range(MAX_FILE_SIZE // CHUNK_SIZE):
+        for _ in range(PREVIOUS_LIMIT // CHUNK_SIZE):
             f.write(b"x" * CHUNK_SIZE)
-    assert server.finished and sum(map(len, server.chunks)) == MAX_FILE_SIZE
+        f.write(b"x")
+    assert server.finished and sum(map(len, server.chunks)) == PREVIOUS_LIMIT + 1
     client.close()
 
 
 @pytest.mark.parametrize("backend", ["asyncio", "trio"])
-def test_async_text_encoding_and_cap(backend: str) -> None:
+def test_async_text_encoding_and_no_sdk_cap(backend: str) -> None:
     async def run() -> None:
         server = AsyncServer()
         async with httpx.AsyncClient(transport=server) as client:
@@ -291,16 +295,16 @@ def test_async_text_encoding_and_cap(backend: str) -> None:
                 fs, "/test", "w", on_open=active.append, on_close=active.remove
             )
             assert isinstance(handle, AsyncDriveWriter)
-            with pytest.raises(ValueError, match="size"):
-                async with handle as f:
-                    await f.write("é" * (MAX_FILE_SIZE // 2 + 1))
-            assert handle.closed and not active and not server.finished
+            async with handle as f:
+                await f.write("é" * (PREVIOUS_LIMIT // 2 + 1))
+            assert handle.closed and not active and server.finished
+            assert sum(map(len, server.chunks)) == PREVIOUS_LIMIT + 2
 
     anyio.run(run, backend=backend)
 
 
 @pytest.mark.parametrize("backend", ["asyncio", "trio"])
-def test_real_http_upload_starts_before_close(backend: str) -> None:
+def test_real_http_upload_starts_on_close(backend: str) -> None:
     import threading
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -351,8 +355,7 @@ def test_real_http_upload_starts_before_close(backend: str) -> None:
             assert isinstance(handle, AsyncDriveWriter)
             async with handle as writer:
                 await writer.write(b"first" * 10000)
-                assert await anyio.to_thread.run_sync(started.wait, 3)
-                assert received and not writer.closed
+                assert not started.is_set() and not received
                 await writer.write(b"second")
         assert b"".join(received) == b"first" * 10000 + b"second"
         received.clear()
@@ -368,7 +371,7 @@ def test_real_http_upload_starts_before_close(backend: str) -> None:
             assert isinstance(sync_handle, SyncDriveWriter)
             with sync_handle as sync_writer:
                 sync_writer.write(b"sync" * 10000)
-                assert started.wait(3)
+                assert not started.is_set() and not received
                 sync_writer.write(b"tail")
         assert b"".join(received) == b"sync" * 10000 + b"tail"
 

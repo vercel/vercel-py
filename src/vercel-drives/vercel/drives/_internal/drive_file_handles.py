@@ -1,26 +1,18 @@
-"""Streaming, single-use Drive file handle state machines.
-
-The writer sends the direct filesystem write request, not a tar archive.  A
-successful close only means that the server accepted the response; aborting a
-request cannot establish whether a remote mutation happened.
-"""
+"""Sequential, single-use Drive file handle state machines."""
 
 import codecs
 import io
 import os
-from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
+from contextlib import AbstractAsyncContextManager
 from typing import Any
 
-import anyio
-
-from vercel._internal.core.http import StreamingRequest, StreamingResponse
+from vercel._internal.core.byte_stream import StagingByteFile, StagingFileRuntime
+from vercel._internal.core.http import StreamingResponse
+from vercel.drives._internal.byte_stream import CHUNK_SIZE
 from vercel.drives._internal.filesystem import _ChangeResponse, _mode, _parse, _path
 from vercel.drives._internal.fs_api import DriveFilesystemAPI
-from vercel.drives._internal.fs_errors import drive_fs_error
 
-MAX_FILE_SIZE = 3_670_016  # 3.5 MiB
-CHUNK_SIZE = 64 * 1024
 WriterCallback = Callable[["WriterCore"], None]
 
 
@@ -45,8 +37,8 @@ def validate_options(
             raise ValueError("size is only supported in 'wb' mode")
         if isinstance(size, bool) or not isinstance(size, int):
             raise TypeError("size must be an integer")
-        if size < 0 or size > MAX_FILE_SIZE:
-            raise ValueError(f"size must be between 0 and {MAX_FILE_SIZE}")
+        if size < 0:
+            raise ValueError("size must be non-negative")
     if permissions is not None:
         if mode.startswith("r"):
             raise ValueError("permissions are not supported in read mode")
@@ -203,8 +195,9 @@ class ReaderCore(HandleCore):
                 self._response_stream = None
 
 
-class WriterCore(HandleCore, ABC):
-    """A registered in-flight write. ``abort`` is async-shaped for both runtimes."""
+# @lat: [[vercel-drives#Filesystem byte streams]]
+class WriterCore(HandleCore):
+    """Stage locally and publish one request only on successful close."""
 
     def __init__(
         self,
@@ -220,17 +213,25 @@ class WriterCore(HandleCore, ABC):
         on_write_attempt: Callable[[], None],
         on_open: WriterCallback | None,
         on_close: WriterCallback | None,
+        runtime: StagingFileRuntime,
+        body: Callable[[StagingByteFile], object],
+        cleanup: Callable[[AbstractAsyncContextManager[StagingByteFile]], Awaitable[None]],
     ) -> None:
         super().__init__(path, mode)
         self._api = api
         self._params = {"path": path, "mode": _mode(permissions), "ifRevision": if_revision}
         self._size = size
         self._written = 0
-        self.succeeded: bool = False
+        self.succeeded = False
         self._on_write_attempt = on_write_attempt
         self._on_open = on_open
         self._on_close = on_close
         self._registered = False
+        self._runtime = runtime
+        self._body = body
+        self._cleanup = cleanup
+        self._context: AbstractAsyncContextManager[StagingByteFile] | None = None
+        self._spool: StagingByteFile | None = None
         self._encoder: Any = None
         self._newline = os.linesep if newline is None else newline
         if mode == "w":
@@ -248,54 +249,99 @@ class WriterCore(HandleCore, ABC):
             if self._on_close is not None:
                 self._on_close(self)
 
-    async def _response(self, response: StreamingResponse, *, confirm_write: bool = True) -> None:
+    async def enter(self) -> None:
+        self._enter()
         try:
-            if not response.response.is_success:
-                raise drive_fs_error(response.response)
-            _parse(response.response, _ChangeResponse, self._api._client.response_error)
-            if confirm_write:
-                self.succeeded = True
-        finally:
-            await response.aclose()
+            self._register()
+            context = self._runtime.temporary_file()
+            self._spool = await context.__aenter__()
+            self._context = context
+        except BaseException as error:
+            await self._abort_after_error(error)
+            raise
 
-    async def _send(self, request: StreamingRequest, view: memoryview) -> None:
+    async def _abort_after_error(self, error: BaseException) -> None:
+        try:
+            await self._release()
+        except BaseException as cleanup_error:
+            error.add_note(f"Drive writer cleanup failed: {cleanup_error}")
+
+    async def _send(self, view: memoryview) -> None:
         total = self._written + view.nbytes
-        if total > MAX_FILE_SIZE or (self._size is not None and total > self._size):
-            raise ValueError("file exceeds maximum or declared size")
+        if self._size is not None and total > self._size:
+            raise ValueError("file exceeds declared size")
         if not view.c_contiguous:
             view = memoryview(bytes(view))
         view = view.cast("B")
+        assert self._spool is not None
         for offset in range(0, len(view), CHUNK_SIZE):
-            try:
-                await request.write(bytes(view[offset : offset + CHUNK_SIZE]))
-            except (anyio.BrokenResourceError, anyio.ClosedResourceError):
-                # An early rejection may have a buffered error response.
-                await self._response(await request.finish(), confirm_write=False)
-                raise
+            await self._spool.write(bytes(view[offset : offset + CHUNK_SIZE]))
         self._written = total
 
-    async def _write(self, request: StreamingRequest, data: object) -> int:
-        if self.mode == "wb":
-            if not isinstance(data, (bytes, bytearray, memoryview)):
-                raise TypeError("a bytes-like object is required")
-            view = memoryview(data)
-            await self._send(request, view)
-            return view.nbytes
-        if not isinstance(data, str):
-            raise TypeError("write() argument must be str")
-        for offset in range(0, len(data), CHUNK_SIZE // 4):
-            text = data[offset : offset + CHUNK_SIZE // 4]
-            if self._newline not in ("", "\n"):
-                text = text.replace("\n", self._newline)
-            await self._send(request, memoryview(self._encoder.encode(text)))
-        return len(data)
+    async def write(self, data: bytes | str) -> int:
+        self._check()
+        try:
+            if self.mode == "wb":
+                if not isinstance(data, (bytes, bytearray, memoryview)):
+                    raise TypeError("a bytes-like object is required")
+                view = memoryview(data)
+                await self._send(view)
+                return view.nbytes
+            if not isinstance(data, str):
+                raise TypeError("write() argument must be str")
+            for offset in range(0, len(data), CHUNK_SIZE // 4):
+                text = data[offset : offset + CHUNK_SIZE // 4]
+                if self._newline not in ("", "\n"):
+                    text = text.replace("\n", self._newline)
+                await self._send(memoryview(self._encoder.encode(text)))
+            return len(data)
+        except BaseException as error:
+            await self._abort_after_error(error)
+            raise
 
-    async def _finish(self, request: StreamingRequest) -> None:
-        if self._encoder is not None:
-            await self._send(request, memoryview(self._encoder.encode("", final=True)))
-        if self._size is not None and self._written != self._size:
-            raise ValueError("file is shorter than declared size")
-        await self._response(await request.finish())
+    async def flush(self) -> None:
+        self._check()
+        try:
+            assert self._spool is not None
+            await self._spool.flush()
+        except BaseException as error:
+            await self._abort_after_error(error)
+            raise
 
-    @abstractmethod
-    async def abort(self) -> None: ...
+    async def close(self) -> None:
+        if self.closed:
+            return
+        self._check()
+        try:
+            if self._encoder is not None:
+                await self._send(memoryview(self._encoder.encode("", final=True)))
+            if self._size is not None and self._written != self._size:
+                raise ValueError("file is shorter than declared size")
+            assert self._spool is not None
+            await self._spool.flush()
+            await self._spool.seek(0)
+            response = await self._api.write_byte_stream(
+                self._body(self._spool), params=self._params
+            )
+            _parse(response, _ChangeResponse, self._api._client.response_error)
+            self.succeeded = True
+        except BaseException as error:
+            await self._abort_after_error(error)
+            raise
+        else:
+            await self._release()
+
+    async def abort(self) -> None:
+        await self._release()
+
+    async def _release(self) -> None:
+        if self.closed:
+            return
+        self.closed = True
+        try:
+            if self._context is not None:
+                await self._cleanup(self._context)
+        finally:
+            self._context = None
+            self._spool = None
+            self._unregister()
