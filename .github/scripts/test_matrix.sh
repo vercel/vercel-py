@@ -59,6 +59,8 @@ run_cell() {
             pins="$RUNNER_TEMP/requirements-$python-$bound.txt"
             uv run --no-sync python scripts/dependency_versions.py "$bound" > "$pins"
             if [[ $mode == wheels ]]; then
+                # The installed-wheel checks run uv in an isolated environment.
+                export UV_PYTHON="$python"
                 for package in vercel-internal-core vercel-queue vercel-sandbox; do
                     VERCEL_TEST_CONSTRAINTS="$pins" uv run --no-sync python scripts/bundle_release.py \
                         test-wheel --package "$package" --dist-dir dist
@@ -83,7 +85,7 @@ run_cell() {
     echo "Running tests on Python $python with $bound dependencies"
     if [[ $mode == upgrade ]]; then
         uv run poe test
-        if [[ $python == 3.12 ]]; then
+        if [[ $python == 3.14 ]]; then
             uv run poe test-examples
         fi
         ./scripts/build.sh

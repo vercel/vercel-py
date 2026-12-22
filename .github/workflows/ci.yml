@@ -29,7 +29,7 @@ jobs:
           enable-cache: false
 
       - name: Sync dependencies
-        run: uv sync --all-packages --locked --python 3.12
+        run: uv sync --all-packages --locked --python 3.14
 
       - name: Lint
         run: uv run poe lint
@@ -79,6 +79,10 @@ jobs:
             runner: ubuntu-latest
             bound: latest
             versions: '3.11 3.12 3.13 3.14 3.15'
+          - name: Linux / Python 3.14
+            runner: ubuntu-latest
+            bound: locked
+            versions: '3.14'
             live: true
           - name: Windows / Python 3.14
             runner: windows-latest
@@ -164,11 +168,6 @@ jobs:
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: bash .github/scripts/test_matrix.sh test summary "$TEST_MATRIX_BOUND"
 
-      # Reuse a Linux runner, but don't inherit the last cell's Python or pins.
-      - name: Sync locked dependencies for live tests
-        if: matrix.live
-        run: uv sync --all-packages --locked --python 3.12
-
       - name: Live API tests and examples
         if: matrix.live
         env:
@@ -201,18 +200,18 @@ jobs:
           enable-cache: false
 
       - name: Sync dependencies
-        run: uv sync --all-packages --locked --python 3.12
+        run: uv sync --all-packages --locked --python 3.14
 
       - name: Build package
         id: setup
         run: uv run poe dist
 
-      - name: Python 3.12 / lowest
+      - name: Python 3.14 / lowest
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: bash .github/scripts/test_matrix.sh wheels 3.12 lowest
-      - name: Python 3.12 / latest
+        run: bash .github/scripts/test_matrix.sh wheels 3.14 lowest
+      - name: Python 3.14 / latest
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: bash .github/scripts/test_matrix.sh wheels 3.12 latest
+        run: bash .github/scripts/test_matrix.sh wheels 3.14 latest
       - name: Summarize matrix
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: bash .github/scripts/test_matrix.sh wheels summary
@@ -237,7 +236,7 @@ jobs:
         with:
           version: '0.13.5'
           enable-cache: false
-          python-version: '3.12'
+          python-version: '3.14'
 
       - name: Detect release packages
         id: plan
