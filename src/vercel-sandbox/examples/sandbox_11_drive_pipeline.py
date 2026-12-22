@@ -2,6 +2,7 @@
 """Stream orders to a Drive, summarize them in a Sandbox, then read the result."""
 
 import asyncio
+from collections.abc import AsyncIterator
 from datetime import timedelta
 from uuid import uuid4
 
@@ -30,6 +31,11 @@ Path(sys.argv[2]).write_text(json.dumps(summary, sort_keys=True) + "\\n", encodi
 EXPECTED = '{"items": 7, "revenue_cents": 2000}\n'
 
 
+async def order_rows() -> AsyncIterator[bytes]:
+    for row in ORDERS.splitlines(keepends=True):
+        yield row.encode("utf-8")
+
+
 async def main() -> None:
     async with session():
         drive, created = await drives.get_or_create_drive(
@@ -41,8 +47,7 @@ async def main() -> None:
         try:
             # Send input directly to the Drive, without starting a Sandbox.
             async with drive.fs() as fs:
-                async with fs.open("orders.csv", "w", encoding="utf-8") as file:
-                    await file.write(ORDERS)
+                await fs.write_byte_stream("orders.csv", order_rows())
 
             # Mount the Drive to run a processing job in a Sandbox.
             async with sandbox.create_sandbox(
@@ -64,7 +69,8 @@ async def main() -> None:
                 async with asyncio.timeout(90):
                     while True:
                         try:
-                            result = await fs.read_text("result.json")
+                            async with fs.read_byte_stream("result.json") as stream:
+                                result = (await stream.read()).decode("utf-8")
                             break
                         except drives.DriveFileNotFoundError:
                             await asyncio.sleep(2)
