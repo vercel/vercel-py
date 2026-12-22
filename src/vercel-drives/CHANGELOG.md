@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0 - 2026-12-22
+
+### Features
+
+- Add synchronous and asynchronous Drive filesystem operations for direct file transfers, including managed scopes, conditional batches, and typed API errors. (#589)
+
 ## 0.2.3 - 2026-12-16
 
 - Update dependencies.

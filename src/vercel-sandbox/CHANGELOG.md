@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.1 - 2026-12-22
+
+### Bug Fixes
+
+- Support vercel-drives 0.3 and its typed API errors. (#589)
+
 ## 1.5.0 - 2026-12-16
 
 ### Features

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.11.6 - 2026-12-22
+
+### Bug Fixes
+
+- Report a multipart response with no boundary as an invalid multipart stream with `python-multipart` 0.0.37, which detects it only when the stream ends. (#616)
+
 ## 0.11.5 - 2026-12-16
 
 ### Bug Fixes

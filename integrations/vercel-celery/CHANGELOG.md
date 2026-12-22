@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.6 - 2026-12-22
+
+### Internal
+
+- Import `Celery` from `celery.app.base` instead of through the lazy `celery`
+  package proxy, which hides the underlying error when the import fails. (#616)
+
 ## 0.8.5 - 2026-12-16
 
 ### Bug Fixes
