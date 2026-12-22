@@ -2051,7 +2051,7 @@ async def test_public_snapshot_expiration_validation_happens_before_requests(
     ("kwargs", "expected_body"),
     [
         ({"stop": False}, {"stop": False}),
-        ({"stop": True, "expiration": 0}, {"expiration": 0, "stop": True}),
+        ({"stop": True, "expiration": 86400}, {"stop": True, "expiration": 86400000}),
     ],
 )
 async def test_snapshot_sends_stop_when_given(
