@@ -145,6 +145,10 @@ ordinary exception. This is not a transaction: a batch can partially succeed,
 and skipping a flush does not undo writes. Reads can lag even after a flush. Use
 a snapshot `ref` for a stable view.
 
+The API checks batch operation counts, request sizes, and file sizes when the
+batch is submitted on context exit. Catch `DriveFsError` around the whole
+`with` or `async with` block to inspect the server's `code` and `status_code`.
+
 Filesystem failures raise `DriveFsError` subclasses such as
 `DriveFileNotFoundError`; unknown codes retain `DriveFsError`. Filesystem, file,
 and stream handles are not thread-safe; create one handle per thread with

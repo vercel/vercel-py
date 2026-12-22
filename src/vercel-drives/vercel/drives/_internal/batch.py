@@ -1,7 +1,6 @@
 """Shared staging and validation for Drive filesystem batches."""
 
 import base64
-import json
 from collections.abc import Callable, Mapping, Sequence
 from enum import Enum, auto
 from typing import Any, Protocol
@@ -9,24 +8,11 @@ from typing import Any, Protocol
 from vercel.drives._internal.filesystem import DriveFsFlushResult, _compact, _mkdir_op, _mode
 from vercel.drives._internal.scope import RemotePath
 
-_MAX_OPS = 50
-_MAX_BODY_BYTES = 16 * 1024 * 1024
-_MAX_WRITE_BYTES = 7 * 1024 * 1024 // 2
-
 
 class _State(Enum):
     CREATED = auto()
     ACTIVE = auto()
     CLOSED = auto()
-
-
-def _json_size(value: object) -> int:
-    # Match the encoding used by httpx2 for JSONBody requests.
-    return len(
-        json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode(
-            "utf-8"
-        )
-    )
 
 
 class _SubmitBatch(Protocol):
@@ -67,37 +53,21 @@ class BatchCore:
         self._state = _State.CREATED
         self._ops: list[Mapping[str, Any]] = []
         self.last_flush: DriveFsFlushResult | None = None
-        body: dict[str, Any] = {"ops": [], "flush": flush}
-        if if_revision is not None:
-            body["ifRevision"] = if_revision
-        self._body_size = _json_size(body)
 
     def _ensure_active(self) -> None:
         if self._state is not _State.ACTIVE:
             raise RuntimeError("filesystem batch staging is only allowed inside its context")
-
-    def _stage(self, op: Mapping[str, Any]) -> None:
-        if len(self._ops) >= _MAX_OPS:
-            raise ValueError("batch cannot contain more than 50 operations")
-        size = _json_size(op) + (1 if self._ops else 0)
-        if self._body_size + size > _MAX_BODY_BYTES:
-            raise ValueError("batch JSON body cannot exceed 16 MiB")
-        self._ops.append(op)
-        self._body_size += size
 
     def write_bytes(self, path: RemotePath, data: bytes, *, mode: int | None = None) -> None:
         """Stage bytes for writing on successful context exit."""
         self._ensure_active()
         if not isinstance(data, (bytes, bytearray, memoryview)):
             raise TypeError("data must be bytes-like")
-        data = bytes(data)
-        if len(data) > _MAX_WRITE_BYTES:
-            raise ValueError("batch write cannot exceed 3.5 MiB")
-        self._stage(
+        self._ops.append(
             _compact(
                 op="write",
                 path=self._resolve_path(path),
-                content=base64.b64encode(data).decode("ascii"),
+                content=base64.b64encode(bytes(data)).decode("ascii"),
                 mode=_mode(mode),
             )
         )
@@ -120,19 +90,19 @@ class BatchCore:
     def mkdir(self, path: RemotePath, *, recursive: bool = True, mode: int | None = None) -> None:
         """Stage a directory creation."""
         self._ensure_active()
-        self._stage(_mkdir_op(self._resolve_path(path), recursive, mode))
+        self._ops.append(_mkdir_op(self._resolve_path(path), recursive, mode))
 
     def remove(self, path: RemotePath, *, recursive: bool = False) -> None:
         """Stage a file or directory removal."""
         self._ensure_active()
         if not isinstance(recursive, bool):
             raise TypeError("recursive must be a bool")
-        self._stage({"op": "rm", "path": self._resolve_path(path), "recursive": recursive})
+        self._ops.append({"op": "rm", "path": self._resolve_path(path), "recursive": recursive})
 
     def rename(self, source: RemotePath, destination: RemotePath) -> None:
         """Stage a rename."""
         self._ensure_active()
-        self._stage(
+        self._ops.append(
             {
                 "op": "rename",
                 "from": self._resolve_path(source),

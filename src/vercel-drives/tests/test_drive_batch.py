@@ -1,4 +1,4 @@
-"""Drive batch submission, lifecycle and wire limits."""
+"""Drive batch submission, lifecycle and server errors."""
 
 import asyncio
 import json
@@ -11,10 +11,14 @@ from unittest.mock import AsyncMock
 import httpx2 as httpx
 import pytest
 from conftest import DRIVES_URL, DriveApi, drive_json
-from hypothesis import given, strategies as st
 
 import vendor.respx as respx
-from vercel.drives import DriveBatch, DriveResponseError, DriveRevisionConflictError
+from vercel.drives import (
+    DriveBatch,
+    DriveFileTooLargeError,
+    DriveResponseError,
+    DriveRevisionConflictError,
+)
 from vercel.drives._internal.scope import resolve_path
 
 BATCH_URL = f"{DRIVES_URL}/cache/fs/batch"
@@ -118,7 +122,7 @@ async def test_empty_and_cancelled_batches_are_single_use() -> None:
     submit.assert_not_awaited()
 
 
-async def test_rejected_operations_do_not_consume_slots() -> None:
+async def test_invalid_operations_are_not_staged() -> None:
     submit = AsyncMock()
     async with DriveBatch(submit, resolve_path) as b:
         with pytest.raises(ValueError, match="components"):
@@ -127,40 +131,27 @@ async def test_rejected_operations_do_not_consume_slots() -> None:
             b.remove("bad\x00path")
         with pytest.raises(ValueError, match="mode"):
             b.mkdir("x", mode=0o1000)
-        with pytest.raises(ValueError, match="3.5 MiB"):
-            b.write_text("x", "é" * (7 * 1024 * 1024 // 4 + 1))
-        for i in range(50):
-            b.remove(str(i))
-        with pytest.raises(ValueError, match="50"):
-            b.remove("overflow")
-    submit.assert_awaited_once()
-    assert submit.await_args is not None
-    assert len(submit.await_args.args[0]) == 50
+        b.remove("valid")
+    submit.assert_awaited_once_with(
+        [{"op": "rm", "path": "/valid", "recursive": False}], flush=False, if_revision=None
+    )
 
 
-@given(
-    st.lists(st.text(alphabet='abcé"\\\n', max_size=12), min_size=1, max_size=5),
-    st.booleans(),
-    st.none() | st.text(),
-)
-async def test_body_limit_matches_httpx(
-    paths: list[str], flush: bool, revision: str | None
-) -> None:
-    ops = [{"op": "rm", "path": "/file" + path, "recursive": False} for path in paths]
-    payload: dict[str, Any] = {"ops": ops, "flush": flush}
-    if revision is not None:
-        payload["ifRevision"] = revision
-    size = len(httpx.Request("POST", BATCH_URL, json=payload).content)
-    with pytest.MonkeyPatch.context() as patch:
-        for limit in (size, size - 1):
-            patch.setattr("vercel.drives._internal.batch._MAX_BODY_BYTES", limit)
-            async with DriveBatch(
-                AsyncMock(), resolve_path, flush=flush, if_revision=revision
-            ) as b:
-                for path in paths[:-1]:
-                    b.remove("file" + path)
-                if limit == size:
-                    b.remove("file" + paths[-1])
-                else:
-                    with pytest.raises(ValueError, match="16 MiB"):
-                        b.remove("file" + paths[-1])
+@respx.mock
+async def test_batch_limits_are_enforced_by_the_server(api: DriveApi) -> None:
+    respx.get(f"{DRIVES_URL}/cache").respond(200, json=drive_json())
+    route = respx.post(BATCH_URL).respond(
+        413, json={"error": {"code": "EFBIG", "message": "report exceeds the Drive limit"}}
+    )
+    async with api.session():
+        fs = (await api.call("get_drive", name_or_id="cache")).fs()
+        with pytest.raises(DriveFileTooLargeError, match="report exceeds the Drive limit") as exc:
+            async with context(fs.batch()) as batch:
+                for i in range(50):
+                    batch.mkdir(str(i))
+                batch.write_bytes("report", bytes(12 * 1024 * 1024))
+                assert not route.called
+    assert route.call_count == 1
+    assert len(route.calls.last.request.content) > 16 * 1024 * 1024
+    assert exc.value.status_code == 413
+    assert exc.value.code == "EFBIG"
