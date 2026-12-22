@@ -51,9 +51,17 @@ root unless you specify `cwd`.
 
 ```python
 import asyncio
+from collections.abc import AsyncIterator
 from datetime import date
+from hashlib import sha256
 
 from vercel import drives, sandbox
+
+
+async def report_rows() -> AsyncIterator[bytes]:
+    yield b"sku,quantity\n"
+    yield b"notebook,3\n"
+    yield b"pen,4\n"
 
 
 async def main() -> None:
@@ -63,21 +71,27 @@ async def main() -> None:
     # A manual handle doesn't reserve the writer or flush on scope exit.
     fs = drive.fs()
     await fs.mkdir(report_dir)
-    async with fs.open(f"{report_dir}/report.txt", "w") as report:
-        await report.write("Daily report\n")
+    await fs.write_byte_stream("report.csv", report_rows(), cwd=report_dir)
 
-    # Closing the file finishes the upload. This separate flush is Drive-wide:
-    # it can include other clients' writes, and the service may already have flushed.
+    # This Drive-wide flush can include other clients' writes.
     checkpoint = await fs.flush()
     if checkpoint.revision is None:
         raise RuntimeError("No revision available to guard the batch")
+
+    # Hash the committed report without loading the whole file into memory.
+    digest = sha256()
+    async with fs.read_byte_stream(
+        "report.csv", cwd=report_dir, ref=checkpoint.revision
+    ) as report:
+        async for chunk in report:
+            digest.update(chunk)
 
     # Stage locally (no await). If the block raises, nothing here is submitted.
     # On clean exit the server requires the same revision and no pending writes.
     async with fs.batch(
         cwd=report_dir, if_revision=checkpoint.revision, flush=True
     ) as batch:
-        batch.write_text("manifest.txt", "report.txt\nstatus.txt\n")
+        batch.write_text("manifest.sha256", f"{digest.hexdigest()}  report.csv\n")
         batch.write_text("status.txt", "ready\n")
 
     # flush=True requested a flush after both operations; no extra fs.flush()
@@ -86,7 +100,7 @@ async def main() -> None:
     async with sandbox.create_sandbox(
         region=drive.region, mounts={"/data": drive}
     ) as box:
-        print(await box.fs.read_text(f"/data/{report_dir}/report.txt"))
+        print(await box.fs.read_text(f"/data/{report_dir}/manifest.sha256"))
 
 
 asyncio.run(main())
