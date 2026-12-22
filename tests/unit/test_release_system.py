@@ -590,12 +590,12 @@ def test_parse_fragments_ignores_keep_files(
 
 
 def test_parse_fragments_skips_git_ignored_untracked_paths(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, git_tmp_path: Path
 ) -> None:
-    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
-    (tmp_path / ".gitignore").write_text("*~\nscratch/\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q"], cwd=git_tmp_path, check=True)
+    (git_tmp_path / ".gitignore").write_text("*~\nscratch/\n", encoding="utf-8")
 
-    changes = tmp_path / "changes"
+    changes = git_tmp_path / "changes"
     fragment_dir = changes / "lib"
     fragment_dir.mkdir(parents=True)
     (fragment_dir / "123.feature.md").write_text("Add library feature.\n", encoding="utf-8")
@@ -604,7 +604,7 @@ def test_parse_fragments_skips_git_ignored_untracked_paths(
     scratch_dir.mkdir()
     (scratch_dir / "notes").write_text("release notes draft\n", encoding="utf-8")
 
-    monkeypatch.setattr(release, "ROOT", tmp_path)
+    monkeypatch.setattr(release, "ROOT", git_tmp_path)
     monkeypatch.setattr(release, "CHANGES", changes)
 
     fragments = release.parse_fragments({"lib"})
@@ -613,21 +613,21 @@ def test_parse_fragments_skips_git_ignored_untracked_paths(
 
 
 def test_parse_fragments_still_refuses_a_tracked_file_matching_an_ignore_rule(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, git_tmp_path: Path
 ) -> None:
-    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
-    (tmp_path / ".gitignore").write_text("*.typo.md\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q"], cwd=git_tmp_path, check=True)
+    (git_tmp_path / ".gitignore").write_text("*.typo.md\n", encoding="utf-8")
 
-    changes = tmp_path / "changes"
+    changes = git_tmp_path / "changes"
     fragment_dir = changes / "lib"
     fragment_dir.mkdir(parents=True)
     fragment = fragment_dir / "123.typo.md"
     fragment.write_text("Wrong kind.\n", encoding="utf-8")
     subprocess.run(
-        ["git", "add", "-f", str(fragment.relative_to(tmp_path))], cwd=tmp_path, check=True
+        ["git", "add", "-f", str(fragment.relative_to(git_tmp_path))], cwd=git_tmp_path, check=True
     )
 
-    monkeypatch.setattr(release, "ROOT", tmp_path)
+    monkeypatch.setattr(release, "ROOT", git_tmp_path)
     monkeypatch.setattr(release, "CHANGES", changes)
 
     with pytest.raises(SystemExit, match="invalid news fragment name"):

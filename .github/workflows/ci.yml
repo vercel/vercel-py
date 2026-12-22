@@ -29,7 +29,7 @@ jobs:
           enable-cache: false
 
       - name: Sync dependencies
-        run: uv sync --all-packages --locked --python 3.12
+        run: uv sync --all-packages --locked --python 3.14
 
       - name: Lint
         run: uv run poe lint
@@ -56,8 +56,8 @@ jobs:
           version: '0.1.6'
 
   test:
-    name: Test (${{ matrix.os.name }})
-    runs-on: ${{ matrix.os.runner }}
+    name: Test (${{ matrix.name }})
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     environment:
       name: ci
@@ -68,34 +68,32 @@ jobs:
       run:
         shell: bash
     strategy:
-      fail-fast: false
+      fail-fast: true
       matrix:
-        os:
-          - name: Linux
+        include:
+          - name: Linux / lowest
             runner: ubuntu-latest
-            redis-image: redis:7-alpine
-            redis-url: redis://localhost:6379/9
-          - name: macOS
-            runner: macos-latest
-            redis-image: ""
-            redis-url: ""
-          - name: Windows
+            bound: lowest
+            versions: '3.11 3.12 3.13 3.14 3.15'
+          - name: Linux / latest
+            runner: ubuntu-latest
+            bound: latest
+            versions: '3.11 3.12 3.13 3.14 3.15'
+          - name: Linux / Python 3.14
+            runner: ubuntu-latest
+            bound: locked
+            versions: '3.14'
+            live: true
+          - name: Windows / Python 3.14
             runner: windows-latest
-            redis-image: ""
-            redis-url: ""
-    services:
-      # The vercel-apscheduler driver tests exercise their Lua scripts against
-      # a real Redis on Linux; without this service they skip silently.
-      redis:
-        image: ${{ matrix.os.redis-image }} # zizmor: ignore[unpinned-images]
-        ports:
-          - 6379:6379
+            bound: locked
+            versions: '3.14'
+          - name: macOS / Python 3.14
+            runner: macos-latest
+            bound: locked
+            versions: '3.14'
     env:
-      APSCHEDULER_TEST_REDIS_URL: ${{ matrix.os.redis-url }}
-      BLOB_READ_WRITE_TOKEN: ${{ secrets.BLOB_READ_WRITE_TOKEN }}
-      VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
-      VERCEL_TEAM_ID: ${{ secrets.VERCEL_TEAM_ID }}
-      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+      TEST_MATRIX_BOUND: ${{ matrix.bound }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -106,7 +104,9 @@ jobs:
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: '0.13.5'
-          enable-cache: false
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+          cache-suffix: ${{ matrix.bound }}
 
       # The devalue interop tests run the real JS package against the Python
       # port. They skip when node is absent locally, but are mandatory here.
@@ -132,7 +132,7 @@ jobs:
       # The local-world interop test runs the real `workflow` CLI against the
       # `.workflow-data` files the Python local world writes. Installed here
       # rather than left to the test's own npm fallback, so npm runs once per
-      # job in a visible step instead of inside five test processes.
+      # job in a visible step instead of inside each test process.
       #
       # A git checkout (as for devalue above) is not an option: the CLI is
       # TypeScript and needs a pnpm workspace install plus a tsc build, so the
@@ -145,39 +145,41 @@ jobs:
           npm install workflow@5.5.0 --no-save --no-audit --no-fund
           --ignore-scripts --prefix "$RUNNER_TEMP/workflow-cli"
 
-      - name: Python 3.11 / lowest
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: bash .github/scripts/test_matrix.sh test 3.11 lowest
-      - name: Python 3.11 / latest
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: bash .github/scripts/test_matrix.sh test 3.11 latest
-      - name: Python 3.12 / lowest
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: bash .github/scripts/test_matrix.sh test 3.12 lowest
-      - name: Python 3.12 / latest
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: bash .github/scripts/test_matrix.sh test 3.12 latest
-      - name: Python 3.13 / lowest
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: bash .github/scripts/test_matrix.sh test 3.13 lowest
-      - name: Python 3.13 / latest
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: bash .github/scripts/test_matrix.sh test 3.13 latest
-      - name: Python 3.14 / lowest
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: bash .github/scripts/test_matrix.sh test 3.14 lowest
-      - name: Python 3.14 / latest
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: bash .github/scripts/test_matrix.sh test 3.14 latest
-      - name: Python 3.15 / lowest
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: bash .github/scripts/test_matrix.sh test 3.15 lowest
-      - name: Python 3.15 / latest
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: bash .github/scripts/test_matrix.sh test 3.15 latest
+      - name: Run Python test matrix
+        env:
+          PYTHON_VERSIONS: ${{ matrix.versions }}
+        run: |
+          read -ra versions <<< "$PYTHON_VERSIONS"
+          for python in "${versions[@]}"; do
+            mkdir -p "$RUNNER_TEMP/test-matrix/$python"
+            echo Skipped > "$RUNNER_TEMP/test-matrix/$python/$TEST_MATRIX_BOUND"
+          done
+          for python in "${versions[@]}"; do
+            echo "::group::Python $python / $TEST_MATRIX_BOUND"
+            started=$SECONDS
+            status=0
+            bash .github/scripts/test_matrix.sh test "$python" "$TEST_MATRIX_BOUND" || status=$?
+            echo "::endgroup::"
+            echo "Python $python / $TEST_MATRIX_BOUND finished in $((SECONDS - started))s"
+            if ((status)); then exit "$status"; fi
+          done
+
       - name: Summarize matrix
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: bash .github/scripts/test_matrix.sh test summary
+        run: bash .github/scripts/test_matrix.sh test summary "$TEST_MATRIX_BOUND"
+
+      - name: Live API tests and examples
+        if: matrix.live
+        env:
+          BLOB_READ_WRITE_TOKEN: ${{ secrets.BLOB_READ_WRITE_TOKEN }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+          VERCEL_TEAM_ID: ${{ secrets.VERCEL_TEAM_ID }}
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_CONNECT_TEST_CONNECTOR: ${{ vars.VERCEL_CONNECT_TEST_CONNECTOR }}
+          UV_NO_SYNC: '1'
+        run: |
+          uv run poe test-live
+          uv run poe test-examples
 
   build:
     name: Build packages
@@ -198,18 +200,18 @@ jobs:
           enable-cache: false
 
       - name: Sync dependencies
-        run: uv sync --all-packages --locked --python 3.12
+        run: uv sync --all-packages --locked --python 3.14
 
       - name: Build package
         id: setup
         run: uv run poe dist
 
-      - name: Python 3.12 / lowest
+      - name: Python 3.14 / lowest
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: bash .github/scripts/test_matrix.sh wheels 3.12 lowest
-      - name: Python 3.12 / latest
+        run: bash .github/scripts/test_matrix.sh wheels 3.14 lowest
+      - name: Python 3.14 / latest
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: bash .github/scripts/test_matrix.sh wheels 3.12 latest
+        run: bash .github/scripts/test_matrix.sh wheels 3.14 latest
       - name: Summarize matrix
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: bash .github/scripts/test_matrix.sh wheels summary
@@ -234,7 +236,7 @@ jobs:
         with:
           version: '0.13.5'
           enable-cache: false
-          python-version: '3.12'
+          python-version: '3.14'
 
       - name: Detect release packages
         id: plan

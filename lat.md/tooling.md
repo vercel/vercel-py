@@ -18,11 +18,19 @@ Repo-managed hooks run the same checks against exactly what is being committed o
 
 `uv run poe setup` installs hooks from `scripts/githooks/`. Pre-commit runs against a snapshot of the staged index and pre-push against the pushed commit tree, selected with `WORKSPACE_POE_GIT_SCOPE`. CI uses the pull request's base commit and remains authoritative.
 
+The hook and news-fragment tests use [[tests/unit/conftest.py#git_tmp_path]] for disposable repositories so cleanup can remove read-only Git objects on Windows.
+
 ### Dependency compatibility matrix
 
-[[.github/workflows/ci.yml]] allocates one test runner per OS. Each Python and dependency combination runs as a separate step, so a failure has its own log without preventing later combinations from running.
+[[.github/workflows/ci.yml]] runs Python 3.14 with [[uv.lock]] on Linux, Windows and macOS in parallel. Two more Linux jobs each run Python 3.11–3.15 sequentially, one with lowest and one with latest dependencies.
 
-[[.github/scripts/test_matrix.sh]] runs one combination at a time, including examples on Python 3.12. Test logs retain warnings and failures instead of listing every passing test. A final step reads the per-step results and reports failed packages by Python version and dependency bound.
+[[.github/scripts/test_matrix.sh]] skips boundary resolution and pin installation for locked jobs. All 13 compatibility runs exclude live tests. The locked Linux job reuses its Python 3.14 environment to run `poe test-live` and `poe test-examples` once per CI run. Only that step receives API credentials; missing credentials still skip the corresponding tests.
+
+[[scripts/poe/workspace_poe.py#live_test_scopes]] discovers live API modules under each workspace member's `tests/live/` directory and runs them through the package test task with `-m live`. It excludes `test_examples.py`, which belongs to the separate example aggregate.
+
+[[tests/unit/test_workflow_matrix.py#test_compatibility_cells_run_once_and_only_one_job_runs_live|Matrix coverage]] checks that each intended combination occurs once and that only one Linux job opts into live tests.
+
+Each job groups output by Python version and stops on the first failed cell. The summary reports failed packages and marks unstarted cells as skipped. GitHub Actions cancels the other test jobs when a test job fails. Lint, builds, wheel checks and [[.github/workflows/publish.yml|publishing]] use Python 3.14. The scheduled upgrade workflow tests all supported versions and runs examples on 3.14.
 
 [[scripts/dependency_versions.py#runtime_requirements]] reads installed workspace metadata, including extras and interpreter markers, omitting local peers. [[scripts/dependency_versions.py#workspace_requirements]] keeps development tools locked while allowing shared runtime requirements to vary.
 

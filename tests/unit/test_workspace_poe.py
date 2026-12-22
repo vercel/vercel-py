@@ -418,3 +418,14 @@ def test_print_failure_summary_uses_category_and_subject(capsys, monkeypatch, tm
     captured = capsys.readouterr()
     assert "==> test/root" in captured.err
     assert "FAILED tests/unit/test_bad.py::test_bad - AssertionError" in captured.err
+
+
+def test_live_discovery_leaves_examples_to_the_example_task(tmp_path: Path) -> None:
+    live = tmp_path / "tests/live"
+    live.mkdir(parents=True)
+    (live / "test_api.py").touch()
+    (live / "test_examples.py").touch()
+
+    scope = workspace_poe.Scope("pkg", tmp_path)
+    (selected,) = workspace_poe.live_test_scopes([scope])
+    assert selected.paths == (str(Path("tests/live/test_api.py")),)

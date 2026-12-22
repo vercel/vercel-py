@@ -1,4 +1,5 @@
 import tomllib
+from collections import Counter
 from itertools import product
 from pathlib import Path
 
@@ -13,8 +14,7 @@ VERSIONS = [f"{env[2]}.{env[3:]}" for env in TOX["env_list"]]
 @pytest.mark.parametrize(
     "workflow,job,mode,versions,bounds",
     [
-        ("ci", "test", "test", VERSIONS, ["lowest", "latest"]),
-        ("ci", "build", "wheels", ["3.12"], ["lowest", "latest"]),
+        ("ci", "build", "wheels", ["3.14"], ["lowest", "latest"]),
         ("latest-deps", "lint-test-and-build", "upgrade", VERSIONS, ["upgrade"]),
     ],
 )
@@ -34,3 +34,20 @@ def test_matrix_steps_cover_each_combination(
         assert "!cancelled()" in step["if"]
         assert "steps.setup.outcome == 'success'" in step["if"]
         assert not step.get("continue-on-error")
+
+
+def test_compatibility_cells_run_once_and_only_one_job_runs_live() -> None:
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    jobs = workflow["jobs"]["test"]["strategy"]["matrix"]["include"]
+    cells = Counter(
+        (job["runner"], version, job["bound"])
+        for job in jobs
+        for version in job["versions"].split()
+    )
+    expected = Counter(product(["ubuntu-latest"], VERSIONS, ["lowest", "latest"]))
+    runners = ["ubuntu-latest", "windows-latest", "macos-latest"]
+    expected.update((runner, "3.14", "locked") for runner in runners)
+    assert cells == expected
+    assert [(job["runner"], job["bound"]) for job in jobs if job.get("live")] == [
+        ("ubuntu-latest", "locked")
+    ]

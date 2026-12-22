@@ -57,6 +57,12 @@ uv run poe test vercel-oidc
 uv run poe typecheck vercel-queue
 ```
 
+Run live API tests across the workspace with `uv run poe test-live`, or
+scope them with `uv run poe test-live vercel-blob`. Put new live API tests
+in `tests/live/test_*.py` in the owning package and mark them `pytest.mark.live`.
+Reserve `test_examples.py` for the example task so CI runs each test once.
+Live suites skip when their required credentials or configuration are absent.
+
 Example tests are an opt-in workspace aggregate. Run all declared example
 tasks, or scope to one package and pass pytest arguments after `--`:
 

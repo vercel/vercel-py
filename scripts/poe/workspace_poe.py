@@ -97,6 +97,25 @@ def main(argv: Sequence[str] | None = None) -> int:
     raise SystemExit(f"invalid workspace_poe.py invocation: {command} {' '.join(args)}")
 
 
+def live_test_scopes(scopes: Sequence[Scope]) -> tuple[Scope, ...]:
+    """Collect live API modules, leaving executable examples to test-examples."""
+    selected = []
+    for scope in scopes:
+        directory = scope.package_path / "tests" / "live"
+        requested = [scope.package_path / path for path in scope.paths]
+        paths = tuple(
+            str(path.relative_to(scope.package_path))
+            for path in sorted(directory.rglob("test_*.py"))
+            if path.name != "test_examples.py"
+            and (not requested or any(path.is_relative_to(base) for base in requested))
+        )
+        if paths:
+            selected.append(Scope(scope.package, scope.package_path, paths))
+    if not selected:
+        raise SystemExit("No live API tests found in the requested scopes")
+    return tuple(selected)
+
+
 class WorkspaceRunner:
     def __init__(self) -> None:
         self.original_root = git_toplevel()
@@ -111,6 +130,10 @@ class WorkspaceRunner:
             os.environ.setdefault("LOGRAIL_OUTPUT", "plain")
         scope_args, subcommand_args = parsed.scopes, parsed.passthrough
         scopes = self.resolve_scopes(task, scope_args)
+        if task == "test-live":
+            scopes = live_test_scopes(scopes)
+            task = "test"
+            subcommand_args = ("-m", "live", *subcommand_args)
         ordered = ordered_scopes(scopes) if not parallel_enabled() else scopes
         commands = self.commands_for_scopes(
             task,
