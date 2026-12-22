@@ -5,18 +5,16 @@ import httpx2 as httpx
 import pytest
 
 from vercel._internal.core.http import AsyncTransport, BaseTransport, SyncTransport
+from vercel.drives import DriveReader, DriveWriter
 from vercel.drives._internal.api_client import DriveApiClient
-from vercel.drives._internal.async_drive_file import (
-    AsyncDriveReader,
-    AsyncDriveWriter,
-    open_async_file,
-)
+from vercel.drives._internal.async_drive_file import open_async_file
 from vercel.drives._internal.byte_stream import CHUNK_SIZE
 from vercel.drives._internal.drive_file_handles import WriterCore
 from vercel.drives._internal.fs_api import DriveFilesystemAPI
 from vercel.drives._internal.fs_errors import DriveFsError
 from vercel.drives._internal.options import DriveCredentials
-from vercel.drives._internal.sync_drive_file import SyncDriveReader, SyncDriveWriter, open_sync_file
+from vercel.drives._internal.sync_drive_file import open_sync_file
+from vercel.drives.sync import SyncDriveReader, SyncDriveWriter
 
 PREVIOUS_LIMIT = 3_670_016
 
@@ -142,7 +140,7 @@ def test_async_streaming_write_read_abort_and_early_error(backend: str) -> None:
                 on_open=opened.append,
                 on_close=closed.append,
             )
-            assert isinstance(handle, AsyncDriveWriter)
+            assert isinstance(handle, DriveWriter)
             async with handle as f:
                 assert await f.write(b"a" * (CHUNK_SIZE * 2 + 1)) == CHUNK_SIZE * 2 + 1
             assert opened == closed and handle.closed and server.finished
@@ -150,7 +148,7 @@ def test_async_streaming_write_read_abort_and_early_error(backend: str) -> None:
             assert all(len(c) <= CHUNK_SIZE for c in server.chunks)
             check_request(server.calls[0])
             reader = open_async_file(fs, "/read", "r", newline=None)
-            assert isinstance(reader, AsyncDriveReader)
+            assert isinstance(reader, DriveReader)
             async with reader as f:
                 assert await f.read(2) == "ca"
                 assert [line async for line in f] == ["fé\n", "second\n", "third\n"]
@@ -162,7 +160,7 @@ def test_async_streaming_write_read_abort_and_early_error(backend: str) -> None:
             handle = open_async_file(
                 fs, "/test", "wb", on_open=active.append, on_close=active.remove
             )
-            assert isinstance(handle, AsyncDriveWriter)
+            assert isinstance(handle, DriveWriter)
             with pytest.raises(RuntimeError, match="body"):
                 async with handle as f:
                     await f.write(b"abc")
@@ -172,7 +170,7 @@ def test_async_streaming_write_read_abort_and_early_error(backend: str) -> None:
         async with httpx.AsyncClient(transport=server) as client:
             fs = api(AsyncTransport(client))
             handle = open_async_file(fs, "/test", "wb")
-            assert isinstance(handle, AsyncDriveWriter)
+            assert isinstance(handle, DriveWriter)
             with pytest.raises(DriveFsError) as err:
                 async with handle as f:
                     for _ in range(5):
@@ -245,7 +243,7 @@ def test_async_cancel_and_external_abort(backend: str) -> None:
             handle = open_async_file(
                 fs, "/test", "wb", on_open=active.append, on_close=active.remove
             )
-            assert isinstance(handle, AsyncDriveWriter)
+            assert isinstance(handle, DriveWriter)
             with anyio.move_on_after(0.01):
                 async with handle as f:
                     await f.write(b"hello")
@@ -254,7 +252,7 @@ def test_async_cancel_and_external_abort(backend: str) -> None:
             handle = open_async_file(
                 fs, "/test", "wb", on_open=active.append, on_close=active.remove
             )
-            assert isinstance(handle, AsyncDriveWriter)
+            assert isinstance(handle, DriveWriter)
             await handle.__aenter__()
             await handle.write(b"unfinished")
             await active[-1].abort()
@@ -283,7 +281,7 @@ def test_async_text_encoding_and_no_sdk_cap(backend: str) -> None:
         async with httpx.AsyncClient(transport=server) as client:
             fs = api(AsyncTransport(client))
             handle = open_async_file(fs, "/test", "w", encoding="utf-16-le", newline="\r\n")
-            assert isinstance(handle, AsyncDriveWriter)
+            assert isinstance(handle, DriveWriter)
             async with handle as f:
                 assert await f.write("hello\nworld") == 11
             assert b"".join(server.chunks) == "hello\r\nworld".encode("utf-16-le")
@@ -294,7 +292,7 @@ def test_async_text_encoding_and_no_sdk_cap(backend: str) -> None:
             handle = open_async_file(
                 fs, "/test", "w", on_open=active.append, on_close=active.remove
             )
-            assert isinstance(handle, AsyncDriveWriter)
+            assert isinstance(handle, DriveWriter)
             async with handle as f:
                 await f.write("é" * (PREVIOUS_LIMIT // 2 + 1))
             assert handle.closed and not active and server.finished
@@ -352,7 +350,7 @@ def test_real_http_upload_starts_on_close(backend: str) -> None:
             )
             fs = DriveFilesystemAPI(client_api, lambda: None, "drive", project_id="project")
             handle = open_async_file(fs, "/test", "wb")
-            assert isinstance(handle, AsyncDriveWriter)
+            assert isinstance(handle, DriveWriter)
             async with handle as writer:
                 await writer.write(b"first" * 10000)
                 assert not started.is_set() and not received

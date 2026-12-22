@@ -108,7 +108,7 @@ class _AsyncDriveFile:
 _Data = TypeVar("_Data", bytes, str)
 
 
-class AsyncDriveReader(_AsyncDriveFile, Generic[_Data]):
+class DriveReader(_AsyncDriveFile, Generic[_Data]):
     """A sequential Drive file handle for reading. Not thread-safe."""
 
     _core: ReaderCore
@@ -158,7 +158,7 @@ class AsyncDriveReader(_AsyncDriveFile, Generic[_Data]):
         return line
 
 
-class AsyncDriveWriter(_AsyncDriveFile, Generic[_Data]):
+class DriveWriter(_AsyncDriveFile, Generic[_Data]):
     """A sequential Drive file handle for writing. Not thread-safe."""
 
     _core: WriterCore
@@ -198,13 +198,13 @@ def open_async_file(
     on_write_attempt: Callable[[], None] = lambda: None,
     on_open: WriterCallback | None = None,
     on_close: WriterCallback | None = None,
-) -> AsyncDriveReader[Any] | AsyncDriveWriter[Any]:
+) -> DriveReader[Any] | DriveWriter[Any]:
     path, mode, encoding, errors = validate_options(
         path, mode, encoding, errors, newline, size, permissions
     )
     if mode.startswith("r"):
-        return AsyncDriveReader(ReaderCore(api, path, mode, encoding, errors, newline, ref))
-    return AsyncDriveWriter(
+        return DriveReader(ReaderCore(api, path, mode, encoding, errors, newline, ref))
+    return DriveWriter(
         _AsyncWriterCore(
             api,
             path,

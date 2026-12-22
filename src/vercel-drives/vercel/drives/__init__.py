@@ -14,6 +14,9 @@ from collections.abc import AsyncIterator
 
 from vercel._internal.core.region import CURRENT_REGION, CurrentRegion, RegionInput
 from vercel._internal.core.session import get_active_session
+from vercel.drives._internal.async_batch import DriveBatch
+from vercel.drives._internal.async_drive_file import DriveReader, DriveWriter
+from vercel.drives._internal.async_filesystem import DriveFilesystem, DriveReadStream
 from vercel.drives._internal.async_runtime import (
     Drive,
     DriveSnapshot,
@@ -264,6 +267,11 @@ __all__ = [
     "MAX_QUERY_DRIVES_PAGE_SIZE",
     "CurrentRegion",
     "Drive",
+    "DriveBatch",
+    "DriveFilesystem",
+    "DriveReader",
+    "DriveReadStream",
+    "DriveWriter",
     "DriveApiError",
     "DriveAttachedError",
     "DriveCreateFailedError",

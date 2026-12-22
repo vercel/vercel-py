@@ -8,13 +8,13 @@ import httpx2 as httpx
 import pytest
 
 from vercel._internal.core.http import AsyncTransport, SyncTransport
+from vercel.drives import DriveFilesystem
 from vercel.drives._internal.api_client import DriveApiClient
-from vercel.drives._internal.async_filesystem import DriveFilesystem
 from vercel.drives._internal.errors import DriveResponseError
 from vercel.drives._internal.filesystem import FilesystemCore
 from vercel.drives._internal.fs_api import DriveFilesystemAPI
 from vercel.drives._internal.options import DriveCredentials
-from vercel.drives._internal.sync_filesystem import SyncDriveFilesystem
+from vercel.drives.sync import SyncDriveFilesystem
 
 
 @pytest.mark.parametrize("runtime", ["sync", "asyncio", "trio"])

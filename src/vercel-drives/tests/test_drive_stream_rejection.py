@@ -16,8 +16,9 @@ from vercel._internal.core.http import (
     SyncTransport,
 )
 from vercel._internal.core.iter_coroutine import iter_coroutine
+from vercel.drives import DriveWriter
 from vercel.drives._internal.api_client import DriveApiClient
-from vercel.drives._internal.async_drive_file import AsyncDriveWriter, open_async_file
+from vercel.drives._internal.async_drive_file import open_async_file
 from vercel.drives._internal.fs_api import DriveFilesystemAPI
 from vercel.drives._internal.fs_errors import (
     DriveForbiddenError,
@@ -25,7 +26,8 @@ from vercel.drives._internal.fs_errors import (
     DriveRateLimitError,
 )
 from vercel.drives._internal.options import DriveCredentials
-from vercel.drives._internal.sync_drive_file import SyncDriveWriter, open_sync_file
+from vercel.drives._internal.sync_drive_file import open_sync_file
+from vercel.drives.sync import SyncDriveWriter
 
 _CASES = [
     (401, "unauthorized", DriveFsError),
@@ -100,10 +102,10 @@ def test_real_socket_direct_writer_rejection(
         else:
             async with httpx.AsyncClient(timeout=10, trust_env=False) as client:
                 async_writer = cast(
-                    AsyncDriveWriter[bytes],
+                    DriveWriter[bytes],
                     open_async_file(_api(AsyncTransport(client), url), "/file", "wb"),
                 )
-                assert isinstance(async_writer, AsyncDriveWriter)
+                assert isinstance(async_writer, DriveWriter)
                 with pytest.raises((DriveFsError, httpx.TransportError)) as caught:
                     with anyio.fail_after(30):
                         async with async_writer:

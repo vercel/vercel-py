@@ -22,6 +22,25 @@ def entry(path: str, kind: str = "file") -> dict:
 
 
 @respx.mock
+async def test_public_filesystem_handle_types(api: DriveApi) -> None:
+    respx.get(f"{DRIVES_URL}/cache").mock(return_value=httpx.Response(200, json=drive_json()))
+    async with api.session():
+        drive = await api.call("get_drive", name_or_id="cache")
+        fs = drive.fs()
+        handles = {
+            "DriveFilesystem": fs,
+            "DriveBatch": fs.batch(),
+            "DriveReadStream": fs.read_byte_stream("report.csv"),
+            "DriveReader": fs.open("report.csv", "rb"),
+            "DriveWriter": fs.open("report.csv", "wb"),
+        }
+        prefix = "Sync" if api.sync else ""
+        for name, handle in handles.items():
+            assert prefix + name in api.module.__all__
+            assert type(handle) is getattr(api.module, prefix + name)
+
+
+@respx.mock
 async def test_filesystem_reads_and_paginated_listing(api: DriveApi) -> None:
     respx.get(f"{DRIVES_URL}/cache").mock(return_value=httpx.Response(200, json=drive_json()))
     capabilities = respx.get(f"{FS_URL}/capabilities").mock(

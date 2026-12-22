@@ -8,8 +8,8 @@ import anyio
 from vercel._internal.core.byte_stream import AsyncByteSource, AsyncByteStreamRuntime
 from vercel.drives._internal.async_batch import DriveBatch
 from vercel.drives._internal.async_drive_file import (
-    AsyncDriveReader,
-    AsyncDriveWriter,
+    DriveReader,
+    DriveWriter,
     open_async_file,
 )
 from vercel.drives._internal.byte_stream import AsyncSource, async_chunks
@@ -247,7 +247,7 @@ class DriveFilesystem:
         permissions: int | None = None,
         ref: str | None = None,
         if_revision: str | None = None,
-    ) -> AsyncDriveReader[str]: ...
+    ) -> DriveReader[str]: ...
 
     @overload
     def open(
@@ -263,7 +263,7 @@ class DriveFilesystem:
         permissions: int | None = None,
         ref: str | None = None,
         if_revision: str | None = None,
-    ) -> AsyncDriveReader[bytes]: ...
+    ) -> DriveReader[bytes]: ...
 
     @overload
     def open(
@@ -279,7 +279,7 @@ class DriveFilesystem:
         permissions: int | None = None,
         ref: str | None = None,
         if_revision: str | None = None,
-    ) -> AsyncDriveWriter[str]: ...
+    ) -> DriveWriter[str]: ...
 
     @overload
     def open(
@@ -295,7 +295,7 @@ class DriveFilesystem:
         permissions: int | None = None,
         ref: str | None = None,
         if_revision: str | None = None,
-    ) -> AsyncDriveWriter[bytes]: ...
+    ) -> DriveWriter[bytes]: ...
 
     def open(
         self,
@@ -310,7 +310,7 @@ class DriveFilesystem:
         permissions: int | None = None,
         ref: str | None = None,
         if_revision: str | None = None,
-    ) -> AsyncDriveReader[Any] | AsyncDriveWriter[Any]:
+    ) -> DriveReader[Any] | DriveWriter[Any]:
         """Open a sequential file; writes stage locally until successful close."""
         return open_async_file(
             self._core.api,

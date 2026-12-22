@@ -21,6 +21,11 @@ OPERATIONS = ASYNC_OPERATIONS + ITERATOR_OPERATIONS
 # Each surface has its own handle, and takes a credentials factory for its mode.
 MODE_SPECIFIC = {
     "Drive": "SyncDrive",
+    "DriveBatch": "SyncDriveBatch",
+    "DriveFilesystem": "SyncDriveFilesystem",
+    "DriveReader": "SyncDriveReader",
+    "DriveReadStream": "SyncDriveReadStream",
+    "DriveWriter": "SyncDriveWriter",
     "DriveSnapshot": "SyncDriveSnapshot",
     "DriveCredentialsFactory": "SyncDriveCredentialsFactory",
     "DriveServiceOptions": "DriveServiceOptions",

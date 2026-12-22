@@ -8,7 +8,7 @@ import pytest
 from test_drive_file_handles import AsyncServer, api
 
 from vercel._internal.core.http import AsyncTransport
-from vercel.drives._internal.async_filesystem import DriveFilesystem
+from vercel.drives import DriveFilesystem
 from vercel.drives._internal.errors import DriveResponseError
 from vercel.drives._internal.filesystem import FilesystemCore
 

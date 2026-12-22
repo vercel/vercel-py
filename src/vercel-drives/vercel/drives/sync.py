@@ -78,6 +78,9 @@ from vercel.drives._internal.options import (
 )
 from vercel.drives._internal.scope import DriveDirectoryEntry
 from vercel.drives._internal.service import DriveService, get_sync_drive_service
+from vercel.drives._internal.sync_batch import SyncDriveBatch
+from vercel.drives._internal.sync_drive_file import SyncDriveReader, SyncDriveWriter
+from vercel.drives._internal.sync_filesystem import SyncDriveFilesystem, SyncDriveReadStream
 from vercel.drives._internal.sync_runtime import (
     SyncDrive,
     SyncDriveSnapshot,
@@ -312,6 +315,11 @@ __all__ = [
     "DriveSnapshotQueryByName",
     "RegionInput",
     "SyncDrive",
+    "SyncDriveBatch",
+    "SyncDriveFilesystem",
+    "SyncDriveReader",
+    "SyncDriveReadStream",
+    "SyncDriveWriter",
     "SyncDriveCredentialsFactory",
     "SyncDriveSnapshot",
     "create_drive_snapshot",

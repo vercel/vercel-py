@@ -14,8 +14,7 @@ from conftest import DRIVES_URL, DriveApi, drive_json
 from hypothesis import given, strategies as st
 
 import vendor.respx as respx
-from vercel.drives import DriveResponseError, DriveRevisionConflictError
-from vercel.drives._internal.async_batch import DriveBatch
+from vercel.drives import DriveBatch, DriveResponseError, DriveRevisionConflictError
 from vercel.drives._internal.scope import resolve_path
 
 BATCH_URL = f"{DRIVES_URL}/cache/fs/batch"

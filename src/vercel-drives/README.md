@@ -49,6 +49,10 @@ A Drive must be unmounted before it can be deleted.
 Use `drive.fs()` to work with files directly. Paths are relative to the Drive
 root unless you specify `cwd`.
 
+For type annotations, import `DriveFilesystem`, `DriveBatch`, `DriveReadStream`,
+`DriveReader`, and `DriveWriter` from `vercel.drives`. Their counterparts in
+`vercel.drives.sync` use the `Sync` prefix, as in `SyncDriveReader[bytes]`.
+
 ```python
 import asyncio
 from collections.abc import AsyncIterator
