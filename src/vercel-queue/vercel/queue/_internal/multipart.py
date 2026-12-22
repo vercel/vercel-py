@@ -151,6 +151,14 @@ class _MultipartParser:
         except StopAsyncIteration:
             self._exhausted = True
             if not self._ended:
+                # python-multipart 0.0.37+ treats bytes before the first
+                # boundary as a preamble and reports a body without any
+                # boundary only from `finalize()`, not from `write()`.
+                try:
+                    self._parser.finalize()
+                except MultipartParseError as exc:
+                    raise self._parse_error(exc) from exc
+            if not self._ended:
                 raise ProtocolError("unexpected end of multipart stream") from None
             return
         try:
@@ -158,15 +166,16 @@ class _MultipartParser:
         except ProtocolError:
             raise
         except MultipartParseError as exc:
-            if "Maximum segment count exceeded" in str(exc):
-                raise ProtocolError(
-                    f"multipart header count exceeded {DEFAULT_MAX_HEADER_COUNT}"
-                ) from exc
-            if "Maximum header size exceeded" in str(exc):
-                raise ProtocolError(
-                    f"multipart header buffer exceeded {self._max_header_buffer_size} bytes"
-                ) from exc
-            raise ProtocolError(f"invalid multipart stream: {exc}") from exc
+            raise self._parse_error(exc) from exc
+
+    def _parse_error(self, exc: MultipartParseError) -> ProtocolError:
+        if "Maximum segment count exceeded" in str(exc):
+            return ProtocolError(f"multipart header count exceeded {DEFAULT_MAX_HEADER_COUNT}")
+        if "Maximum header size exceeded" in str(exc):
+            return ProtocolError(
+                f"multipart header buffer exceeded {self._max_header_buffer_size} bytes"
+            )
+        return ProtocolError(f"invalid multipart stream: {exc}")
 
     def _on_header_begin(self) -> None:
         self._field.clear()

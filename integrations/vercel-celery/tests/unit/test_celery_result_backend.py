@@ -6,9 +6,10 @@ from collections.abc import Iterator
 from datetime import timedelta
 
 import pytest
-from celery import Celery as CeleryApp, group
+from celery.app.base import Celery as CeleryApp
 from celery.app.defaults import DEFAULTS as CELERY_DEFAULTS
 from celery.backends.base import BackendGetMetaError, BackendStoreError
+from celery.canvas import group
 
 import vercel.integrations.celery as public_vqs_celery
 import vercel.integrations.celery._broker as vqs_celery

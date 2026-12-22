@@ -15,8 +15,8 @@ from pathlib import Path
 from weakref import ref
 
 import pytest
-from celery import Celery as CeleryApp
 from celery.app import backends as celery_backends
+from celery.app.base import Celery as CeleryApp
 from celery.app.defaults import DEFAULTS as CELERY_DEFAULTS
 from kombu import Connection, Queue
 from kombu.exceptions import ChannelError

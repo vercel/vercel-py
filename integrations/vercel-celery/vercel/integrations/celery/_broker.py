@@ -21,7 +21,8 @@ from kombu.utils import json as kombu_json
 
 import vercel.queue as vqs
 import vercel.queue.sync as vqs_sync
-from celery import Celery, _state as celery_state
+from celery import _state as celery_state
+from celery.app.base import Celery
 
 from .version import __version__
 
