@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.13.1 - 2026-12-22
+
+### Bug Fixes
+
+- Refresh local OIDC tokens through `vercel project token` so DPoP and keyring logins work without an `auth.json` bearer token. (#611)
+
 ## 0.13.0 - 2026-12-07
 
 ### Features

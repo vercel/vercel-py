@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.13.8 - 2026-12-22
+
+### Internal
+
+- The function helpers (`vercel.functions` and `vercel.env`) now ship in the
+  separate `vercel-context` distribution, which `vercel` depends on, so their
+  imports keep working without installing anything extra. (#583)
+
 ## 0.13.7 - 2026-12-16
 
 ### Internal
