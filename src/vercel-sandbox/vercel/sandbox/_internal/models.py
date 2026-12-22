@@ -29,6 +29,7 @@ from pydantic import (
     ValidationInfo,
     WrapSerializer,
     field_validator,
+    model_serializer,
     model_validator,
 )
 
@@ -48,6 +49,23 @@ RemotePath: TypeAlias = str | PurePosixPath
 _MIN_SNAPSHOT_EXPIRATION = timedelta(days=1)
 _MAX_SNAPSHOT_EXPIRATION = timedelta(days=365 * 10)
 _ZERO_DELTA = timedelta(0)
+
+
+def _private_fields(parameters: PrivateSandboxParameters) -> JSONObject:
+    result: JSONObject = {}
+    for key, value in parameters.items():
+        name = key.removeprefix("__")
+        if key != name or name not in result:
+            result[name] = _private_value(value)
+    return result
+
+
+def _private_value(value: JSONValue) -> JSONValue:
+    if isinstance(value, dict):
+        return _private_fields(value)
+    if isinstance(value, list):
+        return [_private_value(item) for item in value]
+    return value
 
 
 def normalize_private_parameters(
@@ -963,7 +981,29 @@ class _InputModel(BaseModel):
         )
 
 
-class GitSource(_InputModel):
+class _PrivateInputModel(_InputModel):
+    """Allow private JSON fields on structured request objects, but not query filters."""
+
+    model_config = ConfigDict(extra="allow")
+    __pydantic_extra__: dict[str, JSONValue] = Field(init=False)
+
+    @model_validator(mode="after")
+    def _validate_private_fields(self) -> Self:
+        for name in self.__pydantic_extra__:
+            if not name.startswith("__"):
+                raise ValueError(f"Unexpected field {name!r}")
+        return self
+
+    @model_serializer(mode="wrap")
+    def _serialize_private_fields(self, handler: Any) -> JSONObject:
+        data: JSONObject = handler(self)
+        if self.__pydantic_extra__:
+            private = {key: data.pop(key) for key in self.__pydantic_extra__ if key in data}
+            data.update(_private_fields(private))
+        return data
+
+
+class GitSource(_PrivateInputModel):
     """Configure a Git repository as sandbox source.
 
     ``username`` and ``password`` may be used for repositories that require
@@ -978,14 +1018,14 @@ class GitSource(_InputModel):
     password: str | None = None
 
 
-class TarballSource(_InputModel):
+class TarballSource(_PrivateInputModel):
     """Configure a remotely accessible tarball as sandbox source."""
 
     type: Literal["tarball"] = "tarball"
     url: str
 
 
-class SnapshotSource(_InputModel):
+class SnapshotSource(_PrivateInputModel):
     """Configure an existing snapshot as sandbox source."""
 
     type: Literal["snapshot"] = "snapshot"
@@ -995,7 +1035,7 @@ class SnapshotSource(_InputModel):
 SandboxSource: TypeAlias = GitSource | TarballSource | SnapshotSource
 
 
-class SandboxResources(_InputModel):
+class SandboxResources(_PrivateInputModel):
     """Configure CPU and memory requested for a sandbox."""
 
     vcpus: int | None = None
@@ -1066,7 +1106,7 @@ class SandboxGitHubCredential(_InputModel):
     )
 
 
-class SandboxManagedCredentials(_InputModel):
+class SandboxManagedCredentials(_PrivateInputModel):
     """Configure Vercel-managed credential providers for a sandbox."""
 
     ai_gateway: Literal[True] | None = Field(
@@ -1085,7 +1125,7 @@ class SandboxManagedCredentials(_InputModel):
     )
 
 
-class SnapshotRetention(_InputModel):
+class SnapshotRetention(_PrivateInputModel):
     """Configure automatic snapshot retention.
 
     Attributes:
