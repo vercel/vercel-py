@@ -2045,6 +2045,46 @@ async def test_public_snapshot_expiration_validation_happens_before_requests(
 
 
 @respx.mock
+@pytest.mark.parametrize("sync", [False, True])
+@pytest.mark.parametrize("on_session", [False, True])
+@pytest.mark.parametrize(
+    ("kwargs", "expected_body"),
+    [
+        ({"stop": False}, {"stop": False}),
+        ({"stop": True, "expiration": 0}, {"expiration": 0, "stop": True}),
+    ],
+)
+async def test_snapshot_sends_stop_when_given(
+    mock_env_clear: None,
+    sync: bool,
+    on_session: bool,
+    kwargs: dict[str, Any],
+    expected_body: dict[str, Any],
+) -> None:
+    respx.get("https://sandbox.test/v2/sandboxes/preview").mock(
+        return_value=httpx.Response(200, json=_sandbox_response())
+    )
+    snapshot_route = respx.post("https://sandbox.test/v2/sandboxes/sessions/sbx_123/snapshot").mock(
+        return_value=httpx.Response(
+            201,
+            json={**_snapshot_response(), "session": _sandbox_response()["session"]},
+        )
+    )
+
+    handle: Any
+    if sync:
+        with session(service_options=_session_options(sync=True)):
+            handle = sandbox_sync.get_sandbox(name="preview")
+            (handle.current_session if on_session else handle).snapshot(**kwargs)
+    else:
+        async with session(service_options=_session_options()):
+            handle = await sandbox.get_sandbox(name="preview")
+            await (handle.current_session if on_session else handle).snapshot(**kwargs)
+
+    assert json.loads(snapshot_route.calls.last.request.content) == expected_body
+
+
+@respx.mock
 async def test_public_create_rejects_architecture_with_snapshot_source(
     mock_env_clear: None,
 ) -> None:
@@ -3520,6 +3560,35 @@ def test_sync_sandbox_replays_each_remaining_covered_operation(
     assert result is not None
     assert handle.current_session_id == "sbx_new"
     assert events == ["lookup", "old", "resume", "replacement"]
+
+
+@respx.mock
+@pytest.mark.parametrize("sync", [False, True])
+async def test_snapshot_refused_on_a_running_session_is_not_replayed(
+    mock_env_clear: None,
+    sync: bool,
+) -> None:
+    respx.get("https://sandbox.test/v2/sandboxes/preview").mock(
+        return_value=httpx.Response(200, json=_sandbox_response())
+    )
+    snapshot_route = respx.post("https://sandbox.test/v2/sandboxes/sessions/sbx_123/snapshot").mock(
+        return_value=httpx.Response(
+            422,
+            json={"error": {"code": "sandbox_snapshotting", "message": "snapshotting"}},
+        )
+    )
+
+    with pytest.raises(SandboxApiError) as raised:
+        if sync:
+            with session(service_options=_session_options(sync=True)):
+                sandbox_sync.get_sandbox(name="preview").snapshot(stop=False)
+        else:
+            async with session(service_options=_session_options()):
+                handle = await sandbox.get_sandbox(name="preview")
+                await handle.snapshot(stop=False)
+
+    assert raised.value.code == "sandbox_snapshotting"
+    assert snapshot_route.call_count == 1
 
 
 @respx.mock
