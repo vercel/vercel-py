@@ -39,8 +39,120 @@ asyncio.run(main())
 `get_or_create_drive` omits `region` by default, leaving placement to the API.
 Pass `CURRENT_REGION` to use the current Vercel Function's region.
 
-A missing Drive raises `DriveApiError` with `status_code == 404`. A Drive must
-be unmounted before it can be deleted.
+A missing Drive raises `DriveApiError` with `status_code == 404`. Known
+management error codes also have subclasses, including `DriveNotInitializedError`,
+`DriveAttachedError`, and `DriveBusyError`; unknown codes retain `DriveApiError`.
+A Drive must be unmounted before it can be deleted.
+
+## Read and write files without a sandbox
+
+Use `drive.fs()` to work with files directly. Paths are relative to the Drive
+root unless you specify `cwd`.
+
+For type annotations, import `DriveFilesystem`, `DriveBatch`, `DriveReadStream`,
+`DriveReader`, and `DriveWriter` from `vercel.drives`. Their counterparts in
+`vercel.drives.sync` use the `Sync` prefix, as in `SyncDriveReader[bytes]`.
+
+```python
+import asyncio
+from collections.abc import AsyncIterator
+from datetime import date
+from hashlib import sha256
+
+from vercel import drives, sandbox
+
+
+async def report_rows() -> AsyncIterator[bytes]:
+    yield b"sku,quantity\n"
+    yield b"notebook,3\n"
+    yield b"pen,4\n"
+
+
+async def main() -> None:
+    drive, _ = await drives.get_or_create_drive(name="reports")
+    report_dir = f"reports/{date.today().isoformat()}"
+
+    # A manual handle doesn't reserve the writer or flush on scope exit.
+    fs = drive.fs()
+    await fs.mkdir(report_dir)
+    await fs.write_byte_stream("report.csv", report_rows(), cwd=report_dir)
+
+    # This Drive-wide flush can include other clients' writes.
+    checkpoint = await fs.flush()
+    if checkpoint.revision is None:
+        raise RuntimeError("No revision available to guard the batch")
+
+    # Hash the committed report without loading the whole file into memory.
+    digest = sha256()
+    async with fs.read_byte_stream(
+        "report.csv", cwd=report_dir, ref=checkpoint.revision
+    ) as report:
+        async for chunk in report:
+            digest.update(chunk)
+
+    # Stage locally (no await). If the block raises, nothing here is submitted.
+    # On clean exit the server requires the same revision and no pending writes.
+    async with fs.batch(
+        cwd=report_dir, if_revision=checkpoint.revision, flush=True
+    ) as batch:
+        batch.write_text("manifest.sha256", f"{digest.hexdigest()}  report.csv\n")
+        batch.write_text("status.txt", "ready\n")
+
+    # flush=True requested a flush after both operations; no extra fs.flush()
+    # is needed. Once submitted, a batch can partially apply if an operation fails.
+
+    async with sandbox.create_sandbox(
+        region=drive.region, mounts={"/data": drive}
+    ) as box:
+        print(await box.fs.read_text(f"/data/{report_dir}/manifest.sha256"))
+
+
+asyncio.run(main())
+```
+
+`write_bytes` accepts bytes-like data. To upload incrementally, pass a byte
+reader or iterable to `write_byte_stream`. The async API accepts an async reader
+or async iterable; the sync API accepts a blocking reader or iterable. Readers
+are consumed with bounded `read(size)` calls, and the caller owns the source:
+
+```python
+import anyio
+
+# fs is an async Drive filesystem handle.
+async with await anyio.open_file("local.bin", "rb") as source:
+    await fs.write_byte_stream("remote.bin", source, mode=0o600)
+
+# The end offset is inclusive; ref optionally selects a snapshot.
+async with fs.read_byte_stream("remote.bin", start=0, end=1023, ref="snapshot") as source:
+    first_kib = await source.read()
+```
+
+The synchronous equivalent uses `with open("local.bin", "rb") as source:` and
+`fs.write_byte_stream("remote.bin", source)`, with `with fs.read_byte_stream(...)`
+for reads. Streams are lazy and should be closed using their context managers.
+Uploads are pulled as the transport consumes them; an error or cancellation may
+leave the remote result unknown. Server-side file size limits still apply.
+
+Writable `fs.open(..., "w" or "wb")` handles stage data in a temporary file and
+upload only on successful close; `flush()` flushes local staging, not the Drive.
+An exception in the file's context or `abort()` discards the staged data. The
+optional binary `size` is an exact byte count. A successful file close finishes
+the upload, but does not flush the Drive.
+
+Other direct writes are submitted immediately. On exit, a filesystem context
+requests a Drive-wide flush for confirmed changes, even if the block raises an
+ordinary exception. This is not a transaction: a batch can partially succeed,
+and skipping a flush does not undo writes. Reads can lag even after a flush. Use
+a snapshot `ref` for a stable view.
+
+The API checks batch operation counts, request sizes, and file sizes when the
+batch is submitted on context exit. Catch `DriveFsError` around the whole
+`with` or `async with` block to inspect the server's `code` and `status_code`.
+
+Filesystem failures raise `DriveFsError` subclasses such as
+`DriveFileNotFoundError`; unknown codes retain `DriveFsError`. Filesystem, file,
+and stream handles are not thread-safe; create one handle per thread with
+`drive.fs()`.
 
 ## Fork a Drive
 

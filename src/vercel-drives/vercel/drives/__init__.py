@@ -14,6 +14,9 @@ from collections.abc import AsyncIterator
 
 from vercel._internal.core.region import CURRENT_REGION, CurrentRegion, RegionInput
 from vercel._internal.core.session import get_active_session
+from vercel.drives._internal.async_batch import DriveBatch
+from vercel.drives._internal.async_drive_file import DriveReader, DriveWriter
+from vercel.drives._internal.async_filesystem import DriveFilesystem, DriveReadStream
 from vercel.drives._internal.async_runtime import (
     Drive,
     DriveSnapshot,
@@ -29,9 +32,44 @@ from vercel.drives._internal.async_runtime import (
 )
 from vercel.drives._internal.errors import (
     DriveApiError,
+    DriveAttachedError,
+    DriveBusyError,
+    DriveCreateFailedError,
     DriveCredentialsError,
     DriveError,
+    DriveForkFailedError,
+    DriveNotInitializedError,
+    DrivePaymentRequiredError,
     DriveResponseError,
+)
+from vercel.drives._internal.filesystem import (
+    DriveFsCapabilities,
+    DriveFsExport,
+    DriveFsFlushResult,
+    DriveFsStat,
+)
+from vercel.drives._internal.fs_errors import (
+    DriveBadRequestError,
+    DriveDirectoryNotEmptyError,
+    DriveFileExistsError,
+    DriveFileNotFoundError,
+    DriveFileTooLargeError,
+    DriveForbiddenError,
+    DriveFsError,
+    DriveIsADirectoryError,
+    DriveNoSpaceError,
+    DriveNotADirectoryError,
+    DriveNotReadyError,
+    DriveNotSupportedError,
+    DrivePermissionError,
+    DriveRangeNotSatisfiableError,
+    DriveRateLimitError,
+    DriveReadOnlyError,
+    DriveRequestTimeoutError,
+    DriveRevisionConflictError,
+    DriveSnapshotDeletedError,
+    DriveThrottledError,
+    DriveUnsupportedFormatError,
 )
 from vercel.drives._internal.models import (
     MAX_QUERY_DRIVES_PAGE_SIZE,
@@ -54,6 +92,7 @@ from vercel.drives._internal.options import (
     DriveCredentialsFactory,
     DriveServiceOptions,
 )
+from vercel.drives._internal.scope import DriveDirectoryEntry
 from vercel.drives._internal.service import DriveService, get_drive_service
 from vercel.drives.version import __version__
 
@@ -228,11 +267,48 @@ __all__ = [
     "MAX_QUERY_DRIVES_PAGE_SIZE",
     "CurrentRegion",
     "Drive",
+    "DriveBatch",
+    "DriveFilesystem",
+    "DriveReader",
+    "DriveReadStream",
+    "DriveWriter",
     "DriveApiError",
+    "DriveAttachedError",
+    "DriveCreateFailedError",
+    "DriveForkFailedError",
+    "DriveNotInitializedError",
+    "DrivePaymentRequiredError",
     "DriveCredentials",
     "DriveCredentialsError",
     "DriveCredentialsFactory",
     "DriveError",
+    "DriveDirectoryEntry",
+    "DriveFsCapabilities",
+    "DriveFsError",
+    "DriveFileNotFoundError",
+    "DriveFileExistsError",
+    "DriveNotADirectoryError",
+    "DriveIsADirectoryError",
+    "DriveDirectoryNotEmptyError",
+    "DriveNoSpaceError",
+    "DrivePermissionError",
+    "DriveReadOnlyError",
+    "DriveNotSupportedError",
+    "DriveFileTooLargeError",
+    "DriveRevisionConflictError",
+    "DriveSnapshotDeletedError",
+    "DriveBusyError",
+    "DriveNotReadyError",
+    "DriveUnsupportedFormatError",
+    "DriveRangeNotSatisfiableError",
+    "DriveRequestTimeoutError",
+    "DriveBadRequestError",
+    "DriveForbiddenError",
+    "DriveRateLimitError",
+    "DriveThrottledError",
+    "DriveFsExport",
+    "DriveFsFlushResult",
+    "DriveFsStat",
     "DriveHandle",
     "DriveMount",
     "DriveMountMode",

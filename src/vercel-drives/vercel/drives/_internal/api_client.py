@@ -33,7 +33,11 @@ from vercel._internal.core.http import (
 )
 from vercel._internal.core.region import ResolvedRegion
 from vercel._internal.core.url import format_url_path
-from vercel.drives._internal.errors import DriveApiError, DriveResponseError
+from vercel.drives._internal.errors import (
+    DriveApiError,
+    DriveResponseError,
+    _extract_api_error_code,
+)
 from vercel.drives._internal.models import (
     DriveQuery,
     DriveQueryByCreatedAt,
@@ -489,7 +493,8 @@ class DriveApiClient:
             )
             if not response.is_success:
                 message, data = extract_structured_error(response)
-                raise self._api_error(response, message, data=data)
+                error_type = self._api_error._for_code(_extract_api_error_code(data))
+                raise error_type(response, message, data=data)
             return response
 
         return await with_request_retries(send, sleep=self._sleep)

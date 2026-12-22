@@ -78,7 +78,10 @@ class DriveServiceOptions(DriveValueModel, _DriveServiceOptionsKey):
     default API base URL and credential resolver. Supplying the option
     overrides the whole service configuration for that session scope.
 
-    Requests retry network failures, HTTP 429, and HTTP 5xx twice.
+    Drive management requests and filesystem reads can retry network failures,
+    HTTP 429, and HTTP 5xx up to twice. Other filesystem requests are not
+    retried automatically; a failed flush may already have committed changes.
+    Filesystem handles accept refreshed credentials only for the same project.
 
     Args:
         base_url: Vercel API endpoint.
