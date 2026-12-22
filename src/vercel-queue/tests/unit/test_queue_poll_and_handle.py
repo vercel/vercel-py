@@ -259,3 +259,131 @@ def test_sync_poll_and_handle_thread_exits_on_cancel(
     while not future.done() and time.monotonic() < deadline:
         time.sleep(0.01)
     assert future.done()
+
+
+@pytest.mark.anyio
+async def test_async_poll_and_handle_consumer_group_override(
+    eqs: EmbeddedQueueDevServer,
+    isolated_subscriptions: None,
+) -> None:
+    seen: list[tuple[dict[str, bool], str]] = []
+
+    @subscribe(topic="orders")
+    async def handle(message: Message[dict[str, bool]]) -> None:
+        seen.append((message.payload, str(message.metadata.consumer_group)))
+
+    client = eqs.get_async_client(base_url=eqs.base_url)
+    await client.send("orders", {"ok": True})
+    with anyio.move_on_after(WAIT_SECONDS):
+        async with anyio.create_task_group() as task_group:
+            task_group.start_soon(
+                partial(
+                    client.poll_and_handle,
+                    handle,
+                    consumer_group="billing",
+                    interval=0.01,
+                )
+            )
+            await wait_until(lambda: eqs.state.by_id["msg_1"].acknowledged_for("billing"))
+            task_group.cancel_scope.cancel()
+
+    assert seen == [({"ok": True}, "billing")]
+    assert eqs.state.by_id["msg_1"].acknowledged_for("billing")
+
+
+@pytest.mark.anyio
+async def test_async_poll_and_handle_wildcard_with_consumer_group_override(
+    eqs: EmbeddedQueueDevServer,
+    isolated_subscriptions: None,
+) -> None:
+    seen: list[tuple[str, str]] = []
+
+    @subscribe(topic="events-*", consumer_group="default-group")
+    async def handle(message: Message[dict[str, str]]) -> None:
+        seen.append((message.metadata.topic, str(message.metadata.consumer_group)))
+
+    client = eqs.get_async_client(base_url=eqs.base_url)
+    await client.send("events-one", {"k": "1"})
+    await client.send("events-two", {"k": "2"})
+    with anyio.move_on_after(WAIT_SECONDS):
+        async with anyio.create_task_group() as task_group:
+            task_group.start_soon(
+                partial(
+                    client.poll_and_handle,
+                    handle,
+                    topics=["events-one", "events-two"],
+                    consumer_group="billing",
+                    interval=0.01,
+                )
+            )
+            await wait_until(
+                lambda: (
+                    eqs.state.by_id["msg_1"].acknowledged_for("billing")
+                    and eqs.state.by_id["msg_2"].acknowledged_for("billing")
+                )
+            )
+            task_group.cancel_scope.cancel()
+
+    assert seen == [("events-one", "billing"), ("events-two", "billing")]
+    assert not eqs.state.by_id["msg_1"].acknowledged_for("default-group")
+    assert not eqs.state.by_id["msg_2"].acknowledged_for("default-group")
+
+
+def test_sync_poll_and_handle_consumer_group_override(
+    eqs: EmbeddedQueueDevServer,
+    isolated_subscriptions: None,
+) -> None:
+    seen: list[tuple[dict[str, bool], str]] = []
+
+    @subscribe(topic="orders")
+    def handle(message: Message[dict[str, bool]]) -> None:
+        seen.append((message.payload, str(message.metadata.consumer_group)))
+
+    client = eqs.get_sync_client()
+    client.send("orders", {"ok": True})
+    future = client.poll_and_handle(handle, consumer_group="billing", interval=0.01)
+    _wait_until_sync(lambda: eqs.state.by_id["msg_1"].acknowledged_for("billing"))
+    future.cancel()
+    with pytest.raises(concurrent.futures.CancelledError):
+        future.result(timeout=WAIT_SECONDS)
+
+    assert seen == [({"ok": True}, "billing")]
+    assert eqs.state.by_id["msg_1"].acknowledged_for("billing")
+
+
+@pytest.mark.anyio
+async def test_top_level_poll_and_handle_forwards_consumer_group(
+    isolated_subscriptions: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[tuple[str, object]] = []
+
+    @subscribe(topic="orders")
+    async def handle(payload: dict[str, str]) -> None:
+        del payload
+
+    class Client(QueueClient):
+        def __init__(self, **kwargs: object) -> None:
+            del kwargs
+
+        async def poll_and_handle(self, subscriber: object, **kwargs: object) -> None:
+            calls.append(("poll", subscriber))
+            calls.append(("kwargs", kwargs))
+
+    monkeypatch.setattr("vercel.queue._internal.api_async.QueueClient", Client)
+
+    await poll_and_handle(handle, consumer_group="billing", interval=2, limit=3, lease_duration=30)
+
+    assert calls == [
+        ("poll", handle),
+        (
+            "kwargs",
+            {
+                "topics": None,
+                "consumer_group": "billing",
+                "interval": 2,
+                "limit": 3,
+                "lease_duration": 30,
+            },
+        ),
+    ]

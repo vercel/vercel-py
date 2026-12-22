@@ -1,0 +1,1 @@
+Add topic-only dispatch (`match_consumer_group=False`) to `accept_and_handle`, `explicit_consumer_group` tracking on `Subscription`, and optional `consumer_group` overrides on `poll_and_handle` and `embedded_queue_service` to support `vercel.json` queue subscribers alongside existing `@subscribe` usage.

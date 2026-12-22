@@ -2093,3 +2093,48 @@ async def test_embedded_queue_service_clients_have_no_close_state() -> None:
         client = service.get_async_client()
         assert not hasattr(client, "closed")
         assert not hasattr(client, "close")
+
+
+def test_subscription_explicit_consumer_group_flag(
+    isolated_subscriptions: None,
+) -> None:
+    @subscribe(topic="orders")
+    def handle_default(payload: object) -> None:
+        del payload
+
+    @subscribe(topic="emails", consumer_group="workers")
+    def handle_explicit(payload: object) -> None:
+        del payload
+
+    subscriptions = get_subscriptions()
+
+    assert len(subscriptions) == 2
+    assert subscriptions[0].func is handle_default
+    assert subscriptions[0].explicit_consumer_group is False
+    assert subscriptions[1].func is handle_explicit
+    assert subscriptions[1].explicit_consumer_group is True
+
+
+@pytest.mark.anyio
+async def test_embedded_queue_service_consumer_group_override(
+    isolated_subscriptions: None,
+) -> None:
+    seen: list[tuple[dict[str, bool], str]] = []
+
+    @subscribe(topic="orders")
+    async def handle(message: Message[dict[str, bool]]) -> None:
+        seen.append((message.payload, str(message.metadata.consumer_group)))
+
+    async with embedded_queue_service(consumer_group="order_sync") as service:
+        client = service.get_async_client()
+        message_id = await client.send("orders", {"ok": True})
+        assert message_id is not None
+        await wait_until(
+            lambda: service.server.state.by_id[message_id].acknowledged_for("order_sync")
+        )
+
+    assert seen == [({"ok": True}, "order_sync")]
+
+    with pytest.raises(ValueError, match="Invalid queue consumer_group"):
+        async with embedded_queue_service(consumer_group="bad.group"):
+            pass

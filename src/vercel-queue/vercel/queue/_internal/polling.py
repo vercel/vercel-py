@@ -9,7 +9,7 @@ from collections.abc import Callable, Iterator
 import anyio
 
 from .errors import InvalidLimitError
-from .names import SanitizedName
+from .names import SanitizedName, normalize_name
 from .subscribers import call_subscriber, call_subscriber_sync, poll_targets_for_subscriber
 from .types import Duration, StrContainer, duration_to_float_seconds
 
@@ -78,28 +78,41 @@ def _poll_topic_batch_sync(
     return handled
 
 
+def _resolve_poll_targets(
+    subscriber: Callable[..., Any],
+    topics: StrContainer | None,
+    consumer_group: str | SanitizedName | None,
+) -> tuple[tuple[str, SanitizedName], ...]:
+    targets = poll_targets_for_subscriber(subscriber, topics)
+    if consumer_group is None:
+        return targets
+    resolved_consumer_group = normalize_name(consumer_group, field="consumer_group")
+    return tuple((topic, resolved_consumer_group) for topic, _ in targets)
+
+
 async def poll_and_handle_async(
     *,
     poll: Callable[..., Any],
     subscriber: Callable[..., Any],
     topics: StrContainer | None,
+    consumer_group: str | SanitizedName | None = None,
     interval: Duration,
     limit: int | None,
     lease_duration: Duration | None,
 ) -> None:
-    targets = poll_targets_for_subscriber(subscriber, topics)
+    targets = _resolve_poll_targets(subscriber, topics, consumer_group)
     request_limit = _request_limit(limit)
     idle_seconds = _idle_interval_seconds(interval)
 
     while True:
         handled_any = False
-        for topic, consumer_group in targets:
+        for topic, target_consumer_group in targets:
             while True:
                 handled_batch = await _poll_topic_batch_async(
                     poll=poll,
                     subscriber=subscriber,
                     topic=topic,
-                    consumer_group=consumer_group,
+                    consumer_group=target_consumer_group,
                     request_limit=request_limit,
                     lease_duration=lease_duration,
                 )
@@ -115,18 +128,19 @@ def run_poll_and_handle_sync(
     poll: Callable[..., Iterator[Any]],
     subscriber: Callable[..., Any],
     topics: StrContainer | None,
+    consumer_group: str | SanitizedName | None = None,
     interval: Duration,
     limit: int | None,
     lease_duration: Duration | None,
     stop: threading.Event,
 ) -> None:
-    targets = poll_targets_for_subscriber(subscriber, topics)
+    targets = _resolve_poll_targets(subscriber, topics, consumer_group)
     request_limit = _request_limit(limit)
     idle_seconds = _idle_interval_seconds(interval)
 
     while not stop.is_set():
         handled_any = False
-        for topic, consumer_group in targets:
+        for topic, target_consumer_group in targets:
             if stop.is_set():
                 break
             while not stop.is_set():
@@ -134,7 +148,7 @@ def run_poll_and_handle_sync(
                     poll=poll,
                     subscriber=subscriber,
                     topic=topic,
-                    consumer_group=consumer_group,
+                    consumer_group=target_consumer_group,
                     request_limit=request_limit,
                     lease_duration=lease_duration,
                     stop=stop,

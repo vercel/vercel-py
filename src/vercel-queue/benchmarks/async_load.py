@@ -212,6 +212,7 @@ class _BenchmarkPushClient(QueueClient):
         headers: Any = None,
         *,
         lease_duration: Any | None = None,
+        match_consumer_group: bool = True,
     ) -> None:
         started = time.perf_counter()
         try:
@@ -219,6 +220,7 @@ class _BenchmarkPushClient(QueueClient):
                 raw_body,
                 headers,
                 lease_duration=lease_duration,
+                match_consumer_group=match_consumer_group,
             )
         except Exception:
             self._metrics.record_error(time.perf_counter() - started)

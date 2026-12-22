@@ -7,7 +7,7 @@ import logging
 import threading
 import weakref
 from collections.abc import Awaitable, Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from importlib import import_module
 from itertools import count
 from types import MappingProxyType
@@ -166,6 +166,7 @@ class _Subscription:
     func_ref: _SubscriberRef
     order: int
     consumer_group: SanitizedName
+    explicit_consumer_group: bool = False
     invocation: InvocationPlan
     topic: str
     retry_after_seconds: int | None = None
@@ -327,6 +328,9 @@ class Subscription:
     func: Callable[..., Any]
     topic: str
     consumer_group: str
+    # Excluded from equality so callers comparing Subscription snapshots built
+    # before explicit_consumer_group existed remain backward compatible.
+    explicit_consumer_group: bool = field(default=False, compare=False)
     retry_after_seconds: int | None = None
     initial_delay_seconds: int | None = None
     max_concurrency: int | None = None
@@ -630,10 +634,14 @@ def _transport_for_kind(kind: TransportKind) -> Transport[Any]:
     return transport_for_kind(kind)
 
 
-def infer_subscriber_transport(metadata: MessageMetadata) -> Transport[Any]:
-    matching = _matching_subscriptions(metadata)
+def infer_subscriber_transport(
+    metadata: MessageMetadata,
+    *,
+    match_consumer_group: bool = True,
+) -> Transport[Any]:
+    matching = _matching_subscriptions(metadata, match_consumer_group=match_consumer_group)
     if not matching:
-        raise _no_matching_subscriptions_error(metadata.topic)
+        raise _no_matching_subscriptions_error(metadata.topic, str(metadata.consumer_group))
 
     tks = {_TransportOrKind(matched.subscription.invocation) for matched in matching}
     if len(tks) != 1:
@@ -765,6 +773,7 @@ def _register_subscription(
         func_ref=_subscriber_ref(cast("_Subscriber", func)),
         order=next(_subscription_order),
         consumer_group=resolved_consumer_group,
+        explicit_consumer_group=consumer_group is not None,
         invocation=_build_invocation_plan(
             cast("_Subscriber", func),
             topic_payload_annotation=payload_annotation,
@@ -974,6 +983,7 @@ def get_subscriptions() -> tuple[Subscription, ...]:
                     func=func,
                     topic=sub.topic,
                     consumer_group=str(sub.consumer_group),
+                    explicit_consumer_group=sub.explicit_consumer_group,
                     retry_after_seconds=sub.retry_after_seconds,
                     initial_delay_seconds=sub.initial_delay_seconds,
                     max_concurrency=sub.max_concurrency,
@@ -1026,10 +1036,48 @@ def _live_candidates(candidates: tuple[_Subscription, ...]) -> tuple[_MatchedSub
     return tuple(live)
 
 
-def _matching_subscriptions(
+def _matching_subscriptions_by_topic(
+    snapshot: _RegistrySnapshot,
     metadata: MessageMetadata,
 ) -> tuple[_MatchedSubscription, ...]:
+    topic = metadata.topic
+    consumer_group = str(metadata.consumer_group)
+    candidates = tuple(
+        sorted(
+            (sub for sub in snapshot.subscriptions if _subscription_matches_topic(sub, topic)),
+            key=lambda sub: sub.order,
+        )
+    )
+    matching = _live_candidates(candidates)
+    if not matching:
+        raise _no_matching_subscriptions_error(topic, consumer_group)
+    if len(matching) > 1:
+        handlers = ", ".join(_fully_qualified_handler_name(matched.func) for matched in matching)
+        raise DuplicateSubscriptionError(
+            f"multiple queue subscribers match topic {topic!r}: {handlers}"
+        )
+    matched = matching[0]
+    if (
+        matched.subscription.explicit_consumer_group
+        and str(matched.subscription.consumer_group) != consumer_group
+    ):
+        raise SubscriptionError(
+            f"queue subscriber for topic {metadata.topic!r} explicitly configured "
+            f"consumer_group {str(matched.subscription.consumer_group)!r}, which does not "
+            f"match delivery consumer group {consumer_group!r}; "
+            "remove consumer_group from @subscribe for vercel.json subscribers"
+        )
+    return matching
+
+
+def _matching_subscriptions(
+    metadata: MessageMetadata,
+    *,
+    match_consumer_group: bool = True,
+) -> tuple[_MatchedSubscription, ...]:
     snapshot = _registry_snapshot
+    if not match_consumer_group:
+        return _matching_subscriptions_by_topic(snapshot, metadata)
     consumer_group = str(metadata.consumer_group)
     topic = metadata.topic
     matching = _live_candidates(
@@ -1050,15 +1098,25 @@ def _matching_subscriptions(
 
 async def call_subscribers(
     message: Message[Any],
+    *,
+    match_consumer_group: bool = True,
 ) -> None:
-    sub = _matching_subscriptions(message.metadata)[0]
+    sub = _matching_subscriptions(
+        message.metadata,
+        match_consumer_group=match_consumer_group,
+    )[0]
     await _maybe_await_result(_call_subscription(sub, message.payload, message.metadata))
 
 
 def call_subscribers_sync(
     message: Message[Any],
+    *,
+    match_consumer_group: bool = True,
 ) -> None:
-    sub = _matching_subscriptions(message.metadata)[0]
+    sub = _matching_subscriptions(
+        message.metadata,
+        match_consumer_group=match_consumer_group,
+    )[0]
     result = _call_subscription(sub, message.payload, message.metadata)
     if inspect.isawaitable(result):
         close = getattr(result, "close", None)
