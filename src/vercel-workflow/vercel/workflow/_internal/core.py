@@ -142,6 +142,12 @@ class Workflow(_Configurable["ConfiguredWorkflow[P, T]"], Generic[P, T]):
         *,
         registry: Workflows,
     ):
+        if func.__module__ == "__main__":
+            raise ValueError(
+                f"Workflow {func.__qualname__!r} is defined in '__main__', which a workflow "
+                "run cannot import. Move it into an importable module and import it from "
+                "your entry point."
+            )
         self.func = func
         self._registry = registry
         self.module = func.__module__
