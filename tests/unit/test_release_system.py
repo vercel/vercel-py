@@ -1668,16 +1668,22 @@ _PLANTED_HOOK = (
 )
 
 
+# Packages whose `hatch_build.py` runs only the hook the package itself ships
+# or declares.
+_PACKAGES_WITH_CONFINED_HOOK = ("vercel-drives", "vercel-otel")
+
+
+@pytest.mark.parametrize("package_name", _PACKAGES_WITH_CONFINED_HOOK)
 @pytest.mark.parametrize("ships_hook", [True, False])
 def test_unpacked_source_archive_never_runs_a_hook_from_outside_it(
-    tmp_path: Path, ships_hook: bool
+    tmp_path: Path, ships_hook: bool, package_name: str
 ) -> None:
     # pip unpacks a source archive two levels below a temporary directory that
     # other local users may be able to write to.
-    archive = tmp_path / "build" / "vercel_drives-1.0.0"
+    archive = tmp_path / "build" / f"{package_name.replace('-', '_')}-1.0.0"
     archive.mkdir(parents=True)
     (archive / "PKG-INFO").write_text("Metadata-Version: 2.4\n", encoding="utf-8")
-    shutil.copy2("src/vercel-drives/hatch_build.py", archive / "hatch_build.py")
+    shutil.copy2(f"src/{package_name}/hatch_build.py", archive / "hatch_build.py")
     if ships_hook:
         (archive / "_vercel_hatch_build.py").write_text(
             "def get_metadata_hook():\n    return 'packaged'\n", encoding="utf-8"
@@ -1695,16 +1701,17 @@ def test_unpacked_source_archive_never_runs_a_hook_from_outside_it(
     assert not planted.with_name("executed").exists()
 
 
+@pytest.mark.parametrize("package_name", _PACKAGES_WITH_CONFINED_HOOK)
 @pytest.mark.parametrize("declares_hook", [True, False])
 def test_checkout_runs_only_the_hook_its_own_pyproject_names(
-    tmp_path: Path, declares_hook: bool
+    tmp_path: Path, declares_hook: bool, package_name: str
 ) -> None:
     # Another user who can write to the shared `src/` directory, but not to the
     # package or the repository root, claims the package for their own workspace.
     repository = tmp_path / "repository"
-    package = repository / "src" / "vercel-drives"
+    package = repository / "src" / package_name
     package.mkdir(parents=True)
-    shutil.copy2("src/vercel-drives/hatch_build.py", package / "hatch_build.py")
+    shutil.copy2(f"src/{package_name}/hatch_build.py", package / "hatch_build.py")
     (repository / "scripts").mkdir()
     (repository / "scripts" / "hatch_build.py").write_text(
         "def get_metadata_hook():\n    return 'declared'\n", encoding="utf-8"
@@ -1714,7 +1721,7 @@ def test_checkout_runs_only_the_hook_its_own_pyproject_names(
         f"[tool.hatch.build.targets.sdist]\nforce-include = {{ {declared} }}\n", encoding="utf-8"
     )
     (repository / "src" / "pyproject.toml").write_text(
-        '[tool.uv.workspace]\nmembers = ["vercel-drives"]\n', encoding="utf-8"
+        f'[tool.uv.workspace]\nmembers = ["{package_name}"]\n', encoding="utf-8"
     )
     planted = repository / "src" / "scripts" / "hatch_build.py"
     planted.parent.mkdir()
