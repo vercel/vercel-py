@@ -1331,10 +1331,7 @@ class SandboxRuntimeSession(RuntimeSessionHandleBase):
 
         Args:
             expiration: Snapshot lifetime, or zero to disable expiration.
-            stop: Whether taking the snapshot stops the session, which is
-                the default. With ``False`` the session keeps running.
-                Writes pause briefly while its disk is copied, and later
-                writes are not in the snapshot.
+            stop: Whether the snapshot stops the session. It does by default.
 
         Returns:
             A handle for the created snapshot.
@@ -1861,9 +1858,7 @@ class Sandbox(SandboxHandleBase[SandboxRuntimeSession]):
     ) -> Snapshot:
         """Create a filesystem snapshot from the current session.
 
-        By default, taking the snapshot stops the session. Pass
-        ``stop=False`` to keep the session running. Writes pause briefly
-        while its disk is copied, and later writes are not in the snapshot.
+        The snapshot stops the session unless ``stop=False``.
         """
         parsed_expiration = _parse_snapshot_expiration(expiration)
 

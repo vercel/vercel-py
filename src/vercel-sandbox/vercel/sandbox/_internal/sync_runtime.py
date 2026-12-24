@@ -1399,9 +1399,7 @@ class SyncSandboxRuntimeSession(RuntimeSessionHandleBase):
     ) -> SyncSnapshot:
         """Create a filesystem snapshot from this session.
 
-        By default, taking the snapshot stops the session. Pass
-        ``stop=False`` to keep the session running. Writes pause briefly
-        while its disk is copied, and later writes are not in the snapshot.
+        The snapshot stops the session unless ``stop=False``.
         """
         result = iter_coroutine(
             self._service.create_snapshot(
@@ -1994,9 +1992,7 @@ class SyncSandbox(SandboxHandleBase[SyncSandboxRuntimeSession]):
     ) -> SyncSnapshot:
         """Create a filesystem snapshot from the current session.
 
-        By default, taking the snapshot stops the session. Pass
-        ``stop=False`` to keep the session running. Writes pause briefly
-        while its disk is copied, and later writes are not in the snapshot.
+        The snapshot stops the session unless ``stop=False``.
         """
         parsed_expiration = _parse_snapshot_expiration(expiration)
 

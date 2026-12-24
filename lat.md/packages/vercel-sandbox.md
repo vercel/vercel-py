@@ -86,11 +86,9 @@ Sandboxes can be created from a runtime, image, Git repository, tarball, or snap
 
 ### Snapshots
 
-`snapshot()` stops the session it captures unless the caller passes `stop=False`, which leaves the session running.
+`snapshot()` stops the session it captures unless the caller passes `stop=False`.
 
-[[src/vercel-sandbox/vercel/sandbox/_internal/async_runtime.py#Sandbox#snapshot]], [[src/vercel-sandbox/vercel/sandbox/_internal/async_runtime.py#SandboxRuntimeSession#snapshot]], and their sync mirrors send `stop` in the snapshot request only when the caller passes it, and the API stops the session when it is omitted. With `stop=False`, writes pause briefly while the session's disk is copied, and later writes are not in the snapshot. [[src/vercel-sandbox/tests/test_sandbox_public_flow.py#test_snapshot_sends_stop_when_given|Request tests]] cover all four methods.
-
-While one `stop=False` snapshot is in progress, the API refuses another with HTTP 422 `sandbox_snapshotting`. Resuming returns the same session, so `Sandbox.snapshot()` raises the refusal without replaying the snapshot ([[src/vercel-sandbox/tests/test_sandbox_public_flow.py#test_snapshot_refused_on_a_running_session_is_not_replayed|refusal test]]).
+[[src/vercel-sandbox/vercel/sandbox/_internal/async_runtime.py#Sandbox#snapshot]], [[src/vercel-sandbox/vercel/sandbox/_internal/async_runtime.py#SandboxRuntimeSession#snapshot]], and their sync mirrors send `stop` in the snapshot request only when the caller passes it ([[src/vercel-sandbox/tests/test_sandbox_public_flow.py#test_snapshot_sends_stop_when_given|request tests]]). While one `stop=False` snapshot is in progress, the API refuses another with HTTP 422 `sandbox_snapshotting`, which `Sandbox.snapshot()` raises without a replay ([[src/vercel-sandbox/tests/test_sandbox_public_flow.py#test_snapshot_refused_on_a_running_session_is_not_replayed|refusal test]]).
 
 ### Lifecycle webhook settings
 

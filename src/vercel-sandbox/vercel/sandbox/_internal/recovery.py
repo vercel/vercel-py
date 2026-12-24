@@ -96,9 +96,7 @@ async def execute_with_sandbox_recovery(
     ``can_replay`` is checked after a lifecycle failure; when it returns
     false the failure is raised instead, for operations that must not run
     twice once they have taken effect. The failure is also raised when the
-    resume returns the same session, which is then still running. A snapshot
-    that keeps its session running fails this way while another is in
-    progress.
+    resume returns the same session, which is then still running.
     """
     session_id = coordinator._capture_recovery_session_id()
     try:
