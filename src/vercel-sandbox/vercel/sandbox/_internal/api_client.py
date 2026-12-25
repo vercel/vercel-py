@@ -334,6 +334,7 @@ class _QuerySnapshotsRequest(_QuerySessionsRequest):
 
 class _CreateSnapshotRequest(_ApiRequestModel):
     expiration: SnapshotExpiration | None = None
+    stop: bool | None = None
 
     @field_serializer("expiration")
     def _serialize_duration(self, value: SnapshotExpiration | None) -> int | None:
@@ -1591,11 +1592,12 @@ class SandboxApiClient:
         *,
         session_id: str,
         expiration: SnapshotExpiration | None = None,
+        stop: bool | None = None,
     ) -> SnapshotSessionState:
         credentials = await self._credentials_factory()
         body: JSONValue | None = None
-        if expiration is not None:
-            request = _CreateSnapshotRequest(expiration=expiration)
+        if expiration is not None or stop is not None:
+            request = _CreateSnapshotRequest(expiration=expiration, stop=stop)
             body = request.to_api_dict()
         data = await self._request_json(
             "POST",

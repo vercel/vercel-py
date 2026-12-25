@@ -693,10 +693,16 @@ class SandboxService:
         )
 
     async def create_snapshot(
-        self, *, session_id: str, expiration: SnapshotExpiration | None = None
+        self,
+        *,
+        session_id: str,
+        expiration: SnapshotExpiration | None = None,
+        stop: bool | None = None,
     ) -> SnapshotSessionState:
         self._ensure_open()
-        return await self._api_client.create_snapshot(session_id=session_id, expiration=expiration)
+        return await self._api_client.create_snapshot(
+            session_id=session_id, expiration=expiration, stop=stop
+        )
 
     async def query_snapshots_page(
         self,

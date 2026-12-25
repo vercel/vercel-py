@@ -1394,11 +1394,16 @@ class SyncSandboxRuntimeSession(RuntimeSessionHandleBase):
         self._apply_payload_with_parent(payload)
         return self
 
-    def snapshot(self, *, expiration: SnapshotExpirationInput = None) -> SyncSnapshot:
-        """Create a filesystem snapshot from this session."""
+    def snapshot(
+        self, *, expiration: SnapshotExpirationInput = None, stop: bool | None = None
+    ) -> SyncSnapshot:
+        """Create a filesystem snapshot from this session.
+
+        The snapshot stops the session unless ``stop=False``.
+        """
         result = iter_coroutine(
             self._service.create_snapshot(
-                session_id=self.id, expiration=_parse_snapshot_expiration(expiration)
+                session_id=self.id, expiration=_parse_snapshot_expiration(expiration), stop=stop
             )
         )
         self._apply_payload(result.session)
@@ -1982,14 +1987,20 @@ class SyncSandbox(SandboxHandleBase[SyncSandboxRuntimeSession]):
         target_id, payload = iter_coroutine(execute_with_sandbox_recovery(update, coordinator=self))
         return self._apply_current_session_payload_if_current(payload, target_id)
 
-    def snapshot(self, *, expiration: SnapshotExpirationInput = None) -> SyncSnapshot:
-        """Create a filesystem snapshot from the current session."""
+    def snapshot(
+        self, *, expiration: SnapshotExpirationInput = None, stop: bool | None = None
+    ) -> SyncSnapshot:
+        """Create a filesystem snapshot from the current session.
+
+        The snapshot stops the session unless ``stop=False``.
+        """
         parsed_expiration = _parse_snapshot_expiration(expiration)
 
         async def create(session_id: str) -> tuple[str, SnapshotSessionState]:
             result = await self._service.create_snapshot(
                 session_id=session_id,
                 expiration=parsed_expiration,
+                stop=stop,
             )
             return session_id, result
 

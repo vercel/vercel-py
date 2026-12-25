@@ -95,7 +95,8 @@ async def execute_with_sandbox_recovery(
     request. A replay failure is never eligible for another recovery cycle.
     ``can_replay`` is checked after a lifecycle failure; when it returns
     false the failure is raised instead, for operations that must not run
-    twice once they have taken effect.
+    twice once they have taken effect. The failure is also raised when the
+    resume returns the same session, which is then still running.
     """
     session_id = coordinator._capture_recovery_session_id()
     try:
@@ -106,4 +107,7 @@ async def execute_with_sandbox_recovery(
         if can_replay is not None and not can_replay():
             raise
         await coordinator._await_shared_resume()
-    return await operation(coordinator._capture_recovery_session_id())
+        resumed_session_id = coordinator._capture_recovery_session_id()
+        if resumed_session_id == session_id:
+            raise
+    return await operation(resumed_session_id)

@@ -1324,17 +1324,20 @@ class SandboxRuntimeSession(RuntimeSessionHandleBase):
         self._apply_payload_with_parent(payload)
         return self
 
-    async def snapshot(self, *, expiration: SnapshotExpirationInput = None) -> Snapshot:
+    async def snapshot(
+        self, *, expiration: SnapshotExpirationInput = None, stop: bool | None = None
+    ) -> Snapshot:
         """Create a filesystem snapshot from this session.
 
         Args:
             expiration: Snapshot lifetime, or zero to disable expiration.
+            stop: Whether the snapshot stops the session. It does by default.
 
         Returns:
             A handle for the created snapshot.
         """
         result = await self._service.create_snapshot(
-            session_id=self.id, expiration=_parse_snapshot_expiration(expiration)
+            session_id=self.id, expiration=_parse_snapshot_expiration(expiration), stop=stop
         )
         self._apply_payload(result.session)
         return Snapshot(payload=result.snapshot, service=self._service)
@@ -1850,14 +1853,20 @@ class Sandbox(SandboxHandleBase[SandboxRuntimeSession]):
         target_id, payload = await execute_with_sandbox_recovery(update, coordinator=self)
         return self._apply_current_session_payload_if_current(payload, target_id)
 
-    async def snapshot(self, *, expiration: SnapshotExpirationInput = None) -> Snapshot:
-        """Create a filesystem snapshot from the current session."""
+    async def snapshot(
+        self, *, expiration: SnapshotExpirationInput = None, stop: bool | None = None
+    ) -> Snapshot:
+        """Create a filesystem snapshot from the current session.
+
+        The snapshot stops the session unless ``stop=False``.
+        """
         parsed_expiration = _parse_snapshot_expiration(expiration)
 
         async def create(session_id: str) -> tuple[str, SnapshotSessionState]:
             result = await self._service.create_snapshot(
                 session_id=session_id,
                 expiration=parsed_expiration,
+                stop=stop,
             )
             return session_id, result
 

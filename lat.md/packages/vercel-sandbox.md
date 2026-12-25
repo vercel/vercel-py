@@ -84,6 +84,12 @@ Operations through a `Sandbox` handle that fail because the sandbox is stopped, 
 
 Sandboxes can be created from a runtime, image, Git repository, tarball, or snapshot. Forking copies a named sandbox's configuration and current snapshot, but never its drive mounts.
 
+### Snapshots
+
+`snapshot()` stops the session it captures unless the caller passes `stop=False`.
+
+[[src/vercel-sandbox/vercel/sandbox/_internal/async_runtime.py#Sandbox#snapshot]], [[src/vercel-sandbox/vercel/sandbox/_internal/async_runtime.py#SandboxRuntimeSession#snapshot]], and their sync mirrors send `stop` in the snapshot request only when the caller passes it ([[src/vercel-sandbox/tests/test_sandbox_public_flow.py#test_snapshot_sends_stop_when_given|request tests]]). While one `stop=False` snapshot is in progress, the API refuses another with HTTP 422 `sandbox_snapshotting`, which `Sandbox.snapshot()` raises without a replay ([[src/vercel-sandbox/tests/test_sandbox_public_flow.py#test_snapshot_refused_on_a_running_session_is_not_replayed|refusal test]]).
+
 ### Lifecycle webhook settings
 
 The service delivers `sandbox.session.started`, `stopped`, and `expiring` team webhooks itself; the SDK only carries the related sandbox and session fields.
