@@ -20,6 +20,12 @@ Correlation IDs are assigned by position, so the body must issue the same operat
 
 Step failures retry up to `max_retries`. [[src/vercel-workflow/vercel/workflow/_internal/errors.py#FatalError]] fails the step immediately, and [[src/vercel-workflow/vercel/workflow/_internal/errors.py#RetryableError]] retries after a chosen delay.
 
+### Wait replay deadlines
+
+A pending sleep retains its original recorded deadline across replay, including when its wake-up is delivered early.
+
+[[src/vercel-workflow/vercel/workflow/_internal/runtime.py#WorkflowOrchestratorContext#_replay_next_event]] restores the deadline from the wait creation event so [[src/vercel-workflow/vercel/workflow/_internal/runtime.py#_wait_continuation_dispatch]] selects a delay and deduplication key from the remaining time. [[src/vercel-workflow/tests/unit/test_workflow_wait_replay.py#test_wait_replay_preserves_recorded_deadline]] verifies early delivery and completion for ordinary and chained waits.
+
 ### Step dispatch recovery
 
 Replay dispatches steps with no recorded start even when their creation event already exists, recovering a lost creation response or failed queue send.

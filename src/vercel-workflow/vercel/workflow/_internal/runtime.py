@@ -1374,7 +1374,12 @@ class WorkflowOrchestratorContext:
                     assert isinstance(hook, Cancellation)
 
             case w.WaitCreatedEvent():
-                self.suspensions[event.correlation_id].has_created_event = True
+                wait = self.suspensions[event.correlation_id]
+                assert isinstance(wait, Wait)
+                wait.has_created_event = True
+                # Relative sleeps are evaluated again on replay. Schedule the
+                # continuation against the original persisted deadline instead.
+                wait.resume_at = event.event_data.resume_at
 
             case w.AttrSetEvent(
                 correlation_id=str() as attr_id,
