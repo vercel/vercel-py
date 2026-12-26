@@ -28,7 +28,7 @@ A token is exchanged for one with another audience when a service only accepts t
 
 [[src/vercel-oidc/vercel/oidc/exchange.py#exchange_vercel_oidc_token]] posts the token and the audience to [[src/vercel-oidc/vercel/oidc/exchange.py#EXCHANGE_URL]] and returns an [[src/vercel-oidc/vercel/oidc/types.py#ExchangedToken]]. Its expiry is the one the endpoint reports, or else the `exp` claim of the new token, or else unknown. A refusal raises [[src/vercel-oidc/vercel/oidc/token.py#VercelOidcTokenError]] with the HTTP status and the reason the endpoint gave.
 
-Unlike the TypeScript `exchangeVercelOidcToken`, it keeps no cache: every call sends a request, and the caller keeps the result until it expires. Redirects are not followed, because a redirect would send the token in the request body to another URL.
+Unlike the TypeScript `exchangeVercelOidcToken`, it keeps no cache: every call sends a request, and the caller keeps the result until it expires, as [[vercel-cache#Workload identity]] does. Redirects are not followed, because a redirect would send the token in the request body to another URL.
 
 ## Verification
 
