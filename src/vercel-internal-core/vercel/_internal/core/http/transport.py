@@ -679,6 +679,8 @@ class _AsyncStreamingResponse(StreamingResponse):
         if not response.is_closed and isinstance(response.stream, httpx.AsyncByteStream):
             response.stream = _AsyncResponseStream(response.stream)
         self._iterator = response.aiter_bytes(chunk_size)
+        self._chunk_size = chunk_size
+        self._pending: bytes | None = None
         self._closed = False
 
     def _check_close_cancellation(self) -> None:
@@ -695,16 +697,31 @@ class _AsyncStreamingResponse(StreamingResponse):
     async def __anext__(self) -> bytes:
         if self._closed:
             raise StopAsyncIteration
-        try:
-            item = await anext(self._iterator)
-        except StopAsyncIteration:
-            await self.aclose()
-            self._check_eof()
-            raise
-        except BaseException:
-            with anyio.CancelScope(shield=True):
+        if self._pending is not None:
+            item, self._pending = self._pending, None
+        else:
+            try:
+                item = await anext(self._iterator)
+            except StopAsyncIteration:
                 await self.aclose()
-            raise
+                self._check_eof()
+                raise
+            except BaseException:
+                with anyio.CancelScope(shield=True):
+                    await self.aclose()
+                raise
+        if self._chunk_size is not None and len(item) < self._chunk_size:
+            # A short chunk is the buffered tail; httpx2 may not have closed
+            # the underlying stream yet. Drive it to EOF so a cancellation
+            # stored during that close is seen before the tail is returned.
+            try:
+                self._pending = await anext(self._iterator)
+            except StopAsyncIteration:
+                pass
+            except BaseException:
+                with anyio.CancelScope(shield=True):
+                    await self.aclose()
+                raise
         self._check_close_cancellation()
         return item
 
