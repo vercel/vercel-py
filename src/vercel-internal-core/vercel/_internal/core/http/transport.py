@@ -681,11 +681,22 @@ class _AsyncStreamingResponse(StreamingResponse):
         self._iterator = response.aiter_bytes(chunk_size)
         self._closed = False
 
+    def _check_close_cancellation(self) -> None:
+        # A cancel/timeout during the shielded close is stored on the stream.
+        # Surface it before returning the final buffered item. Other cleanup
+        # errors keep the existing behavior of being reported only at EOF.
+        stream = self.response.stream
+        if (
+            isinstance(stream, _AsyncResponseStream)
+            and isinstance(stream.close_error, anyio.get_cancelled_exc_class())
+        ):
+            raise stream.close_error
+
     async def __anext__(self) -> bytes:
         if self._closed:
             raise StopAsyncIteration
         try:
-            return await anext(self._iterator)
+            item = await anext(self._iterator)
         except StopAsyncIteration:
             await self.aclose()
             self._check_eof()
@@ -694,16 +705,20 @@ class _AsyncStreamingResponse(StreamingResponse):
             with anyio.CancelScope(shield=True):
                 await self.aclose()
             raise
+        self._check_close_cancellation()
+        return item
 
     async def aiter_lines(self) -> AsyncIterator[str]:
         try:
             lines = self.response.aiter_lines()
             while not self._closed:
                 try:
-                    yield await anext(lines)
+                    line = await anext(lines)
                 except StopAsyncIteration:
                     self._check_eof()
                     return
+                self._check_close_cancellation()
+                yield line
         finally:
             with anyio.CancelScope(shield=True):
                 await self.aclose()
