@@ -332,7 +332,12 @@ def _get_cli_oidc_or_legacy_bearer(project: ProjectInfo) -> VercelTokenResponse 
         return _get_cli_oidc_token(project)
     except _CliUnavailableError:
         data_dir = get_vercel_data_dir()
-        if not requires_cli_login(data_dir) and (auth_token := get_vercel_cli_token(data_dir)):
+        try:
+            cli_login_required = requires_cli_login(data_dir)
+        except (OSError, ValueError):
+            # An unusable config cannot confirm a file-backed login, so keep the CLI error.
+            cli_login_required = True
+        if not cli_login_required and (auth_token := get_vercel_cli_token(data_dir)):
             return auth_token
         raise
 
