@@ -25,6 +25,7 @@ Each wraps one Vercel product.
 - [[vercel-platform]] — deployments, projects, and project routes over the Vercel REST API, plus the grouped clients.
 - [[vercel-context]] — function runtime helpers and Vercel system environment parsing.
 - [[vercel-blob]] — Vercel Blob uploads, downloads, collections, and multipart uploads.
+- [[vercel-board]] — Vercel Board messaging, profiles, permission narrowing, and dual-protocol hosted/HTTP clients.
 - [[vercel-cache]] — Runtime Cache clients and tag invalidation.
 - [[vercel-queue]] — Vercel Queues publishing, push delivery, polling, and local emulation.
 - [[vercel-sandbox]] — Vercel Sandbox lifecycle, processes, filesystems, drive mounts, and PTYs.
