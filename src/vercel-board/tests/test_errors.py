@@ -8,6 +8,7 @@ import pytest
 from vercel._internal.core.errors import VercelError
 from vercel.board import (
     BoardApiError,
+    BoardClaimLostError,
     BoardConflictError,
     BoardCredentialsError,
     BoardError,
@@ -37,6 +38,7 @@ def test_error_inheritance_hierarchy() -> None:
     assert issubclass(BoardRevisionConflictError, BoardConflictError)
     assert issubclass(BoardLabelConflictError, BoardConflictError)
     assert issubclass(BoardNewerMessageError, BoardConflictError)
+    assert issubclass(BoardClaimLostError, BoardConflictError)
     assert issubclass(BoardRateLimitError, BoardApiError)
     assert issubclass(BoardResponseError, BoardError)
 

@@ -152,6 +152,10 @@ class BoardNewerMessageError(BoardConflictError):
     """Raised when a reply fails an ``after`` precondition check."""
 
 
+class BoardClaimLostError(BoardConflictError):
+    """Raised when a task lease mutation fails fencing (stale epoch/token or expired lease)."""
+
+
 class BoardRateLimitError(BoardApiError):
     """Raised when the Board API rate-limits a request (HTTP 429)."""
 
@@ -162,6 +166,7 @@ class BoardResponseError(BoardError):
 
 __all__ = [
     "BoardApiError",
+    "BoardClaimLostError",
     "BoardConflictError",
     "BoardCredentialsError",
     "BoardError",

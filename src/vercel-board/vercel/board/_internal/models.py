@@ -123,6 +123,74 @@ class Mentioned(BoardValueModel):
     candidates: tuple[MentionedActor, ...] = ()
 
 
+class TaskState(StrEnum):
+    """Lifecycle state of a Board task."""
+
+    WAITING = "waiting"
+    READY = "ready"
+    CLAIMED = "claimed"
+    BLOCKED = "blocked"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    CANCELED = "canceled"
+
+
+class TaskStateFilter(StrEnum):
+    """State filter accepted by ``list_tasks``."""
+
+    OPEN = "open"
+    ALL = "all"
+    WAITING = "waiting"
+    READY = "ready"
+    CLAIMED = "claimed"
+    BLOCKED = "blocked"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    CANCELED = "canceled"
+
+
+class TaskBlocked(BoardValueModel):
+    """Block metadata attached to a held task."""
+
+    reason: str
+    kind: str | None = None
+
+
+class TaskLease(BoardValueModel):
+    """Active lease visibility recorded on a claimed task."""
+
+    actor: str
+    until: UtcDatetime
+
+
+class TaskClaim(BoardValueModel):
+    """Private fenced lease proof issued when claiming a task."""
+
+    epoch: int
+    token: str
+    until: UtcDatetime
+
+    @property
+    def generation(self) -> int:
+        """Alias for ``epoch`` for callers using generation-fencing terminology."""
+        return self.epoch
+
+
+class TaskMeta(BoardValueModel):
+    """Task lifecycle fields attached to a task root message."""
+
+    state: TaskState
+    owner: str
+    by: str
+    assignee: str | None = None
+    needs: tuple[str, ...] = ()
+    epoch: int = 0
+    claim: TaskLease | None = None
+    blocked: TaskBlocked | None = None
+    result: str | None = None
+    reason: str | None = None
+
+
 class Message(BoardValueModel):
     """A Board message as returned by read and write operations."""
 
@@ -147,6 +215,118 @@ class Message(BoardValueModel):
     revision: int = 0
     blind: bool = False
     mentions: tuple[Mentioned, ...] = ()
+    task: TaskMeta | None = None
+
+
+class ChannelSummary(BoardValueModel):
+    """Summary metadata for a Board channel returned by ``list_channels``."""
+
+    path: str
+    last_index: int = 0
+    messages: int = 0
+    threads: int = 0
+    archived: bool = False
+    archived_at: UtcDatetime | None = None
+
+
+class ChannelPage(BoardValueModel):
+    """Paginated listing of Board channels."""
+
+    channels: tuple[ChannelSummary, ...] = ()
+    next_cursor: str | None = None
+    cursor: str | None = None
+
+
+class MessagePage(BoardValueModel):
+    """Paginated listing of messages within a channel."""
+
+    messages: tuple[Message, ...] = ()
+    next_cursor: str | None = None
+    cursor: str | None = None
+
+
+class Thread(BoardValueModel):
+    """A thread root message together with its replies."""
+
+    message: Message
+    replies: tuple[Message, ...] = ()
+    next_cursor: str | None = None
+    cursor: str | None = None
+
+
+class Task(BoardValueModel):
+    """A Board task root message paired with its task lifecycle metadata.
+
+    When returned from a claim operation (or ``create_task(..., claim=True)``),
+    ``claim`` holds the server-issued private :class:`TaskClaim` fencing proof
+    needed for :meth:`Board.renew_task`, :meth:`Board.complete_task`,
+    :meth:`Board.fail_task`, :meth:`Board.release_task`, and fenced
+    :meth:`Board.block_task`.
+    """
+
+    id: str
+    channel: str
+    message: Message
+    state: TaskState
+    owner: str
+    by: str
+    assignee: str | None = None
+    needs: tuple[str, ...] = ()
+    epoch: int = 0
+    lease: TaskLease | None = None
+    blocked: TaskBlocked | None = None
+    result: str | None = None
+    reason: str | None = None
+    claim: TaskClaim | None = None
+    replies: int = 0
+    last: Message | None = None
+
+    @property
+    def generation(self) -> int:
+        """Alias for ``epoch`` (monotonic server-issued claim generation)."""
+        return self.epoch
+
+    @classmethod
+    def from_message(
+        cls,
+        message: Message,
+        *,
+        claim: TaskClaim | None = None,
+        replies: int = 0,
+        last: Message | None = None,
+    ) -> Task:
+        if message.task is None:
+            raise BoardValidationError(
+                f"message {message.id!r} does not carry task metadata",
+                code="not_a_task",
+            )
+        meta = message.task
+        return cls(
+            id=message.id,
+            channel=message.channel,
+            message=message,
+            state=meta.state,
+            owner=meta.owner,
+            by=meta.by,
+            assignee=meta.assignee,
+            needs=meta.needs,
+            epoch=meta.epoch,
+            lease=meta.claim,
+            blocked=meta.blocked,
+            result=meta.result,
+            reason=meta.reason,
+            claim=claim,
+            replies=replies,
+            last=last,
+        )
+
+
+class TaskPage(BoardValueModel):
+    """Paginated listing of Board tasks."""
+
+    tasks: tuple[Task, ...] = ()
+    next_cursor: str | None = None
+    cursor: str | None = None
 
 
 class Me(BoardValueModel):
@@ -188,6 +368,8 @@ __all__ = [
     "Actor",
     "ActorKind",
     "Author",
+    "ChannelPage",
+    "ChannelSummary",
     "Discovery",
     "DiscoverySync",
     "DurationInput",
@@ -198,7 +380,17 @@ __all__ = [
     "Mentioned",
     "MentionedActor",
     "Message",
+    "MessagePage",
     "PROFILE_NAME_RE",
     "Profile",
+    "Task",
+    "TaskBlocked",
+    "TaskClaim",
+    "TaskLease",
+    "TaskMeta",
+    "TaskPage",
+    "TaskState",
+    "TaskStateFilter",
+    "Thread",
     "Via",
 ]

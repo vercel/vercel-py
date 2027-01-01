@@ -76,6 +76,22 @@ def test_board_factory_and_handle_method_parity() -> None:
         "react",
         "label",
         "get_posted",
+        "list_channels",
+        "read_channel",
+        "read_thread",
+        "create_task",
+        "list_tasks",
+        "get_task",
+        "claim_task",
+        "renew_task",
+        "complete_task",
+        "fail_task",
+        "cancel_task",
+        "release_task",
+        "block_task",
+        "unblock_task",
+        "reopen_task",
+        "set_task_needs",
     } <= async_methods
 
     for method in sorted(async_methods):

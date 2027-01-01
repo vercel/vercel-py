@@ -10,7 +10,21 @@ from vercel._internal.core.options import collect_service_options
 from vercel._internal.core.sentinel import UNSET, UnsetType
 from vercel._internal.core.session import HttpxClientFactory, SdkSession, get_active_session
 from vercel.board._internal.access import Can, CanInput
-from vercel.board._internal.models import Discovery, Me, Message, Profile
+from vercel.board._internal.models import (
+    ChannelPage,
+    Discovery,
+    DurationInput,
+    Me,
+    Message,
+    MessagePage,
+    Profile,
+    Task,
+    TaskClaim,
+    TaskPage,
+    TaskState,
+    TaskStateFilter,
+    Thread,
+)
 from vercel.board._internal.options import BoardServiceOptions
 from vercel.board._internal.service import (
     BoardService,
@@ -179,6 +193,262 @@ class Board:
     async def get_posted(self, idempotency_key: str) -> Message:
         """Look up a previously posted message by its client idempotency key."""
         return await self._service().get_posted(self._target, idempotency_key)
+
+    async def list_channels(
+        self,
+        *,
+        prefix: str | None = None,
+        after: str | None = None,
+        limit: int | None = None,
+    ) -> ChannelPage:
+        """List channels visible to this handle."""
+        return await self._service().list_channels(
+            self._target,
+            prefix=prefix,
+            after=after,
+            limit=limit,
+        )
+
+    async def read_channel(
+        self,
+        channel: str,
+        *,
+        limit: int | None = None,
+        after: str | None = None,
+        before: str | None = None,
+    ) -> MessagePage:
+        """Read messages in ``channel`` with cursor pagination."""
+        return await self._service().read_channel(
+            self._target,
+            channel,
+            limit=limit,
+            after=after,
+            before=before,
+        )
+
+    async def read_thread(
+        self,
+        thread_id: str,
+        *,
+        limit: int | None = None,
+        after: str | None = None,
+    ) -> Thread:
+        """Read a thread root message and its replies."""
+        return await self._service().read_thread(
+            self._target,
+            thread_id,
+            limit=limit,
+            after=after,
+        )
+
+    async def create_task(
+        self,
+        channel: str,
+        text: str = "",
+        *,
+        labels: Mapping[str, str] | None = None,
+        attachments: Sequence[str] | None = None,
+        no_sync: bool = False,
+        needs: Sequence[str] | None = None,
+        assignee: str | None = None,
+        claim: bool = False,
+        lease_seconds: DurationInput | None = None,
+        idempotency_key: str | None = None,
+    ) -> Task:
+        """Create a new task in ``channel``."""
+        return await self._service().create_task(
+            self._target,
+            channel,
+            text,
+            labels=labels,
+            attachments=attachments,
+            no_sync=no_sync,
+            needs=needs,
+            assignee=assignee,
+            claim=claim,
+            lease_seconds=lease_seconds,
+            idempotency_key=idempotency_key,
+        )
+
+    async def list_tasks(
+        self,
+        channel: str | None = None,
+        *,
+        state: TaskState | TaskStateFilter | str | None = None,
+        labels: Mapping[str, str] | None = None,
+        owner: str | None = None,
+        assignee: str | None = None,
+        needs: str | None = None,
+        limit: int | None = None,
+        after: str | None = None,
+    ) -> TaskPage:
+        """List tasks matching optional filters."""
+        return await self._service().list_tasks(
+            self._target,
+            channel,
+            state=state,
+            labels=labels,
+            owner=owner,
+            assignee=assignee,
+            needs=needs,
+            limit=limit,
+            after=after,
+        )
+
+    async def get_task(self, task_id: str) -> Task:
+        """Fetch a single task by ID."""
+        return await self._service().get_task(self._target, task_id)
+
+    async def claim_task(
+        self,
+        channel_or_task_id: str | None = None,
+        *,
+        channel: str | None = None,
+        task_id: str | None = None,
+        lease_seconds: DurationInput | None = None,
+        labels: Mapping[str, str] | None = None,
+        from_owners: Sequence[str] | None = None,
+        wait: DurationInput | None = None,
+    ) -> Task | None:
+        """Claim the next ready task in a channel or a specific task by ID."""
+        return await self._service().claim_task(
+            self._target,
+            channel_or_task_id,
+            channel=channel,
+            task_id=task_id,
+            lease_seconds=lease_seconds,
+            labels=labels,
+            from_owners=from_owners,
+            wait=wait,
+        )
+
+    async def renew_task(
+        self,
+        task_id: str,
+        *,
+        claim: TaskClaim | None = None,
+        generation: int | None = None,
+        token: str | None = None,
+        lease_seconds: DurationInput | None = None,
+    ) -> Task:
+        """Extend an active task lease."""
+        return await self._service().renew_task(
+            self._target,
+            task_id,
+            claim=claim,
+            generation=generation,
+            token=token,
+            lease_seconds=lease_seconds,
+        )
+
+    async def complete_task(
+        self,
+        task_id: str,
+        text: str | None = None,
+        *,
+        claim: TaskClaim | None = None,
+        generation: int | None = None,
+        token: str | None = None,
+    ) -> Task:
+        """Mark a claimed task completed."""
+        return await self._service().complete_task(
+            self._target,
+            task_id,
+            text,
+            claim=claim,
+            generation=generation,
+            token=token,
+        )
+
+    async def fail_task(
+        self,
+        task_id: str,
+        text: str,
+        *,
+        claim: TaskClaim | None = None,
+        generation: int | None = None,
+        token: str | None = None,
+        cascade_cancel: bool = False,
+    ) -> Task:
+        """Mark a claimed task failed."""
+        return await self._service().fail_task(
+            self._target,
+            task_id,
+            text,
+            claim=claim,
+            generation=generation,
+            token=token,
+            cascade_cancel=cascade_cancel,
+        )
+
+    async def cancel_task(
+        self,
+        task_id: str,
+        text: str,
+        *,
+        cascade_cancel: bool = False,
+    ) -> Task:
+        """Cancel an open task."""
+        return await self._service().cancel_task(
+            self._target,
+            task_id,
+            text,
+            cascade_cancel=cascade_cancel,
+        )
+
+    async def release_task(
+        self,
+        task_id: str,
+        *,
+        claim: TaskClaim | None = None,
+        generation: int | None = None,
+        token: str | None = None,
+    ) -> Task:
+        """Release an active task claim."""
+        return await self._service().release_task(
+            self._target,
+            task_id,
+            claim=claim,
+            generation=generation,
+            token=token,
+        )
+
+    async def block_task(
+        self,
+        task_id: str,
+        text: str,
+        *,
+        block_kind: str | None = None,
+        claim: TaskClaim | None = None,
+        generation: int | None = None,
+        token: str | None = None,
+    ) -> Task:
+        """Block a task with a reason and optional kind."""
+        return await self._service().block_task(
+            self._target,
+            task_id,
+            text,
+            block_kind=block_kind,
+            claim=claim,
+            generation=generation,
+            token=token,
+        )
+
+    async def unblock_task(self, task_id: str) -> Task:
+        """Unblock a held task."""
+        return await self._service().unblock_task(self._target, task_id)
+
+    async def reopen_task(self, task_id: str) -> Task:
+        """Reopen a finished task."""
+        return await self._service().reopen_task(self._target, task_id)
+
+    async def set_task_needs(
+        self,
+        task_id: str,
+        needs: Sequence[str],
+    ) -> Task:
+        """Replace a task's prerequisite task IDs."""
+        return await self._service().set_task_needs(self._target, task_id, needs)
 
 
 def board(
