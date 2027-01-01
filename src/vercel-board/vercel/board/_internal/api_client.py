@@ -13,6 +13,7 @@ import os
 import platform
 import random
 import re
+import secrets
 import sys
 import time
 import unicodedata
@@ -38,6 +39,7 @@ from vercel._internal.core.time import from_epoch_ms, from_epoch_seconds
 from vercel.board._internal.access import PERMISSIONS, Can, Permission
 from vercel.board._internal.errors import (
     BoardApiError,
+    BoardClaimLostError,
     BoardConflictError,
     BoardCredentialsError,
     BoardError,
@@ -55,6 +57,8 @@ from vercel.board._internal.models import (
     Actor,
     ActorKind,
     Author,
+    ChannelPage,
+    ChannelSummary,
     Discovery,
     DiscoverySync,
     Link,
@@ -64,7 +68,16 @@ from vercel.board._internal.models import (
     Mentioned,
     MentionedActor,
     Message,
+    MessagePage,
     Profile,
+    Task,
+    TaskBlocked,
+    TaskClaim,
+    TaskLease,
+    TaskMeta,
+    TaskPage,
+    TaskState,
+    Thread,
     Via,
 )
 from vercel.board._internal.options import (
@@ -252,6 +265,159 @@ class _ApiLabelMessageRequest(_WireRequestModel):
     set: dict[str, str] | None = None
     unset: list[str] | None = None
     if_labels: dict[str, str | None] | None = Field(default=None, serialization_alias="if")
+
+
+class _HttpCreateTaskRequest(_WireRequestModel):
+    channel: str | None = None
+    re: str | None = None
+    text: str | None = None
+    labels: dict[str, str] | None = None
+    attachments: list[str] | None = None
+    no_sync: Literal[True] | None = Field(default=None, serialization_alias="noSync")
+    needs: list[str] | None = None
+    assignee: str | None = Field(default=None, serialization_alias="for")
+    claim: Literal[True] | None = None
+    lease: float | None = None
+    token: str | None = None
+    id: str | None = None
+
+
+class _HttpClaimReadyTaskRequest(_WireRequestModel):
+    channel: str
+    label: dict[str, str] | None = None
+    from_owners: list[str] | None = Field(default=None, serialization_alias="from")
+    lease: float | None = None
+    wait: float | None = None
+    token: str | None = None
+
+
+class _HttpClaimTaskRequest(_WireRequestModel):
+    lease: float | None = None
+    token: str | None = None
+
+
+class _HttpRenewTaskRequest(_WireRequestModel):
+    epoch: int
+    token: str
+    lease: float | None = None
+
+
+class _HttpCompleteTaskRequest(_WireRequestModel):
+    epoch: int
+    token: str
+    result: str | None = None
+
+
+class _HttpFailTaskRequest(_WireRequestModel):
+    epoch: int
+    token: str
+    reason: str
+    cascade_cancel: Literal[True] | None = Field(default=None, serialization_alias="cascadeCancel")
+
+
+class _HttpCancelTaskRequest(_WireRequestModel):
+    reason: str
+    cascade_cancel: Literal[True] | None = Field(default=None, serialization_alias="cascadeCancel")
+
+
+class _HttpReleaseTaskRequest(_WireRequestModel):
+    epoch: int
+    token: str
+
+
+class _HttpBlockTaskRequest(_WireRequestModel):
+    reason: str
+    kind: str | None = None
+    epoch: int | None = None
+    token: str | None = None
+
+
+class _HttpSetTaskNeedsRequest(_WireRequestModel):
+    needs: list[str]
+
+
+class _ApiClaimInitRequest(_WireRequestModel):
+    lease_seconds: float = Field(serialization_alias="leaseSeconds")
+    claim_token: str = Field(serialization_alias="claimToken")
+
+
+class _ApiCreateTaskRequest(_WireRequestModel):
+    operation_id: str = Field(serialization_alias="operationId")
+    channel: str | None = None
+    thread_id: str | None = Field(default=None, serialization_alias="threadId")
+    text: str | None = None
+    labels: dict[str, str] | None = None
+    attachments: list[str] | None = None
+    no_sync: Literal[True] | None = Field(default=None, serialization_alias="noSync")
+    client_id: str | None = Field(default=None, serialization_alias="clientId")
+    needs: list[str] | None = None
+    assignee: str | None = Field(default=None, serialization_alias="for")
+    claim: _ApiClaimInitRequest | None = None
+
+
+class _ApiClaimNextTaskRequest(_WireRequestModel):
+    operation_id: str = Field(serialization_alias="operationId")
+    channel: str
+    claim_token: str = Field(serialization_alias="claimToken")
+    lease_seconds: float = Field(serialization_alias="leaseSeconds")
+    labels: dict[str, str] | None = None
+    from_owners: list[str] | None = Field(default=None, serialization_alias="from")
+    wait: int | None = None
+
+
+class _ApiClaimTaskRequest(_WireRequestModel):
+    operation_id: str = Field(serialization_alias="operationId")
+    claim_token: str = Field(serialization_alias="claimToken")
+    lease_seconds: float = Field(serialization_alias="leaseSeconds")
+
+
+class _ApiRenewTaskRequest(_WireRequestModel):
+    operation_id: str = Field(serialization_alias="operationId")
+    epoch: int
+    claim_token: str = Field(serialization_alias="claimToken")
+    lease_seconds: float = Field(serialization_alias="leaseSeconds")
+
+
+class _ApiCompleteTaskRequest(_WireRequestModel):
+    operation_id: str = Field(serialization_alias="operationId")
+    epoch: int
+    claim_token: str = Field(serialization_alias="claimToken")
+    result: str | None = None
+
+
+class _ApiFailTaskRequest(_WireRequestModel):
+    operation_id: str = Field(serialization_alias="operationId")
+    epoch: int
+    claim_token: str = Field(serialization_alias="claimToken")
+    reason: str
+
+
+class _ApiCancelTaskRequest(_WireRequestModel):
+    operation_id: str = Field(serialization_alias="operationId")
+    reason: str
+
+
+class _ApiReleaseTaskRequest(_WireRequestModel):
+    operation_id: str = Field(serialization_alias="operationId")
+    epoch: int
+    claim_token: str = Field(serialization_alias="claimToken")
+
+
+class _ApiBlockTaskRequest(_WireRequestModel):
+    operation_id: str = Field(serialization_alias="operationId")
+    reason: str
+    kind: str | None = None
+    epoch: int | None = None
+    claim_token: str | None = Field(default=None, serialization_alias="claimToken")
+
+
+class _ApiSetTaskNeedsRequest(_WireRequestModel):
+    operation_id: str = Field(serialization_alias="operationId")
+    needs: list[str]
+
+
+class _ApiEmptyOpRequest(_WireRequestModel):
+    operation_id: str = Field(serialization_alias="operationId")
 
 
 class _WireVia(_WireModel):
@@ -558,6 +724,7 @@ class _HttpMessageWire(_WireModel):
     version: int = 0
     revision: int = 0
     blind: bool = False
+    task: _HttpTaskMetaWire | None = None
 
     @field_validator("created_at", mode="before")
     @classmethod
@@ -595,6 +762,75 @@ class _HttpMessageWire(_WireModel):
             revision=self.revision,
             blind=self.blind,
             mentions=tuple(m.to_domain() for m in mentions),
+            task=self.task.to_domain() if self.task is not None else None,
+        )
+
+
+class _HttpTaskBlockedWire(_WireModel):
+    reason: str
+    kind: str | None = None
+
+    def to_domain(self) -> TaskBlocked:
+        return TaskBlocked(reason=self.reason, kind=self.kind)
+
+
+class _HttpTaskLeaseWire(_WireModel):
+    actor: str
+    until: datetime
+
+    @field_validator("until", mode="before")
+    @classmethod
+    def _validate_until(cls, value: object) -> datetime:
+        parsed = _parse_optional_wire_timestamp(value)
+        if parsed is None:
+            raise ValueError(f"invalid lease until timestamp: {value!r}")
+        return parsed
+
+    def to_domain(self) -> TaskLease:
+        return TaskLease(actor=self.actor, until=self.until)
+
+
+class _HttpTaskClaimWire(_WireModel):
+    epoch: int
+    token: str
+    until: datetime
+
+    @field_validator("until", mode="before")
+    @classmethod
+    def _validate_until(cls, value: object) -> datetime:
+        parsed = _parse_optional_wire_timestamp(value)
+        if parsed is None:
+            raise ValueError(f"invalid claim until timestamp: {value!r}")
+        return parsed
+
+    def to_domain(self) -> TaskClaim:
+        return TaskClaim(epoch=self.epoch, token=self.token, until=self.until)
+
+
+class _HttpTaskMetaWire(_WireModel):
+    state: str
+    owner: str
+    by: str
+    assignee: str | None = Field(default=None, alias="for")
+    needs: list[str] = Field(default_factory=list)
+    epoch: int = 0
+    claim: _HttpTaskLeaseWire | None = None
+    blocked: _HttpTaskBlockedWire | None = None
+    result: str | None = None
+    reason: str | None = None
+
+    def to_domain(self) -> TaskMeta:
+        return TaskMeta(
+            state=TaskState(self.state),
+            owner=self.owner,
+            by=self.by,
+            assignee=self.assignee,
+            needs=tuple(self.needs),
+            epoch=self.epoch,
+            claim=self.claim.to_domain() if self.claim is not None else None,
+            blocked=self.blocked.to_domain() if self.blocked is not None else None,
+            result=self.result,
+            reason=self.reason,
         )
 
 
@@ -604,6 +840,119 @@ class _HttpMessageEnvelopeWire(_WireModel):
 
     def to_domain(self) -> Message:
         return self.message.to_domain(mentions=self.mentions)
+
+
+class _HttpChannelSummaryWire(_WireModel):
+    path: str
+    last_index: int = Field(default=0, alias="lastIndex")
+    messages: int = 0
+    threads: int = 0
+    archived: bool = False
+    archived_at: datetime | None = Field(default=None, alias="archivedAt")
+
+    @field_validator("archived_at", mode="before")
+    @classmethod
+    def _validate_archived_at(cls, value: object) -> datetime | None:
+        return _parse_optional_wire_timestamp(value)
+
+    def to_domain(self) -> ChannelSummary:
+        return ChannelSummary(
+            path=self.path,
+            last_index=self.last_index,
+            messages=self.messages,
+            threads=self.threads,
+            archived=self.archived,
+            archived_at=self.archived_at,
+        )
+
+
+class _HttpChannelsPageWire(_WireModel):
+    channels: list[_HttpChannelSummaryWire] = Field(default_factory=list)
+    next: str | None = None
+    cursor: str | None = None
+
+    def to_domain(self) -> ChannelPage:
+        return ChannelPage(
+            channels=tuple(c.to_domain() for c in self.channels),
+            next_cursor=self.next,
+            cursor=self.cursor,
+        )
+
+
+class _HttpChannelMessagesPageWire(_WireModel):
+    messages: list[_HttpMessageWire] = Field(default_factory=list)
+    next: str | None = None
+    cursor: str | None = None
+
+    def to_domain(self) -> MessagePage:
+        next_cursor = self.next
+        if next_cursor is None and self.messages:
+            next_cursor = self.cursor
+        return MessagePage(
+            messages=tuple(m.to_domain() for m in self.messages),
+            next_cursor=next_cursor,
+            cursor=self.cursor,
+        )
+
+
+class _HttpThreadEnvelopeWire(_WireModel):
+    message: _HttpMessageWire
+    replies: list[_HttpMessageWire] = Field(default_factory=list)
+    next: str | None = None
+    cursor: str | None = None
+
+    def to_domain(self) -> Thread:
+        replies = tuple(r.to_domain() for r in self.replies)
+        next_cursor = self.next
+        if next_cursor is None and replies:
+            next_cursor = replies[-1].id
+        return Thread(
+            message=self.message.to_domain(),
+            replies=replies,
+            next_cursor=next_cursor,
+            cursor=self.cursor,
+        )
+
+
+class _HttpTaskEnvelopeWire(_WireModel):
+    task: _HttpMessageWire | None = None
+    claim: _HttpTaskClaimWire | None = None
+    mentions: list[_WireMentioned] = Field(default_factory=list)
+
+    def to_domain(self) -> Task | None:
+        if self.task is None:
+            return None
+        msg = self.task.to_domain(mentions=self.mentions)
+        return Task.from_message(
+            msg,
+            claim=self.claim.to_domain() if self.claim is not None else None,
+        )
+
+
+class _HttpTaskSummaryWire(_WireModel):
+    message: _HttpMessageWire
+    replies: int = 0
+    last: _HttpMessageWire | None = None
+
+    def to_domain(self) -> Task:
+        return Task.from_message(
+            self.message.to_domain(),
+            replies=self.replies,
+            last=self.last.to_domain() if self.last is not None else None,
+        )
+
+
+class _HttpTasksPageWire(_WireModel):
+    tasks: list[_HttpTaskSummaryWire] = Field(default_factory=list)
+    next: str | None = None
+    cursor: str | None = None
+
+    def to_domain(self) -> TaskPage:
+        items = tuple(row.to_domain() for row in self.tasks)
+        next_cursor = self.next
+        if next_cursor is None and items:
+            next_cursor = self.cursor or items[-1].id
+        return TaskPage(tasks=items, next_cursor=next_cursor, cursor=self.cursor)
 
 
 class _ApiChannelWire(_WireModel):
@@ -652,6 +1001,7 @@ class _ApiMessageWire(_WireModel):
         reactions: Mapping[str, tuple[str, ...]] | None = None,
         override_labels: Mapping[str, str] | None = None,
         override_version: int | None = None,
+        task: TaskMeta | None = None,
         response: httpx.Response | None = None,
     ) -> Message:
         if self.text is None or self.created_by is None or self.created_at is None:
@@ -720,6 +1070,7 @@ class _ApiMessageWire(_WireModel):
             revision=self.revision,
             blind=False,
             mentions=tuple(mentions),
+            task=task,
         )
 
 
@@ -753,8 +1104,117 @@ class _ApiReactionsPageWire(_WireModel):
     cursor: str | None = None
 
 
+class _ApiChannelListEntryWire(_WireModel):
+    id: str | None = None
+    name: str
+    last_index: int = Field(default=0, alias="lastIndex")
+    messages: int = Field(default=0, alias="messageCount")
+    threads: int = Field(default=0, alias="threadCount")
+    archived: bool = False
+    archived_at: datetime | None = Field(default=None, alias="archivedAt")
+
+    @field_validator("archived_at", mode="before")
+    @classmethod
+    def _validate_archived_at(cls, value: object) -> datetime | None:
+        return _parse_optional_epoch_ms_timestamp(value)
+
+    def to_domain(self) -> ChannelSummary:
+        return ChannelSummary(
+            path=self.name,
+            last_index=self.last_index,
+            messages=self.messages,
+            threads=self.threads,
+            archived=self.archived,
+            archived_at=self.archived_at,
+        )
+
+
+class _ApiChannelsPageWire(_WireModel):
+    channels: list[_ApiChannelListEntryWire] = Field(default_factory=list)
+    cursor: str | None = None
+
+
+class _ApiThreadDetailWire(_WireModel):
+    id: str
+    channel_id: str | None = Field(default=None, alias="channelId")
+    message_count: int = Field(default=1, alias="messageCount")
+    root_message: _ApiMessageWire | None = Field(default=None, alias="rootMessage")
+
+
 class _ApiThreadMessagesPageWire(_WireModel):
     messages: list[_ApiMessageWire] = Field(default_factory=list)
+    thread: _ApiThreadDetailWire | None = None
+    channel: _ApiChannelWire | None = None
+    cursor: str | None = None
+    caught_up: bool | None = Field(default=None, alias="caughtUp")
+
+
+class _ApiTaskBlockedWire(_WireModel):
+    reason: str
+    kind: str | None = None
+
+    def to_domain(self) -> TaskBlocked:
+        return TaskBlocked(reason=self.reason, kind=self.kind)
+
+
+class _ApiTaskLeaseWire(_WireModel):
+    actor: str
+    until: datetime
+
+    @field_validator("until", mode="before")
+    @classmethod
+    def _validate_until(cls, value: object) -> datetime:
+        parsed = _parse_optional_epoch_ms_timestamp(value)
+        if parsed is None:
+            parsed = _parse_optional_wire_timestamp(value)
+        if parsed is None:
+            raise ValueError(f"invalid hosted task lease until: {value!r}")
+        return parsed
+
+    def to_domain(self) -> TaskLease:
+        return TaskLease(actor=self.actor, until=self.until)
+
+
+class _ApiTaskWire(_WireModel):
+    id: str
+    channel_id: str | None = Field(default=None, alias="channelId")
+    state: str
+    owner: str
+    by: str
+    assignee: str | None = Field(default=None, alias="for")
+    needs: list[str] = Field(default_factory=list)
+    epoch: int = 0
+    claim: _ApiTaskLeaseWire | None = None
+    blocked: _ApiTaskBlockedWire | None = None
+    result: str | None = None
+    reason: str | None = None
+    message: _ApiMessageWire | None = None
+    message_count: int = Field(default=1, alias="messageCount")
+    latest_message: _ApiMessageWire | None = Field(default=None, alias="latestMessage")
+
+    def to_meta(self) -> TaskMeta:
+        needs = tuple(_hosted_message_id(n, 1) if n.startswith("thr_") else n for n in self.needs)
+        return TaskMeta(
+            state=TaskState(self.state),
+            owner=self.owner,
+            by=self.by,
+            assignee=self.assignee,
+            needs=needs,
+            epoch=self.epoch,
+            claim=self.claim.to_domain() if self.claim is not None else None,
+            blocked=self.blocked.to_domain() if self.blocked is not None else None,
+            result=self.result,
+            reason=self.reason,
+        )
+
+
+class _ApiTaskEnvelopeWire(_WireModel):
+    task: _ApiTaskWire | None = None
+    claimed: bool | None = None
+
+
+class _ApiTasksPageWire(_WireModel):
+    tasks: list[_ApiTaskWire] = Field(default_factory=list)
     cursor: str | None = None
 
 
@@ -1481,6 +1941,8 @@ def _raise_api_error(
             error_cls = BoardLabelConflictError
         elif code == "newer_message":
             error_cls = BoardNewerMessageError
+        elif code == "claim_lost":
+            error_cls = BoardClaimLostError
         else:
             error_cls = BoardConflictError
         raise error_cls(
@@ -1612,6 +2074,198 @@ class _BoardProtocol(abc.ABC):
     ) -> Message:
         raise NotImplementedError
 
+    @abc.abstractmethod
+    async def list_channels(
+        self,
+        ctx: RequestContext,
+        *,
+        prefix: str | None,
+        after: str | None,
+        limit: int | None,
+    ) -> ChannelPage:
+        raise NotImplementedError
+
+    @abc.abstractmethod
+    async def read_channel(
+        self,
+        ctx: RequestContext,
+        *,
+        channel: str,
+        limit: int | None,
+        after: str | None,
+        before: str | None,
+    ) -> MessagePage:
+        raise NotImplementedError
+
+    @abc.abstractmethod
+    async def read_thread(
+        self,
+        ctx: RequestContext,
+        *,
+        thread_id: str,
+        limit: int | None,
+        after: str | None,
+    ) -> Thread:
+        raise NotImplementedError
+
+    @abc.abstractmethod
+    async def create_task(
+        self,
+        ctx: RequestContext,
+        *,
+        channel: str | None,
+        text: str | None,
+        thread_id: str | None,
+        labels: Mapping[str, str],
+        attachments: Sequence[str],
+        no_sync: bool,
+        needs: Sequence[str],
+        assignee: str | None,
+        claim: bool,
+        lease_seconds: float | None,
+        idempotency_key: str | None,
+    ) -> Task:
+        raise NotImplementedError
+
+    @abc.abstractmethod
+    async def list_tasks(
+        self,
+        ctx: RequestContext,
+        *,
+        channel: str | None,
+        state: str | None,
+        labels: Mapping[str, str],
+        owner: str | None,
+        assignee: str | None,
+        needs: str | None,
+        limit: int | None,
+        after: str | None,
+    ) -> TaskPage:
+        raise NotImplementedError
+
+    @abc.abstractmethod
+    async def get_task(
+        self,
+        ctx: RequestContext,
+        *,
+        task_id: str,
+    ) -> Task:
+        raise NotImplementedError
+
+    @abc.abstractmethod
+    async def claim_task(
+        self,
+        ctx: RequestContext,
+        *,
+        channel: str | None,
+        task_id: str | None,
+        lease_seconds: float | None,
+        labels: Mapping[str, str],
+        from_owners: Sequence[str],
+        wait: float | None,
+    ) -> Task | None:
+        raise NotImplementedError
+
+    @abc.abstractmethod
+    async def renew_task(
+        self,
+        ctx: RequestContext,
+        *,
+        task_id: str,
+        generation: int,
+        token: str,
+        lease_seconds: float | None,
+    ) -> Task:
+        raise NotImplementedError
+
+    @abc.abstractmethod
+    async def complete_task(
+        self,
+        ctx: RequestContext,
+        *,
+        task_id: str,
+        generation: int,
+        token: str,
+        text: str | None,
+    ) -> Task:
+        raise NotImplementedError
+
+    @abc.abstractmethod
+    async def fail_task(
+        self,
+        ctx: RequestContext,
+        *,
+        task_id: str,
+        generation: int,
+        token: str,
+        text: str,
+        cascade_cancel: bool,
+    ) -> Task:
+        raise NotImplementedError
+
+    @abc.abstractmethod
+    async def cancel_task(
+        self,
+        ctx: RequestContext,
+        *,
+        task_id: str,
+        text: str,
+        cascade_cancel: bool,
+    ) -> Task:
+        raise NotImplementedError
+
+    @abc.abstractmethod
+    async def release_task(
+        self,
+        ctx: RequestContext,
+        *,
+        task_id: str,
+        generation: int,
+        token: str,
+    ) -> Task:
+        raise NotImplementedError
+
+    @abc.abstractmethod
+    async def block_task(
+        self,
+        ctx: RequestContext,
+        *,
+        task_id: str,
+        text: str,
+        block_kind: str | None,
+        generation: int | None,
+        token: str | None,
+    ) -> Task:
+        raise NotImplementedError
+
+    @abc.abstractmethod
+    async def unblock_task(
+        self,
+        ctx: RequestContext,
+        *,
+        task_id: str,
+    ) -> Task:
+        raise NotImplementedError
+
+    @abc.abstractmethod
+    async def reopen_task(
+        self,
+        ctx: RequestContext,
+        *,
+        task_id: str,
+    ) -> Task:
+        raise NotImplementedError
+
+    @abc.abstractmethod
+    async def set_task_needs(
+        self,
+        ctx: RequestContext,
+        *,
+        task_id: str,
+        needs: Sequence[str],
+    ) -> Task:
+        raise NotImplementedError
+
 
 # ---------------------------------------------------------------------------
 # Shared retry + OIDC exchange + GitHub Actions OIDC helper
@@ -1652,7 +2306,7 @@ class _RequestRunner:
         url: str,
         *,
         token: str | None = None,
-        params: Mapping[str, str] | None = None,
+        params: Mapping[str, str] | tuple[tuple[str, str], ...] | None = None,
         headers: Mapping[str, str] | None = None,
         body: RequestBody = None,
     ) -> httpx.Response:
@@ -1696,7 +2350,7 @@ class _RequestRunner:
         url: str,
         *,
         token: str | None = None,
-        params: Mapping[str, str] | None = None,
+        params: Mapping[str, str] | tuple[tuple[str, str], ...] | None = None,
         headers: Mapping[str, str] | None = None,
         body: RequestBody = None,
     ) -> httpx.Response:
@@ -1873,6 +2527,7 @@ class _HttpBoardProtocol(_BoardProtocol):
         url: str,
         *,
         token: str | None,
+        params: Mapping[str, str] | tuple[tuple[str, str], ...] | None = None,
         headers: Mapping[str, str],
         used_bypass: bool,
         body: RequestBody = None,
@@ -1882,6 +2537,7 @@ class _HttpBoardProtocol(_BoardProtocol):
                 method,
                 url,
                 token=token,
+                params=params,
                 headers=headers,
                 body=body,
             )
@@ -1899,6 +2555,7 @@ class _HttpBoardProtocol(_BoardProtocol):
         url: str,
         *,
         token: str | None,
+        params: Mapping[str, str] | tuple[tuple[str, str], ...] | None = None,
         extra_headers: Mapping[str, str] | None = None,
         body: RequestBody = None,
     ) -> httpx.Response:
@@ -1932,6 +2589,7 @@ class _HttpBoardProtocol(_BoardProtocol):
                     method,
                     url,
                     token=token,
+                    params=params,
                     headers=headers,
                     used_bypass=True,
                     body=body,
@@ -1948,6 +2606,7 @@ class _HttpBoardProtocol(_BoardProtocol):
                 method,
                 url,
                 token=token,
+                params=params,
                 headers=fallback_headers,
                 used_bypass=False,
                 body=body,
@@ -1960,6 +2619,7 @@ class _HttpBoardProtocol(_BoardProtocol):
             method,
             url,
             token=token,
+            params=params,
             headers=gateway_headers,
             used_bypass=False,
             body=body,
@@ -2172,6 +2832,7 @@ class _HttpBoardProtocol(_BoardProtocol):
         path: str,
         ctx: RequestContext,
         *,
+        params: Mapping[str, str] | tuple[tuple[str, str], ...] | None = None,
         body: RequestBody = None,
     ) -> httpx.Response:
         token, is_bare = await self._resolve_token()
@@ -2180,6 +2841,7 @@ class _HttpBoardProtocol(_BoardProtocol):
                 method,
                 f"{self._base_url}{path}",
                 token=token,
+                params=params,
                 extra_headers=self._identity_headers(ctx),
                 body=body,
             )
@@ -2328,6 +2990,363 @@ class _HttpBoardProtocol(_BoardProtocol):
         )
         return _parse_wire(response, _HttpMessageEnvelopeWire).to_domain()
 
+    async def list_channels(
+        self,
+        ctx: RequestContext,
+        *,
+        prefix: str | None,
+        after: str | None,
+        limit: int | None,
+    ) -> ChannelPage:
+        params: list[tuple[str, str]] = []
+        if prefix is not None:
+            params.append(("prefix", prefix))
+        if after is not None:
+            params.append(("after", after))
+        if limit is not None:
+            params.append(("limit", str(limit)))
+        response = await self._authed_request(
+            "GET", "/channels", ctx, params=tuple(params) if params else None
+        )
+        return _parse_wire(response, _HttpChannelsPageWire).to_domain()
+
+    async def read_channel(
+        self,
+        ctx: RequestContext,
+        *,
+        channel: str,
+        limit: int | None,
+        after: str | None,
+        before: str | None,
+    ) -> MessagePage:
+        params: list[tuple[str, str]] = [("channel", channel)]
+        if after is not None:
+            params.append(("after", after))
+        if before is not None:
+            params.append(("before", before))
+        if limit is not None:
+            params.append(("limit", str(limit)))
+        response = await self._authed_request("GET", "/messages", ctx, params=tuple(params))
+        return _parse_wire(response, _HttpChannelMessagesPageWire).to_domain()
+
+    async def read_thread(
+        self,
+        ctx: RequestContext,
+        *,
+        thread_id: str,
+        limit: int | None,
+        after: str | None,
+    ) -> Thread:
+        params: list[tuple[str, str]] = []
+        if after is not None:
+            params.append(("after", after))
+        if limit is not None:
+            params.append(("limit", str(limit)))
+        response = await self._authed_request(
+            "GET",
+            f"/messages/{_quote_path_segment(thread_id)}",
+            ctx,
+            params=tuple(params) if params else None,
+        )
+        return _parse_wire(response, _HttpThreadEnvelopeWire).to_domain()
+
+    def _require_http_task(self, response: httpx.Response) -> Task:
+        task = _parse_wire(response, _HttpTaskEnvelopeWire).to_domain()
+        if task is None:
+            raise BoardResponseError(
+                "Board API returned null task for task mutation",
+                status_code=response.status_code,
+                origin=ErrorOrigin.BOARD,
+                response=response,
+            )
+        return task
+
+    async def create_task(
+        self,
+        ctx: RequestContext,
+        *,
+        channel: str | None,
+        text: str | None,
+        thread_id: str | None,
+        labels: Mapping[str, str],
+        attachments: Sequence[str],
+        no_sync: bool,
+        needs: Sequence[str],
+        assignee: str | None,
+        claim: bool,
+        lease_seconds: float | None,
+        idempotency_key: str | None,
+    ) -> Task:
+        request = _HttpCreateTaskRequest(
+            channel=channel,
+            re=thread_id,
+            text=text,
+            labels=dict(labels) if labels else None,
+            attachments=list(attachments) if attachments else None,
+            no_sync=True if no_sync else None,
+            needs=list(needs) if needs else None,
+            assignee=assignee,
+            claim=True if claim else None,
+            lease=lease_seconds if claim else None,
+            id=idempotency_key,
+        )
+        response = await self._authed_request("POST", "/tasks", ctx, body=request.to_json_body())
+        return self._require_http_task(response)
+
+    async def list_tasks(
+        self,
+        ctx: RequestContext,
+        *,
+        channel: str | None,
+        state: str | None,
+        labels: Mapping[str, str],
+        owner: str | None,
+        assignee: str | None,
+        needs: str | None,
+        limit: int | None,
+        after: str | None,
+    ) -> TaskPage:
+        params: list[tuple[str, str]] = []
+        if channel is not None:
+            params.append(("channel", channel))
+        if state is not None:
+            params.append(("state", state))
+        for key, value in labels.items():
+            params.append(("label", f"{key}={value}" if value != "" else key))
+        if owner is not None:
+            params.append(("owner", owner))
+        if assignee is not None:
+            params.append(("for", assignee))
+        if needs is not None:
+            params.append(("needs", needs))
+        if after is not None:
+            params.append(("after", after))
+        if limit is not None:
+            params.append(("limit", str(limit)))
+        response = await self._authed_request(
+            "GET", "/tasks", ctx, params=tuple(params) if params else None
+        )
+        return _parse_wire(response, _HttpTasksPageWire).to_domain()
+
+    async def get_task(
+        self,
+        ctx: RequestContext,
+        *,
+        task_id: str,
+    ) -> Task:
+        thread = await self.read_thread(ctx, thread_id=task_id, limit=1, after=None)
+        if thread.message.task is None or thread.message.id != task_id:
+            raise BoardNotFoundError(
+                f"Task {task_id!r} not found",
+                code="not_a_task",
+                status_code=404,
+                origin=ErrorOrigin.BOARD,
+            )
+        return Task.from_message(
+            thread.message,
+            replies=len(thread.replies),
+            last=thread.replies[-1] if thread.replies else None,
+        )
+
+    async def claim_task(
+        self,
+        ctx: RequestContext,
+        *,
+        channel: str | None,
+        task_id: str | None,
+        lease_seconds: float | None,
+        labels: Mapping[str, str],
+        from_owners: Sequence[str],
+        wait: float | None,
+    ) -> Task | None:
+        if task_id is not None:
+            request = _HttpClaimTaskRequest(lease=lease_seconds)
+            response = await self._authed_request(
+                "POST",
+                f"/tasks/{_quote_path_segment(task_id)}/claim",
+                ctx,
+                body=request.to_json_body(),
+            )
+            return self._require_http_task(response)
+        assert channel is not None
+        ready_req = _HttpClaimReadyTaskRequest(
+            channel=channel,
+            label=dict(labels) if labels else None,
+            from_owners=list(from_owners) if from_owners else None,
+            lease=lease_seconds,
+            wait=wait,
+        )
+        response = await self._authed_request(
+            "POST",
+            "/tasks/claim",
+            ctx,
+            body=ready_req.to_json_body(),
+        )
+        return _parse_wire(response, _HttpTaskEnvelopeWire).to_domain()
+
+    async def renew_task(
+        self,
+        ctx: RequestContext,
+        *,
+        task_id: str,
+        generation: int,
+        token: str,
+        lease_seconds: float | None,
+    ) -> Task:
+        request = _HttpRenewTaskRequest(epoch=generation, token=token, lease=lease_seconds)
+        response = await self._authed_request(
+            "POST",
+            f"/tasks/{_quote_path_segment(task_id)}/renew",
+            ctx,
+            body=request.to_json_body(),
+        )
+        return self._require_http_task(response)
+
+    async def complete_task(
+        self,
+        ctx: RequestContext,
+        *,
+        task_id: str,
+        generation: int,
+        token: str,
+        text: str | None,
+    ) -> Task:
+        request = _HttpCompleteTaskRequest(epoch=generation, token=token, result=text)
+        response = await self._authed_request(
+            "POST",
+            f"/tasks/{_quote_path_segment(task_id)}/complete",
+            ctx,
+            body=request.to_json_body(),
+        )
+        return self._require_http_task(response)
+
+    async def fail_task(
+        self,
+        ctx: RequestContext,
+        *,
+        task_id: str,
+        generation: int,
+        token: str,
+        text: str,
+        cascade_cancel: bool,
+    ) -> Task:
+        request = _HttpFailTaskRequest(
+            epoch=generation,
+            token=token,
+            reason=text,
+            cascade_cancel=True if cascade_cancel else None,
+        )
+        response = await self._authed_request(
+            "POST",
+            f"/tasks/{_quote_path_segment(task_id)}/fail",
+            ctx,
+            body=request.to_json_body(),
+        )
+        return self._require_http_task(response)
+
+    async def cancel_task(
+        self,
+        ctx: RequestContext,
+        *,
+        task_id: str,
+        text: str,
+        cascade_cancel: bool,
+    ) -> Task:
+        request = _HttpCancelTaskRequest(
+            reason=text,
+            cascade_cancel=True if cascade_cancel else None,
+        )
+        response = await self._authed_request(
+            "POST",
+            f"/tasks/{_quote_path_segment(task_id)}/cancel",
+            ctx,
+            body=request.to_json_body(),
+        )
+        return self._require_http_task(response)
+
+    async def release_task(
+        self,
+        ctx: RequestContext,
+        *,
+        task_id: str,
+        generation: int,
+        token: str,
+    ) -> Task:
+        request = _HttpReleaseTaskRequest(epoch=generation, token=token)
+        response = await self._authed_request(
+            "POST",
+            f"/tasks/{_quote_path_segment(task_id)}/release",
+            ctx,
+            body=request.to_json_body(),
+        )
+        return self._require_http_task(response)
+
+    async def block_task(
+        self,
+        ctx: RequestContext,
+        *,
+        task_id: str,
+        text: str,
+        block_kind: str | None,
+        generation: int | None,
+        token: str | None,
+    ) -> Task:
+        request = _HttpBlockTaskRequest(
+            reason=text,
+            kind=block_kind,
+            epoch=generation,
+            token=token,
+        )
+        response = await self._authed_request(
+            "POST",
+            f"/tasks/{_quote_path_segment(task_id)}/block",
+            ctx,
+            body=request.to_json_body(),
+        )
+        return self._require_http_task(response)
+
+    async def unblock_task(
+        self,
+        ctx: RequestContext,
+        *,
+        task_id: str,
+    ) -> Task:
+        response = await self._authed_request(
+            "POST",
+            f"/tasks/{_quote_path_segment(task_id)}/unblock",
+            ctx,
+        )
+        return self._require_http_task(response)
+
+    async def reopen_task(
+        self,
+        ctx: RequestContext,
+        *,
+        task_id: str,
+    ) -> Task:
+        response = await self._authed_request(
+            "POST",
+            f"/tasks/{_quote_path_segment(task_id)}/reopen",
+            ctx,
+        )
+        return self._require_http_task(response)
+
+    async def set_task_needs(
+        self,
+        ctx: RequestContext,
+        *,
+        task_id: str,
+        needs: Sequence[str],
+    ) -> Task:
+        request = _HttpSetTaskNeedsRequest(needs=list(needs))
+        response = await self._authed_request(
+            "POST",
+            f"/tasks/{_quote_path_segment(task_id)}/needs",
+            ctx,
+            body=request.to_json_body(),
+        )
+        return self._require_http_task(response)
+
 
 # ---------------------------------------------------------------------------
 # Vercel Hosted (/v1/messageboard) protocol adapter
@@ -2437,17 +3456,20 @@ class _VercelBoardProtocol(_BoardProtocol):
     def _team_params(
         self,
         team: str | None,
-        extra: Mapping[str, str] | None = None,
-    ) -> dict[str, str]:
-        params: dict[str, str] = {}
+        extra: Mapping[str, str] | tuple[tuple[str, str], ...] | None = None,
+    ) -> tuple[tuple[str, str], ...] | None:
+        params: list[tuple[str, str]] = []
         if team:
             if team.startswith("team_"):
-                params["teamId"] = team
+                params.append(("teamId", team))
             else:
-                params["slug"] = team
+                params.append(("slug", team))
         if extra:
-            params.update(extra)
-        return params
+            if isinstance(extra, Mapping):
+                params.extend(extra.items())
+            else:
+                params.extend(extra)
+        return tuple(params) if params else None
 
     def _hosted_headers(
         self,
@@ -2471,7 +3493,7 @@ class _VercelBoardProtocol(_BoardProtocol):
         team: str | None,
         ctx: RequestContext | None = None,
         include_identity: bool = True,
-        query: Mapping[str, str] | None = None,
+        query: Mapping[str, str] | tuple[tuple[str, str], ...] | None = None,
         body: RequestBody = None,
         version: Literal[1, 2] = 1,
     ) -> httpx.Response:
@@ -3382,6 +4404,664 @@ class _VercelBoardProtocol(_BoardProtocol):
             response=resp,
         )
 
+    def _require_task_thread_id(self, task_id: str) -> str:
+        if task_id.startswith("thr_"):
+            return task_id
+        thread_id, sequence = self._require_located(task_id)
+        if sequence != 1:
+            raise BoardNotFoundError(
+                f"Task {task_id!r} must reference a thread root message",
+                code="not_a_task",
+                status_code=404,
+                origin=ErrorOrigin.BOARD,
+            )
+        return thread_id
+
+    async def _hosted_task_to_domain(
+        self,
+        *,
+        board_id: str,
+        wire: _ApiTaskWire,
+        token: str,
+        team: str | None,
+        ctx: RequestContext,
+        claim_token: str | None = None,
+        response: httpx.Response | None = None,
+    ) -> Task:
+        if wire.message is None:
+            raise BoardResponseError(
+                "Board API returned a task without message metadata",
+                status_code=response.status_code if response is not None else None,
+                origin=ErrorOrigin.BOARD,
+                response=response,
+            )
+        if wire.channel_id is not None:
+            channel_name = await self._channel_name_by_id(
+                board_id=board_id,
+                channel_id=wire.channel_id,
+                token=token,
+                team=team,
+                ctx=ctx,
+            )
+        else:
+            raise BoardResponseError(
+                "Board API returned a task without channelId",
+                status_code=response.status_code if response is not None else None,
+                origin=ErrorOrigin.BOARD,
+                response=response,
+            )
+        meta = wire.to_meta()
+        msg = wire.message.to_domain(channel=channel_name, task=meta, response=response)
+        last_msg = (
+            wire.latest_message.to_domain(channel=channel_name, response=response)
+            if wire.latest_message is not None
+            else None
+        )
+        claim_proof: TaskClaim | None = None
+        if claim_token is not None and meta.claim is not None:
+            claim_proof = TaskClaim(
+                epoch=meta.epoch,
+                token=claim_token,
+                until=meta.claim.until,
+            )
+        return Task.from_message(
+            msg,
+            claim=claim_proof,
+            replies=max(0, wire.message_count - 1),
+            last=last_msg,
+        )
+
+    async def list_channels(
+        self,
+        ctx: RequestContext,
+        *,
+        prefix: str | None,
+        after: str | None,
+        limit: int | None,
+    ) -> ChannelPage:
+        token, team = await self._resolve_auth_and_team(ctx.team)
+        board_id = await self._resolve_board_id(ctx, token=token, team=team)
+        query: list[tuple[str, str]] = []
+        if prefix is not None:
+            query.append(("prefix", prefix))
+        if after is not None:
+            query.append(("cursor", after))
+        if limit is not None:
+            query.append(("limit", str(limit)))
+        resp = await self._api_request(
+            "GET",
+            f"/boards/{_quote_path_segment(board_id)}/channels",
+            token=token,
+            team=team,
+            ctx=ctx,
+            query=tuple(query) if query else None,
+        )
+        page = _parse_wire(resp, _ApiChannelsPageWire)
+        channels = tuple(c.to_domain() for c in page.channels)
+        return ChannelPage(
+            channels=channels,
+            next_cursor=page.cursor,
+            cursor=page.cursor,
+        )
+
+    async def read_channel(
+        self,
+        ctx: RequestContext,
+        *,
+        channel: str,
+        limit: int | None,
+        after: str | None,
+        before: str | None,
+    ) -> MessagePage:
+        token, team = await self._resolve_auth_and_team(ctx.team)
+        board_id = await self._resolve_board_id(ctx, token=token, team=team)
+        query: list[tuple[str, str]] = [("channel", channel), ("with", "actors")]
+        if after is not None:
+            query.append(("cursor", after))
+        if before is not None:
+            query.append(("before", before))
+        if limit is not None:
+            query.append(("limit", str(limit)))
+        try:
+            resp = await self._api_request(
+                "GET",
+                f"/boards/{_quote_path_segment(board_id)}/messages",
+                token=token,
+                team=team,
+                ctx=ctx,
+                query=tuple(query),
+            )
+        except BoardNotFoundError as exc:
+            if exc.code == "channel_not_found" and after in (None, "0") and before is None:
+                return MessagePage(messages=(), next_cursor=None, cursor="0")
+            raise
+        page = _parse_wire(resp, _ApiThreadMessagesPageWire)
+        messages = tuple(
+            m.to_domain(channel=channel, response=resp) for m in page.messages if m.text is not None
+        )
+        next_cursor = None if page.caught_up else page.cursor
+        return MessagePage(messages=messages, next_cursor=next_cursor, cursor=page.cursor)
+
+    async def read_thread(
+        self,
+        ctx: RequestContext,
+        *,
+        thread_id: str,
+        limit: int | None,
+        after: str | None,
+    ) -> Thread:
+        if thread_id.startswith("thr_"):
+            located_thread = thread_id
+            requested_seq = 1
+        else:
+            located_thread, requested_seq = self._require_located(thread_id)
+        token, team = await self._resolve_auth_and_team(ctx.team)
+        board_id = await self._resolve_board_id(ctx, token=token, team=team)
+        query: list[tuple[str, str]] = [
+            ("with", "actors"),
+            ("include", "thread"),
+            ("include", "channel"),
+        ]
+        if after is not None:
+            after_thread, after_seq = self._require_located(after)
+            if after_thread != located_thread:
+                raise BoardValidationError(
+                    "after cursor must belong to the same thread",
+                    code="invalid_after",
+                )
+            query.append(("after", str(after_seq)))
+        if limit is not None:
+            query.append(("limit", str(limit)))
+        resp = await self._api_request(
+            "GET",
+            f"/boards/{_quote_path_segment(board_id)}/threads/{_quote_path_segment(located_thread)}/messages",
+            token=token,
+            team=team,
+            ctx=ctx,
+            query=tuple(query),
+        )
+        page = _parse_wire(resp, _ApiThreadMessagesPageWire)
+        if page.channel is not None:
+            channel_name = page.channel.name
+            self._channel_name_cache[(board_id, page.channel.id)] = channel_name
+        elif page.thread is not None and page.thread.channel_id is not None:
+            channel_name = await self._channel_name_by_id(
+                board_id=board_id,
+                channel_id=page.thread.channel_id,
+                token=token,
+                team=team,
+                ctx=ctx,
+            )
+        else:
+            raise BoardResponseError(
+                "Board API returned thread messages without channel metadata",
+                status_code=resp.status_code,
+                origin=ErrorOrigin.BOARD,
+                response=resp,
+            )
+        if page.thread is not None and requested_seq > page.thread.message_count:
+            raise BoardNotFoundError(
+                f"Message {thread_id!r} not found",
+                code="message_not_found",
+                status_code=404,
+                origin=ErrorOrigin.BOARD,
+                response=resp,
+            )
+        root_wire = page.thread.root_message if page.thread is not None else None
+        if root_wire is None:
+            root_wire = next((m for m in page.messages if m.sequence == 1), None)
+        if root_wire is None:
+            raise BoardNotFoundError(
+                f"Thread {thread_id!r} not found",
+                code="message_not_found",
+                status_code=404,
+                origin=ErrorOrigin.BOARD,
+                response=resp,
+            )
+        root_msg = root_wire.to_domain(channel=channel_name, response=resp)
+        replies = tuple(
+            m.to_domain(channel=channel_name, response=resp)
+            for m in sorted(
+                (m for m in page.messages if m.sequence > 1),
+                key=lambda item: item.sequence,
+            )
+        )
+        return Thread(
+            message=root_msg,
+            replies=replies,
+            next_cursor=page.cursor or (replies[-1].id if replies else None),
+            cursor=page.cursor,
+        )
+
+    async def create_task(
+        self,
+        ctx: RequestContext,
+        *,
+        channel: str | None,
+        text: str | None,
+        thread_id: str | None,
+        labels: Mapping[str, str],
+        attachments: Sequence[str],
+        no_sync: bool,
+        needs: Sequence[str],
+        assignee: str | None,
+        claim: bool,
+        lease_seconds: float | None,
+        idempotency_key: str | None,
+    ) -> Task:
+        token, team = await self._resolve_auth_and_team(ctx.team)
+        board_id = await self._resolve_board_id(ctx, token=token, team=team)
+        claim_token = secrets.token_urlsafe(32) if claim else None
+        hosted_needs = [self._require_task_thread_id(n) for n in needs] if needs else None
+        hosted_thread = self._require_task_thread_id(thread_id) if thread_id is not None else None
+        client_id = _hosted_client_id(idempotency_key) if idempotency_key is not None else None
+        request = _ApiCreateTaskRequest(
+            operation_id=_uuid7(),
+            channel=channel,
+            thread_id=hosted_thread,
+            text=text,
+            labels=dict(labels) if labels else None,
+            attachments=list(attachments) if attachments else None,
+            no_sync=True if no_sync else None,
+            client_id=client_id,
+            needs=hosted_needs,
+            assignee=assignee,
+            claim=(
+                _ApiClaimInitRequest(
+                    lease_seconds=lease_seconds if lease_seconds is not None else 900.0,
+                    claim_token=claim_token,
+                )
+                if claim_token is not None
+                else None
+            ),
+        )
+        resp = await self._api_request(
+            "POST",
+            f"/boards/{_quote_path_segment(board_id)}/tasks",
+            token=token,
+            team=team,
+            ctx=ctx,
+            body=request.to_json_body(),
+            version=2,
+        )
+        env = _parse_wire(resp, _ApiTaskEnvelopeWire)
+        if env.task is None:
+            raise BoardResponseError(
+                "Board API returned null task on create_task",
+                status_code=resp.status_code,
+                origin=ErrorOrigin.BOARD,
+                response=resp,
+            )
+        effective_token = (
+            claim_token if (claim_token is not None and env.claimed is not False) else None
+        )
+        return await self._hosted_task_to_domain(
+            board_id=board_id,
+            wire=env.task,
+            token=token,
+            team=team,
+            ctx=ctx,
+            claim_token=effective_token,
+            response=resp,
+        )
+
+    async def list_tasks(
+        self,
+        ctx: RequestContext,
+        *,
+        channel: str | None,
+        state: str | None,
+        labels: Mapping[str, str],
+        owner: str | None,
+        assignee: str | None,
+        needs: str | None,
+        limit: int | None,
+        after: str | None,
+    ) -> TaskPage:
+        token, team = await self._resolve_auth_and_team(ctx.team)
+        board_id = await self._resolve_board_id(ctx, token=token, team=team)
+        query: list[tuple[str, str]] = [("include", "messages")]
+        if channel is not None:
+            query.append(("channel", channel))
+        if state is not None:
+            query.append(("state", state))
+        for key, value in labels.items():
+            query.append(("label", f"{key}={value}" if value != "" else key))
+        if owner is not None:
+            query.append(("owner", owner))
+        if assignee is not None:
+            query.append(("for", assignee))
+        if needs is not None:
+            query.append(("needs", self._require_task_thread_id(needs)))
+        if after is not None:
+            query.append(("cursor", after))
+        if limit is not None:
+            query.append(("limit", str(limit)))
+        resp = await self._api_request(
+            "GET",
+            f"/boards/{_quote_path_segment(board_id)}/tasks",
+            token=token,
+            team=team,
+            ctx=ctx,
+            query=tuple(query),
+            version=2,
+        )
+        page = _parse_wire(resp, _ApiTasksPageWire)
+        items: list[Task] = []
+        for task_wire in page.tasks:
+            items.append(
+                await self._hosted_task_to_domain(
+                    board_id=board_id,
+                    wire=task_wire,
+                    token=token,
+                    team=team,
+                    ctx=ctx,
+                    response=resp,
+                )
+            )
+        return TaskPage(tasks=tuple(items), next_cursor=page.cursor, cursor=page.cursor)
+
+    async def get_task(
+        self,
+        ctx: RequestContext,
+        *,
+        task_id: str,
+    ) -> Task:
+        hosted_id = self._require_task_thread_id(task_id)
+        token, team = await self._resolve_auth_and_team(ctx.team)
+        board_id = await self._resolve_board_id(ctx, token=token, team=team)
+        resp = await self._api_request(
+            "GET",
+            f"/boards/{_quote_path_segment(board_id)}/tasks/{_quote_path_segment(hosted_id)}",
+            token=token,
+            team=team,
+            ctx=ctx,
+            query={"include": "messages"},
+            version=2,
+        )
+        env = _parse_wire(resp, _ApiTaskEnvelopeWire)
+        if env.task is None:
+            raise BoardNotFoundError(
+                f"Task {task_id!r} not found",
+                code="not_a_task",
+                status_code=404,
+                origin=ErrorOrigin.BOARD,
+                response=resp,
+            )
+        return await self._hosted_task_to_domain(
+            board_id=board_id,
+            wire=env.task,
+            token=token,
+            team=team,
+            ctx=ctx,
+            response=resp,
+        )
+
+    async def claim_task(
+        self,
+        ctx: RequestContext,
+        *,
+        channel: str | None,
+        task_id: str | None,
+        lease_seconds: float | None,
+        labels: Mapping[str, str],
+        from_owners: Sequence[str],
+        wait: float | None,
+    ) -> Task | None:
+        token, team = await self._resolve_auth_and_team(ctx.team)
+        board_id = await self._resolve_board_id(ctx, token=token, team=team)
+        claim_token = secrets.token_urlsafe(32)
+        lease = lease_seconds if lease_seconds is not None else 900.0
+        if task_id is not None:
+            hosted_id = self._require_task_thread_id(task_id)
+            req = _ApiClaimTaskRequest(
+                operation_id=_uuid7(),
+                claim_token=claim_token,
+                lease_seconds=lease,
+            )
+            resp = await self._api_request(
+                "POST",
+                f"/boards/{_quote_path_segment(board_id)}/tasks/{_quote_path_segment(hosted_id)}/claim",
+                token=token,
+                team=team,
+                ctx=ctx,
+                body=req.to_json_body(),
+                version=2,
+            )
+        else:
+            assert channel is not None
+            next_req = _ApiClaimNextTaskRequest(
+                operation_id=_uuid7(),
+                channel=channel,
+                claim_token=claim_token,
+                lease_seconds=lease,
+                labels=dict(labels) if labels else None,
+                from_owners=list(from_owners) if from_owners else None,
+                wait=min(25, int(-(-wait // 1))) if wait else None,
+            )
+            resp = await self._api_request(
+                "POST",
+                f"/boards/{_quote_path_segment(board_id)}/tasks/claim",
+                token=token,
+                team=team,
+                ctx=ctx,
+                body=next_req.to_json_body(),
+                version=2,
+            )
+        env = _parse_wire(resp, _ApiTaskEnvelopeWire)
+        if env.task is None:
+            return None
+        return await self._hosted_task_to_domain(
+            board_id=board_id,
+            wire=env.task,
+            token=token,
+            team=team,
+            ctx=ctx,
+            claim_token=claim_token,
+            response=resp,
+        )
+
+    async def _hosted_task_mutation(
+        self,
+        ctx: RequestContext,
+        *,
+        task_id: str,
+        action: str,
+        request: _WireRequestModel,
+    ) -> Task:
+        hosted_id = self._require_task_thread_id(task_id)
+        token, team = await self._resolve_auth_and_team(ctx.team)
+        board_id = await self._resolve_board_id(ctx, token=token, team=team)
+        resp = await self._api_request(
+            "POST",
+            f"/boards/{_quote_path_segment(board_id)}/tasks/{_quote_path_segment(hosted_id)}/{action}",
+            token=token,
+            team=team,
+            ctx=ctx,
+            body=request.to_json_body(),
+            version=2,
+        )
+        env = _parse_wire(resp, _ApiTaskEnvelopeWire)
+        if env.task is None:
+            raise BoardResponseError(
+                f"Board API returned null task on {action}",
+                status_code=resp.status_code,
+                origin=ErrorOrigin.BOARD,
+                response=resp,
+            )
+        return await self._hosted_task_to_domain(
+            board_id=board_id,
+            wire=env.task,
+            token=token,
+            team=team,
+            ctx=ctx,
+            response=resp,
+        )
+
+    async def renew_task(
+        self,
+        ctx: RequestContext,
+        *,
+        task_id: str,
+        generation: int,
+        token: str,
+        lease_seconds: float | None,
+    ) -> Task:
+        return await self._hosted_task_mutation(
+            ctx,
+            task_id=task_id,
+            action="renew",
+            request=_ApiRenewTaskRequest(
+                operation_id=_uuid7(),
+                epoch=generation,
+                claim_token=token,
+                lease_seconds=lease_seconds if lease_seconds is not None else 900.0,
+            ),
+        )
+
+    async def complete_task(
+        self,
+        ctx: RequestContext,
+        *,
+        task_id: str,
+        generation: int,
+        token: str,
+        text: str | None,
+    ) -> Task:
+        return await self._hosted_task_mutation(
+            ctx,
+            task_id=task_id,
+            action="complete",
+            request=_ApiCompleteTaskRequest(
+                operation_id=_uuid7(),
+                epoch=generation,
+                claim_token=token,
+                result=text,
+            ),
+        )
+
+    async def fail_task(
+        self,
+        ctx: RequestContext,
+        *,
+        task_id: str,
+        generation: int,
+        token: str,
+        text: str,
+        cascade_cancel: bool,
+    ) -> Task:
+        del cascade_cancel
+        return await self._hosted_task_mutation(
+            ctx,
+            task_id=task_id,
+            action="fail",
+            request=_ApiFailTaskRequest(
+                operation_id=_uuid7(),
+                epoch=generation,
+                claim_token=token,
+                reason=text,
+            ),
+        )
+
+    async def cancel_task(
+        self,
+        ctx: RequestContext,
+        *,
+        task_id: str,
+        text: str,
+        cascade_cancel: bool,
+    ) -> Task:
+        del cascade_cancel
+        return await self._hosted_task_mutation(
+            ctx,
+            task_id=task_id,
+            action="cancel",
+            request=_ApiCancelTaskRequest(operation_id=_uuid7(), reason=text),
+        )
+
+    async def release_task(
+        self,
+        ctx: RequestContext,
+        *,
+        task_id: str,
+        generation: int,
+        token: str,
+    ) -> Task:
+        return await self._hosted_task_mutation(
+            ctx,
+            task_id=task_id,
+            action="release",
+            request=_ApiReleaseTaskRequest(
+                operation_id=_uuid7(),
+                epoch=generation,
+                claim_token=token,
+            ),
+        )
+
+    async def block_task(
+        self,
+        ctx: RequestContext,
+        *,
+        task_id: str,
+        text: str,
+        block_kind: str | None,
+        generation: int | None,
+        token: str | None,
+    ) -> Task:
+        return await self._hosted_task_mutation(
+            ctx,
+            task_id=task_id,
+            action="block",
+            request=_ApiBlockTaskRequest(
+                operation_id=_uuid7(),
+                reason=text,
+                kind=block_kind,
+                epoch=generation,
+                claim_token=token,
+            ),
+        )
+
+    async def unblock_task(
+        self,
+        ctx: RequestContext,
+        *,
+        task_id: str,
+    ) -> Task:
+        return await self._hosted_task_mutation(
+            ctx,
+            task_id=task_id,
+            action="unblock",
+            request=_ApiEmptyOpRequest(operation_id=_uuid7()),
+        )
+
+    async def reopen_task(
+        self,
+        ctx: RequestContext,
+        *,
+        task_id: str,
+    ) -> Task:
+        return await self._hosted_task_mutation(
+            ctx,
+            task_id=task_id,
+            action="reopen",
+            request=_ApiEmptyOpRequest(operation_id=_uuid7()),
+        )
+
+    async def set_task_needs(
+        self,
+        ctx: RequestContext,
+        *,
+        task_id: str,
+        needs: Sequence[str],
+    ) -> Task:
+        hosted_needs = [self._require_task_thread_id(n) for n in needs]
+        return await self._hosted_task_mutation(
+            ctx,
+            task_id=task_id,
+            action="needs",
+            request=_ApiSetTaskNeedsRequest(operation_id=_uuid7(), needs=hosted_needs),
+        )
+
 
 # ---------------------------------------------------------------------------
 # Unified BoardApiClient facade
@@ -3539,6 +5219,271 @@ class BoardApiClient:
     ) -> Message:
         """Look up a previously posted message by its client idempotency key."""
         return await self._protocol.get_posted(ctx, idempotency_key=idempotency_key)
+
+    async def list_channels(
+        self,
+        ctx: RequestContext,
+        *,
+        prefix: str | None,
+        after: str | None,
+        limit: int | None,
+    ) -> ChannelPage:
+        """List channels visible to the caller."""
+        return await self._protocol.list_channels(ctx, prefix=prefix, after=after, limit=limit)
+
+    async def read_channel(
+        self,
+        ctx: RequestContext,
+        *,
+        channel: str,
+        limit: int | None,
+        after: str | None,
+        before: str | None,
+    ) -> MessagePage:
+        """Read messages from a channel with cursor pagination."""
+        return await self._protocol.read_channel(
+            ctx,
+            channel=channel,
+            limit=limit,
+            after=after,
+            before=before,
+        )
+
+    async def read_thread(
+        self,
+        ctx: RequestContext,
+        *,
+        thread_id: str,
+        limit: int | None,
+        after: str | None,
+    ) -> Thread:
+        """Read a thread root message and its replies."""
+        return await self._protocol.read_thread(ctx, thread_id=thread_id, limit=limit, after=after)
+
+    async def create_task(
+        self,
+        ctx: RequestContext,
+        *,
+        channel: str | None,
+        text: str | None,
+        thread_id: str | None,
+        labels: Mapping[str, str],
+        attachments: Sequence[str],
+        no_sync: bool,
+        needs: Sequence[str],
+        assignee: str | None,
+        claim: bool,
+        lease_seconds: float | None,
+        idempotency_key: str | None,
+    ) -> Task:
+        """Create a new task or adopt an existing thread root as a task."""
+        return await self._protocol.create_task(
+            ctx,
+            channel=channel,
+            text=text,
+            thread_id=thread_id,
+            labels=labels,
+            attachments=attachments,
+            no_sync=no_sync,
+            needs=needs,
+            assignee=assignee,
+            claim=claim,
+            lease_seconds=lease_seconds,
+            idempotency_key=idempotency_key,
+        )
+
+    async def list_tasks(
+        self,
+        ctx: RequestContext,
+        *,
+        channel: str | None,
+        state: str | None,
+        labels: Mapping[str, str],
+        owner: str | None,
+        assignee: str | None,
+        needs: str | None,
+        limit: int | None,
+        after: str | None,
+    ) -> TaskPage:
+        """List tasks matching optional channel, state, label, and dependency filters."""
+        return await self._protocol.list_tasks(
+            ctx,
+            channel=channel,
+            state=state,
+            labels=labels,
+            owner=owner,
+            assignee=assignee,
+            needs=needs,
+            limit=limit,
+            after=after,
+        )
+
+    async def get_task(
+        self,
+        ctx: RequestContext,
+        *,
+        task_id: str,
+    ) -> Task:
+        """Fetch a single task by ID."""
+        return await self._protocol.get_task(ctx, task_id=task_id)
+
+    async def claim_task(
+        self,
+        ctx: RequestContext,
+        *,
+        channel: str | None,
+        task_id: str | None,
+        lease_seconds: float | None,
+        labels: Mapping[str, str],
+        from_owners: Sequence[str],
+        wait: float | None,
+    ) -> Task | None:
+        """Claim the next ready task in a channel or a specific task by ID."""
+        return await self._protocol.claim_task(
+            ctx,
+            channel=channel,
+            task_id=task_id,
+            lease_seconds=lease_seconds,
+            labels=labels,
+            from_owners=from_owners,
+            wait=wait,
+        )
+
+    async def renew_task(
+        self,
+        ctx: RequestContext,
+        *,
+        task_id: str,
+        generation: int,
+        token: str,
+        lease_seconds: float | None,
+    ) -> Task:
+        """Extend an active task lease."""
+        return await self._protocol.renew_task(
+            ctx,
+            task_id=task_id,
+            generation=generation,
+            token=token,
+            lease_seconds=lease_seconds,
+        )
+
+    async def complete_task(
+        self,
+        ctx: RequestContext,
+        *,
+        task_id: str,
+        generation: int,
+        token: str,
+        text: str | None,
+    ) -> Task:
+        """Mark a claimed task completed."""
+        return await self._protocol.complete_task(
+            ctx,
+            task_id=task_id,
+            generation=generation,
+            token=token,
+            text=text,
+        )
+
+    async def fail_task(
+        self,
+        ctx: RequestContext,
+        *,
+        task_id: str,
+        generation: int,
+        token: str,
+        text: str,
+        cascade_cancel: bool,
+    ) -> Task:
+        """Mark a claimed task failed."""
+        return await self._protocol.fail_task(
+            ctx,
+            task_id=task_id,
+            generation=generation,
+            token=token,
+            text=text,
+            cascade_cancel=cascade_cancel,
+        )
+
+    async def cancel_task(
+        self,
+        ctx: RequestContext,
+        *,
+        task_id: str,
+        text: str,
+        cascade_cancel: bool,
+    ) -> Task:
+        """Cancel an open task."""
+        return await self._protocol.cancel_task(
+            ctx,
+            task_id=task_id,
+            text=text,
+            cascade_cancel=cascade_cancel,
+        )
+
+    async def release_task(
+        self,
+        ctx: RequestContext,
+        *,
+        task_id: str,
+        generation: int,
+        token: str,
+    ) -> Task:
+        """Release an active task claim back to ready/waiting."""
+        return await self._protocol.release_task(
+            ctx,
+            task_id=task_id,
+            generation=generation,
+            token=token,
+        )
+
+    async def block_task(
+        self,
+        ctx: RequestContext,
+        *,
+        task_id: str,
+        text: str,
+        block_kind: str | None,
+        generation: int | None,
+        token: str | None,
+    ) -> Task:
+        """Block a task with a reason and optional kind."""
+        return await self._protocol.block_task(
+            ctx,
+            task_id=task_id,
+            text=text,
+            block_kind=block_kind,
+            generation=generation,
+            token=token,
+        )
+
+    async def unblock_task(
+        self,
+        ctx: RequestContext,
+        *,
+        task_id: str,
+    ) -> Task:
+        """Unblock a held task."""
+        return await self._protocol.unblock_task(ctx, task_id=task_id)
+
+    async def reopen_task(
+        self,
+        ctx: RequestContext,
+        *,
+        task_id: str,
+    ) -> Task:
+        """Reopen a finished task."""
+        return await self._protocol.reopen_task(ctx, task_id=task_id)
+
+    async def set_task_needs(
+        self,
+        ctx: RequestContext,
+        *,
+        task_id: str,
+        needs: Sequence[str],
+    ) -> Task:
+        """Replace a task's prerequisite task IDs."""
+        return await self._protocol.set_task_needs(ctx, task_id=task_id, needs=needs)
 
 
 __all__ = [

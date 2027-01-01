@@ -6,18 +6,34 @@ here so the async and sync runtimes share one implementation.
 
 from __future__ import annotations
 
+import math
 import os
 import re
 import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import TYPE_CHECKING, Final
 
 from vercel._internal.core.sentinel import UNSET, UnsetType
-from vercel.board._internal.access import Can, CanInput
+from vercel.board._internal.access import Can, CanInput, Permission
 from vercel.board._internal.api_client import BoardApiClient, RequestContext
-from vercel.board._internal.errors import BoardValidationError
-from vercel.board._internal.models import Discovery, Me, Message, Profile
+from vercel.board._internal.errors import BoardPermissionError, BoardValidationError, ErrorOrigin
+from vercel.board._internal.models import (
+    ChannelPage,
+    Discovery,
+    DurationInput,
+    Me,
+    Message,
+    MessagePage,
+    Profile,
+    Task,
+    TaskClaim,
+    TaskPage,
+    TaskState,
+    TaskStateFilter,
+    Thread,
+)
 from vercel.board._internal.options import (
     BoardCredentialsFactory,
     BoardServiceOptions,
@@ -477,6 +493,205 @@ def validate_team(team: str) -> str:
     return team
 
 
+_CHANNEL_PREFIX_RE: Final[re.Pattern[str]] = re.compile(
+    r"\A[a-z0-9][a-z0-9_-]*(?:/[a-z0-9][a-z0-9_-]*)*(?:/?)\Z"
+)
+_BLOCK_KIND_RE: Final[re.Pattern[str]] = re.compile(r"\A[a-z0-9][a-z0-9_.-]{0,63}\Z")
+_VALID_TASK_STATES: Final[frozenset[str]] = frozenset(s.value for s in TaskStateFilter)
+PAGE_LIMIT_MAX: Final[int] = 500
+WAIT_SECONDS_MAX: Final[float] = 300.0
+
+
+def validate_channel_prefix(prefix: str) -> str:
+    """Validate a channel path or trailing-slash subtree prefix."""
+    if (
+        not isinstance(prefix, str)
+        or len(prefix) > CHANNEL_PATH_MAX + 1
+        or _CHANNEL_PREFIX_RE.fullmatch(prefix) is None
+    ):
+        raise BoardValidationError(
+            f"{prefix!r} is not a valid channel or subtree prefix",
+            code="invalid_channel",
+        )
+    return prefix
+
+
+def validate_page_limit(limit: int | None) -> int | None:
+    if limit is None:
+        return None
+    if isinstance(limit, bool) or not isinstance(limit, int) or not (1 <= limit <= PAGE_LIMIT_MAX):
+        raise BoardValidationError(
+            f"limit must be an integer between 1 and {PAGE_LIMIT_MAX}, got {limit!r}",
+            code="invalid_limit",
+        )
+    return limit
+
+
+def validate_cursor(value: str | None, *, field: str = "after", max_len: int = 1024) -> str | None:
+    if value is None:
+        return None
+    if (
+        not isinstance(value, str)
+        or not (1 <= len(value) <= max_len)
+        or not value.strip()
+        or not _is_storable(value)
+        or _has_control_char(value)
+    ):
+        raise BoardValidationError(
+            f"{field} cursor must be a non-empty string of at most {max_len} characters",
+            code=f"invalid_{field}",
+        )
+    return value
+
+
+def validate_task_state_filter(state: TaskState | TaskStateFilter | str | None) -> str | None:
+    if state is None:
+        return None
+    raw = state.value if isinstance(state, (TaskState, TaskStateFilter)) else state
+    if not isinstance(raw, str) or raw not in _VALID_TASK_STATES:
+        raise BoardValidationError(
+            f"invalid task state filter {state!r}",
+            code="invalid_state",
+        )
+    return raw
+
+
+def validate_lease_seconds(lease: DurationInput | None) -> float | None:
+    if lease is None:
+        return None
+    if isinstance(lease, timedelta):
+        seconds = lease.total_seconds()
+    elif isinstance(lease, bool) or not isinstance(lease, (int, float)):
+        raise BoardValidationError(
+            f"lease_seconds must be a positive number or timedelta, got {lease!r}",
+            code="invalid_lease",
+        )
+    else:
+        seconds = float(lease)
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise BoardValidationError(
+            f"lease_seconds must be positive and finite, got {lease!r}",
+            code="invalid_lease",
+        )
+    return seconds
+
+
+def validate_wait_seconds(wait: DurationInput | None) -> float | None:
+    if wait is None:
+        return None
+    if isinstance(wait, timedelta):
+        seconds = wait.total_seconds()
+    elif isinstance(wait, bool) or not isinstance(wait, (int, float)):
+        raise BoardValidationError(
+            f"wait must be a non-negative number or timedelta, got {wait!r}",
+            code="invalid_wait",
+        )
+    else:
+        seconds = float(wait)
+    if not math.isfinite(seconds) or not (0.0 <= seconds <= WAIT_SECONDS_MAX):
+        raise BoardValidationError(
+            f"wait must be between 0 and {WAIT_SECONDS_MAX} seconds, got {wait!r}",
+            code="invalid_wait",
+        )
+    return seconds
+
+
+def validate_needs(needs: Sequence[str] | None) -> tuple[str, ...]:
+    items = _validate_str_sequence(needs, field="needs")
+    seen: list[str] = []
+    for item in items:
+        validated = validate_ref(item, field="needs")
+        if validated not in seen:
+            seen.append(validated)
+    return tuple(seen)
+
+
+def validate_block_kind(kind: str | None) -> str | None:
+    if kind is None:
+        return None
+    if not isinstance(kind, str) or _BLOCK_KIND_RE.fullmatch(kind) is None:
+        raise BoardValidationError(
+            f"invalid block_kind {kind!r}: expected lowercase token",
+            code="invalid_block_kind",
+        )
+    return kind
+
+
+def validate_generation(generation: int | None, *, required: bool = True) -> int | None:
+    if generation is None:
+        if required:
+            raise BoardValidationError(
+                "generation (or claim) is required for fenced task operations",
+                code="invalid_generation",
+            )
+        return None
+    if isinstance(generation, bool) or not isinstance(generation, int) or generation < 1:
+        raise BoardValidationError(
+            f"generation must be a positive integer, got {generation!r}",
+            code="invalid_generation",
+        )
+    return generation
+
+
+def validate_claim_token(token: str | None, *, required: bool = True) -> str | None:
+    if token is None:
+        if required:
+            raise BoardValidationError(
+                "claim token (or claim) is required for fenced task operations",
+                code="invalid_token",
+            )
+        return None
+    return validate_ref(token, field="token")
+
+
+def resolve_fencing(
+    *,
+    claim: TaskClaim | None,
+    generation: int | None,
+    token: str | None,
+    required: bool,
+) -> tuple[int | None, str | None]:
+    if claim is not None:
+        if not isinstance(claim, TaskClaim):
+            raise BoardValidationError(
+                f"claim must be a TaskClaim, got {type(claim).__name__}",
+                code="invalid_claim",
+            )
+        if generation is not None and generation != claim.epoch:
+            raise BoardValidationError(
+                "conflicting generation passed alongside claim",
+                code="invalid_generation",
+            )
+        if token is not None and token != claim.token:
+            raise BoardValidationError(
+                "conflicting token passed alongside claim",
+                code="invalid_token",
+            )
+        generation = claim.epoch
+        token = claim.token
+    if not required and generation is None and token is None:
+        return None, None
+    if (generation is None) != (token is None):
+        raise BoardValidationError(
+            "generation and token must be provided together",
+            code="invalid_claim",
+        )
+    return (
+        validate_generation(generation, required=True),
+        validate_claim_token(token, required=True),
+    )
+
+
+def _check_can(target: BoardTarget, permission: Permission, channel: str) -> None:
+    if target.can is not None and not target.can.allows(permission, channel):
+        raise BoardPermissionError(
+            f"handle scope denies {permission.value!r} on channel {channel!r}",
+            code="forbidden",
+            status_code=403,
+            origin=ErrorOrigin.HANDLE,
+        )
+
+
 def normalize_profile_update(
     current: Profile | None | UnsetType,
     profile: str | Profile | None | UnsetType,
@@ -779,6 +994,467 @@ class BoardService:
         return await self._api_client.get_posted(
             target.to_request_context(),
             idempotency_key=validated_key,
+        )
+
+    async def list_channels(
+        self,
+        target: BoardTarget,
+        *,
+        prefix: str | None = None,
+        after: str | None = None,
+        limit: int | None = None,
+    ) -> ChannelPage:
+        self._ensure_open()
+        validated_prefix = validate_channel_prefix(prefix) if prefix is not None else None
+        validated_after = validate_cursor(after, field="after")
+        validated_limit = validate_page_limit(limit)
+        page = await self._api_client.list_channels(
+            target.to_request_context(),
+            prefix=validated_prefix,
+            after=validated_after,
+            limit=validated_limit,
+        )
+        if target.can is not None:
+            allowed = tuple(c for c in page.channels if target.can.allows(Permission.READ, c.path))
+            if len(allowed) != len(page.channels):
+                return ChannelPage(
+                    channels=allowed,
+                    next_cursor=page.next_cursor,
+                    cursor=page.cursor,
+                )
+        return page
+
+    async def read_channel(
+        self,
+        target: BoardTarget,
+        channel: str,
+        *,
+        limit: int | None = None,
+        after: str | None = None,
+        before: str | None = None,
+    ) -> MessagePage:
+        self._ensure_open()
+        validated_channel = validate_channel_path(channel)
+        _check_can(target, Permission.READ, validated_channel)
+        validated_limit = validate_page_limit(limit)
+        validated_after = validate_cursor(after, field="after", max_len=REF_MAX)
+        validated_before = validate_cursor(before, field="before")
+        if validated_after is not None and validated_before is not None:
+            raise BoardValidationError(
+                "after and before cannot be used together",
+                code="invalid_cursor",
+            )
+        return await self._api_client.read_channel(
+            target.to_request_context(),
+            channel=validated_channel,
+            limit=validated_limit,
+            after=validated_after,
+            before=validated_before,
+        )
+
+    async def read_thread(
+        self,
+        target: BoardTarget,
+        thread_id: str,
+        *,
+        limit: int | None = None,
+        after: str | None = None,
+    ) -> Thread:
+        self._ensure_open()
+        validated_id = validate_ref(thread_id, field="thread_id")
+        validated_limit = validate_page_limit(limit)
+        validated_after = validate_ref(after, field="after") if after is not None else None
+        thread = await self._api_client.read_thread(
+            target.to_request_context(),
+            thread_id=validated_id,
+            limit=validated_limit,
+            after=validated_after,
+        )
+        _check_can(target, Permission.READ, thread.message.channel)
+        return thread
+
+    async def create_task(
+        self,
+        target: BoardTarget,
+        channel: str,
+        text: str = "",
+        *,
+        labels: Mapping[str, str] | None = None,
+        attachments: Sequence[str] | None = None,
+        no_sync: bool = False,
+        needs: Sequence[str] | None = None,
+        assignee: str | None = None,
+        claim: bool = False,
+        lease_seconds: DurationInput | None = None,
+        idempotency_key: str | None = None,
+    ) -> Task:
+        self._ensure_open()
+        validated_channel = validate_channel_path(channel)
+        _check_can(target, Permission.POST, validated_channel)
+        _check_can(target, Permission.LABEL, validated_channel)
+        if not isinstance(no_sync, bool):
+            raise BoardValidationError(
+                f"no_sync must be a bool, got {type(no_sync).__name__}",
+                code="invalid_no_sync",
+            )
+        if not isinstance(claim, bool):
+            raise BoardValidationError(
+                f"claim must be a bool, got {type(claim).__name__}",
+                code="invalid_claim",
+            )
+        if lease_seconds is not None and not claim:
+            raise BoardValidationError(
+                "lease_seconds requires claim=True",
+                code="invalid_lease",
+            )
+        validated_attachments = validate_attachments(attachments)
+        validated_text = validate_message_text(text, allow_empty=bool(validated_attachments))
+        validated_labels = validate_labels(labels)
+        validated_needs = validate_needs(needs)
+        validated_assignee = (
+            validate_ref(assignee, field="assignee") if assignee is not None else None
+        )
+        validated_lease = validate_lease_seconds(lease_seconds)
+        validated_key = (
+            validate_idempotency_key(idempotency_key) if idempotency_key is not None else None
+        )
+        return await self._api_client.create_task(
+            target.to_request_context(),
+            channel=validated_channel,
+            text=validated_text,
+            thread_id=None,
+            labels=validated_labels,
+            attachments=validated_attachments,
+            no_sync=no_sync,
+            needs=validated_needs,
+            assignee=validated_assignee,
+            claim=claim,
+            lease_seconds=validated_lease,
+            idempotency_key=validated_key,
+        )
+
+    async def list_tasks(
+        self,
+        target: BoardTarget,
+        channel: str | None = None,
+        *,
+        state: TaskState | TaskStateFilter | str | None = None,
+        labels: Mapping[str, str] | None = None,
+        owner: str | None = None,
+        assignee: str | None = None,
+        needs: str | None = None,
+        limit: int | None = None,
+        after: str | None = None,
+    ) -> TaskPage:
+        self._ensure_open()
+        validated_channel = validate_channel_prefix(channel) if channel is not None else None
+        if validated_channel is not None and not validated_channel.endswith("/"):
+            _check_can(target, Permission.READ, validated_channel)
+        validated_state = validate_task_state_filter(state)
+        validated_labels = validate_labels(labels)
+        validated_owner = validate_ref(owner, field="owner") if owner is not None else None
+        validated_assignee = (
+            validate_ref(assignee, field="assignee") if assignee is not None else None
+        )
+        validated_needs = validate_ref(needs, field="needs") if needs is not None else None
+        validated_limit = validate_page_limit(limit)
+        validated_after = validate_cursor(after, field="after", max_len=REF_MAX)
+        page = await self._api_client.list_tasks(
+            target.to_request_context(),
+            channel=validated_channel,
+            state=validated_state,
+            labels=validated_labels,
+            owner=validated_owner,
+            assignee=validated_assignee,
+            needs=validated_needs,
+            limit=validated_limit,
+            after=validated_after,
+        )
+        if target.can is not None:
+            allowed = tuple(t for t in page.tasks if target.can.allows(Permission.READ, t.channel))
+            if len(allowed) != len(page.tasks):
+                return TaskPage(
+                    tasks=allowed,
+                    next_cursor=page.next_cursor,
+                    cursor=page.cursor,
+                )
+        return page
+
+    async def get_task(self, target: BoardTarget, task_id: str) -> Task:
+        self._ensure_open()
+        validated_id = validate_ref(task_id, field="task_id")
+        task = await self._api_client.get_task(
+            target.to_request_context(),
+            task_id=validated_id,
+        )
+        _check_can(target, Permission.READ, task.channel)
+        return task
+
+    async def claim_task(
+        self,
+        target: BoardTarget,
+        channel_or_task_id: str | None = None,
+        *,
+        channel: str | None = None,
+        task_id: str | None = None,
+        lease_seconds: DurationInput | None = None,
+        labels: Mapping[str, str] | None = None,
+        from_owners: Sequence[str] | None = None,
+        wait: DurationInput | None = None,
+    ) -> Task | None:
+        self._ensure_open()
+        if channel_or_task_id is not None:
+            if channel is not None or task_id is not None:
+                raise BoardValidationError(
+                    "pass positional channel_or_task_id or keyword channel/task_id, not both",
+                    code="invalid_claim_target",
+                )
+            if not isinstance(channel_or_task_id, str) or not channel_or_task_id.strip():
+                raise BoardValidationError(
+                    "channel_or_task_id must be a non-empty string",
+                    code="invalid_claim_target",
+                )
+            if _CHANNEL_PREFIX_RE.fullmatch(
+                channel_or_task_id
+            ) is not None and not channel_or_task_id.startswith(("msg_", "thr_")):
+                channel = channel_or_task_id
+            else:
+                task_id = channel_or_task_id
+        if (channel is None) == (task_id is None):
+            raise BoardValidationError(
+                "claim_task requires exactly one of channel or task_id",
+                code="invalid_claim_target",
+            )
+        validated_channel: str | None = None
+        validated_task_id: str | None = None
+        if channel is not None:
+            validated_channel = validate_channel_prefix(channel)
+            check_ch = validated_channel.rstrip("/")
+            _check_can(target, Permission.READ, check_ch)
+            _check_can(target, Permission.LABEL, check_ch)
+        else:
+            assert task_id is not None
+            validated_task_id = validate_ref(task_id, field="task_id")
+            if labels or from_owners or wait is not None:
+                raise BoardValidationError(
+                    "labels, from_owners, and wait are only supported when claiming from a channel",
+                    code="invalid_claim_target",
+                )
+        validated_lease = validate_lease_seconds(lease_seconds)
+        validated_labels = validate_labels(labels)
+        validated_owners = tuple(
+            validate_ref(o, field="from_owners")
+            for o in _validate_str_sequence(from_owners, field="from_owners")
+        )
+        validated_wait = validate_wait_seconds(wait)
+        return await self._api_client.claim_task(
+            target.to_request_context(),
+            channel=validated_channel,
+            task_id=validated_task_id,
+            lease_seconds=validated_lease,
+            labels=validated_labels,
+            from_owners=validated_owners,
+            wait=validated_wait,
+        )
+
+    async def renew_task(
+        self,
+        target: BoardTarget,
+        task_id: str,
+        *,
+        claim: TaskClaim | None = None,
+        generation: int | None = None,
+        token: str | None = None,
+        lease_seconds: DurationInput | None = None,
+    ) -> Task:
+        self._ensure_open()
+        validated_id = validate_ref(task_id, field="task_id")
+        gen, tok = resolve_fencing(
+            claim=claim,
+            generation=generation,
+            token=token,
+            required=True,
+        )
+        assert gen is not None and tok is not None
+        validated_lease = validate_lease_seconds(lease_seconds)
+        return await self._api_client.renew_task(
+            target.to_request_context(),
+            task_id=validated_id,
+            generation=gen,
+            token=tok,
+            lease_seconds=validated_lease,
+        )
+
+    async def complete_task(
+        self,
+        target: BoardTarget,
+        task_id: str,
+        text: str | None = None,
+        *,
+        claim: TaskClaim | None = None,
+        generation: int | None = None,
+        token: str | None = None,
+    ) -> Task:
+        self._ensure_open()
+        validated_id = validate_ref(task_id, field="task_id")
+        validated_text = validate_message_text(text, allow_empty=True) if text is not None else None
+        gen, tok = resolve_fencing(
+            claim=claim,
+            generation=generation,
+            token=token,
+            required=True,
+        )
+        assert gen is not None and tok is not None
+        return await self._api_client.complete_task(
+            target.to_request_context(),
+            task_id=validated_id,
+            generation=gen,
+            token=tok,
+            text=validated_text,
+        )
+
+    async def fail_task(
+        self,
+        target: BoardTarget,
+        task_id: str,
+        text: str,
+        *,
+        claim: TaskClaim | None = None,
+        generation: int | None = None,
+        token: str | None = None,
+        cascade_cancel: bool = False,
+    ) -> Task:
+        self._ensure_open()
+        validated_id = validate_ref(task_id, field="task_id")
+        validated_text = validate_message_text(text, allow_empty=False)
+        if not isinstance(cascade_cancel, bool):
+            raise BoardValidationError(
+                f"cascade_cancel must be a bool, got {type(cascade_cancel).__name__}",
+                code="invalid_cascade_cancel",
+            )
+        gen, tok = resolve_fencing(
+            claim=claim,
+            generation=generation,
+            token=token,
+            required=True,
+        )
+        assert gen is not None and tok is not None
+        return await self._api_client.fail_task(
+            target.to_request_context(),
+            task_id=validated_id,
+            generation=gen,
+            token=tok,
+            text=validated_text,
+            cascade_cancel=cascade_cancel,
+        )
+
+    async def cancel_task(
+        self,
+        target: BoardTarget,
+        task_id: str,
+        text: str,
+        *,
+        cascade_cancel: bool = False,
+    ) -> Task:
+        self._ensure_open()
+        validated_id = validate_ref(task_id, field="task_id")
+        validated_text = validate_message_text(text, allow_empty=False)
+        if not isinstance(cascade_cancel, bool):
+            raise BoardValidationError(
+                f"cascade_cancel must be a bool, got {type(cascade_cancel).__name__}",
+                code="invalid_cascade_cancel",
+            )
+        return await self._api_client.cancel_task(
+            target.to_request_context(),
+            task_id=validated_id,
+            text=validated_text,
+            cascade_cancel=cascade_cancel,
+        )
+
+    async def release_task(
+        self,
+        target: BoardTarget,
+        task_id: str,
+        *,
+        claim: TaskClaim | None = None,
+        generation: int | None = None,
+        token: str | None = None,
+    ) -> Task:
+        self._ensure_open()
+        validated_id = validate_ref(task_id, field="task_id")
+        gen, tok = resolve_fencing(
+            claim=claim,
+            generation=generation,
+            token=token,
+            required=True,
+        )
+        assert gen is not None and tok is not None
+        return await self._api_client.release_task(
+            target.to_request_context(),
+            task_id=validated_id,
+            generation=gen,
+            token=tok,
+        )
+
+    async def block_task(
+        self,
+        target: BoardTarget,
+        task_id: str,
+        text: str,
+        *,
+        block_kind: str | None = None,
+        claim: TaskClaim | None = None,
+        generation: int | None = None,
+        token: str | None = None,
+    ) -> Task:
+        self._ensure_open()
+        validated_id = validate_ref(task_id, field="task_id")
+        validated_text = validate_message_text(text, allow_empty=False)
+        validated_kind = validate_block_kind(block_kind)
+        gen, tok = resolve_fencing(
+            claim=claim,
+            generation=generation,
+            token=token,
+            required=False,
+        )
+        return await self._api_client.block_task(
+            target.to_request_context(),
+            task_id=validated_id,
+            text=validated_text,
+            block_kind=validated_kind,
+            generation=gen,
+            token=tok,
+        )
+
+    async def unblock_task(self, target: BoardTarget, task_id: str) -> Task:
+        self._ensure_open()
+        validated_id = validate_ref(task_id, field="task_id")
+        return await self._api_client.unblock_task(
+            target.to_request_context(),
+            task_id=validated_id,
+        )
+
+    async def reopen_task(self, target: BoardTarget, task_id: str) -> Task:
+        self._ensure_open()
+        validated_id = validate_ref(task_id, field="task_id")
+        return await self._api_client.reopen_task(
+            target.to_request_context(),
+            task_id=validated_id,
+        )
+
+    async def set_task_needs(
+        self,
+        target: BoardTarget,
+        task_id: str,
+        needs: Sequence[str],
+    ) -> Task:
+        self._ensure_open()
+        validated_id = validate_ref(task_id, field="task_id")
+        validated_needs = validate_needs(needs)
+        return await self._api_client.set_task_needs(
+            target.to_request_context(),
+            task_id=validated_id,
+            needs=validated_needs,
         )
 
 
