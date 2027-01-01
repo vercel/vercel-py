@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
 from types import TracebackType
 from typing import Self
 
@@ -29,6 +30,7 @@ from vercel.board._internal.options import BoardServiceOptions
 from vercel.board._internal.service import (
     BoardService,
     BoardTarget,
+    create_sqlite_service,
     get_board_service,
 )
 
@@ -42,7 +44,7 @@ class Board:
     pinned session.
     """
 
-    __slots__ = ("_target", "_session")
+    __slots__ = ("_target", "_session", "_pinned_service")
 
     def __init__(
         self,
@@ -50,11 +52,18 @@ class Board:
         name: str | None = None,
         team: str | None = None,
         ensure: bool = True,
+        url: str | None = None,
+        sqlite: str | Path | None = None,
+        principal: str | None = None,
+        clock: Callable[[], float] | None = None,
         profile: Profile | None | UnsetType = UNSET,
         can: Can | None = None,
         _target: BoardTarget | None = None,
         _session: SdkSession | None = None,
+        _pinned_service: BoardService | None = None,
     ) -> None:
+        from vercel.board._internal.sqlite_protocol import is_sqlite_url
+
         self._target = (
             _target
             if _target is not None
@@ -67,8 +76,26 @@ class Board:
             )
         )
         self._session = _session
+        if _pinned_service is not None:
+            self._pinned_service: BoardService | None = _pinned_service
+        elif sqlite is not None or is_sqlite_url(url):
+            self._pinned_service = create_sqlite_service(
+                sqlite=sqlite, url=url, principal=principal, clock=clock
+            )
+        else:
+            if url is not None:
+                from vercel.board._internal.errors import BoardValidationError
+
+                raise BoardValidationError(
+                    "HTTP url must be configured via BoardServiceOptions(url=...); "
+                    "pass url='sqlite://...' or sqlite=... for embedded SQLite handles",
+                    code="invalid_url",
+                )
+            self._pinned_service = None
 
     def _service(self) -> BoardService:
+        if self._pinned_service is not None:
+            return self._pinned_service
         session = self._session if self._session is not None else get_active_session()
         return get_board_service(session)
 
@@ -88,6 +115,7 @@ class Board:
         return Board(
             _target=self._target.with_profile(profile, avatar=avatar, can=can),
             _session=self._session,
+            _pinned_service=self._pinned_service,
         )
 
     async def discovery(self) -> Discovery:
@@ -456,6 +484,10 @@ def board(
     name: str | None = None,
     team: str | None = None,
     ensure: bool = True,
+    url: str | None = None,
+    sqlite: str | Path | None = None,
+    principal: str | None = None,
+    clock: Callable[[], float] | None = None,
 ) -> Board:
     """Create a lazy asynchronous Board handle with zero I/O.
 
@@ -467,7 +499,15 @@ def board(
             exist. Pass ``False`` to fail with :class:`BoardNotFoundError`
             instead.
     """
-    return Board(name=name, team=team, ensure=ensure)
+    return Board(
+        name=name,
+        team=team,
+        ensure=ensure,
+        url=url,
+        sqlite=sqlite,
+        principal=principal,
+        clock=clock,
+    )
 
 
 class BoardClient:

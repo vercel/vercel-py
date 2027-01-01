@@ -22,6 +22,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from importlib.metadata import PackageNotFoundError, version as _pkg_version
+from pathlib import Path
 from types import MappingProxyType
 from typing import Final, Literal, TypeVar
 from urllib.parse import quote, urlencode, urlsplit, urlunsplit
@@ -5075,6 +5076,7 @@ class BoardApiClient:
         self,
         *,
         url: str | None,
+        sqlite: str | Path | None = None,
         api_base_url: str,
         team: str | None,
         credentials_factory: BoardCredentialsFactory | None,
@@ -5082,14 +5084,42 @@ class BoardApiClient:
         timeout: timedelta,
         sleep: SleepFn,
         sync_mode: bool,
+        principal: str | None = None,
+        clock: Callable[[], float] | None = None,
     ) -> None:
+        from vercel.board._internal.sqlite_protocol import (
+            DEFAULT_SQLITE_PRINCIPAL,
+            _SqliteBoardProtocol,
+            is_sqlite_url,
+            parse_sqlite_target,
+        )
+
+        self._protocol: _BoardProtocol
+        if sqlite is not None and url is not None:
+            raise BoardValidationError(
+                "pass either url or sqlite, not both",
+                code="invalid_sqlite",
+            )
+        if sqlite is not None:
+            self._protocol = _SqliteBoardProtocol(
+                database=parse_sqlite_target(sqlite),
+                principal=principal or DEFAULT_SQLITE_PRINCIPAL,
+                clock=clock,
+            )
+            return
+        if url is not None and is_sqlite_url(url):
+            self._protocol = _SqliteBoardProtocol(
+                database=parse_sqlite_target(url),
+                principal=principal or DEFAULT_SQLITE_PRINCIPAL,
+                clock=clock,
+            )
+            return
         runner = _RequestRunner(
             transport=transport,
             timeout=timeout,
             sleep=sleep,
             sync_mode=sync_mode,
         )
-        self._protocol: _BoardProtocol
         if url is not None:
             self._protocol = _HttpBoardProtocol(
                 base_url=url,

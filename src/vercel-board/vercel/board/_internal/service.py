@@ -13,6 +13,7 @@ import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
+from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 from vercel._internal.core.sentinel import UNSET, UnsetType
@@ -1468,6 +1469,7 @@ def _create_service(
     return BoardService(
         api_client=BoardApiClient(
             url=options.url,
+            sqlite=options.sqlite,
             api_base_url=options.api_base_url,
             team=options.team,
             credentials_factory=credentials_factory,
@@ -1475,6 +1477,8 @@ def _create_service(
             timeout=options.timeout,
             sleep=session.sleep,
             sync_mode=sync_mode,
+            principal=options.principal,
+            clock=options.clock,
         ),
         ensure_open=session.check_open,
     )
@@ -1513,6 +1517,34 @@ def get_sync_board_service(session: SyncSdkSession) -> BoardService:
         )
 
     return session.get_or_create_service(BoardService, factory)
+
+
+def create_sqlite_service(
+    *,
+    sqlite: str | Path | None = None,
+    url: str | None = None,
+    principal: str | None = None,
+    clock: Callable[[], float] | None = None,
+) -> BoardService:
+    """Create a standalone embedded-SQLite ``BoardService`` owned by a handle."""
+    from vercel.board._internal.sqlite_protocol import (
+        DEFAULT_SQLITE_PRINCIPAL,
+        _SqliteBoardProtocol,
+        parse_sqlite_target,
+    )
+
+    if sqlite is not None and url is not None:
+        raise BoardValidationError("pass either url or sqlite, not both", code="invalid_sqlite")
+    raw_target = sqlite if sqlite is not None else url
+    assert raw_target is not None
+    proto = _SqliteBoardProtocol(
+        database=parse_sqlite_target(raw_target),
+        principal=principal or DEFAULT_SQLITE_PRINCIPAL,
+        clock=clock,
+    )
+    client = object.__new__(BoardApiClient)
+    client._protocol = proto
+    return BoardService(api_client=client, ensure_open=lambda: None)
 
 
 __all__ = [
