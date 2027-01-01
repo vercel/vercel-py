@@ -174,22 +174,42 @@ class _BoardServiceOptionsKey(ServiceOptions):
 
 class _BoardServiceOptionsBase(BoardValueModel):
     url: str | None = Field(default_factory=default_board_url)
+    sqlite: str | Path | None = None
     api_base_url: str = DEFAULT_API_BASE_URL
     team: str | None = None
     timeout: Annotated[timedelta, BeforeValidator(_coerce_timeout)] = DEFAULT_BOARD_TIMEOUT
+    principal: str | None = None
+    clock: Callable[[], float] | None = None
 
     @field_validator("url")
     @classmethod
     def _validate_url(cls, value: str | None) -> str | None:
         if value is None:
             return None
-        stripped = value.strip().rstrip("/")
+        stripped = value.strip()
         if not stripped:
-            raise BoardValidationError("url must be a non-empty HTTP(S) URL or None")
+            raise BoardValidationError("url must be a non-empty HTTP(S) or sqlite:// URL or None")
+        if stripped.startswith("sqlite:"):
+            from vercel.board._internal.sqlite_protocol import parse_sqlite_target
+
+            parse_sqlite_target(stripped)
+            return stripped
+        stripped = stripped.rstrip("/")
         parsed = urlparse(stripped)
         if parsed.scheme not in ("http", "https") or not parsed.netloc:
-            raise BoardValidationError(f"url must be an http:// or https:// URL: {value!r}")
+            raise BoardValidationError(
+                f"url must be an http://, https://, or sqlite:// URL: {value!r}"
+            )
         return stripped
+
+    @field_validator("sqlite")
+    @classmethod
+    def _validate_sqlite(cls, value: str | Path | None) -> str | None:
+        if value is None:
+            return None
+        from vercel.board._internal.sqlite_protocol import parse_sqlite_target
+
+        return parse_sqlite_target(value)
 
     @field_validator("api_base_url")
     @classmethod
